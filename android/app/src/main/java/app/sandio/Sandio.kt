@@ -38,7 +38,9 @@ data class Channel(val id: String, val name: String, val kind: String, val locke
 }
 data class Room(
     val id: String, val name: String, val state: String, val role: String?, val me: String?,
-    val members: List<Member>, val channels: List<Channel>, val error: String?, val invite: String? = null
+    val members: List<Member>, val channels: List<Channel>, val error: String?, val invite: String? = null,
+    /** Both are only warnings, since any device can claim them. */
+    val conflict: Boolean = false, val dropped: Boolean = false
 ) {
     val open get() = state == "open"
     fun person(device: String) = members.firstOrNull { device in it.keys }
@@ -198,14 +200,25 @@ object Sandio {
         update()
     }
 
-    private fun save() = runCatching { store.save() }.onFailure {
-        notice = "Couldn’t save changes on this phone. Check your free space."
-    }.isSuccess
+    private val again = Runnable { save() }
+
+    /** Tries again until it works, so a removed device can't come back after a restart. */
+    private fun save(): Boolean {
+        main.removeCallbacks(again)
+        return runCatching { store.save() }.onFailure {
+            notice = "Couldn’t save changes on this phone. Check your free space."
+            main.postDelayed(again, 15000)
+        }.isSuccess
+    }
 
     fun startOver() {
-        store.erase()
-        File(app.noBackupFilesDir, "profile").delete()
-        load()
+        main.removeCallbacks(again)
+        phase = Phase.Starting
+        work.execute {
+            store.erase()
+            File(app.noBackupFilesDir, "profile").delete()
+            main.post(::load)
+        }
     }
 
     // Engine
@@ -481,7 +494,8 @@ object Sandio {
     fun leaveRoom(id: String) {
         if (!primary || id !in order) return
         command(cmd("room.leave").put("room", id)) { ok, reply ->
-            if (ok) {
+            // The engine doesn't know a room that it couldn't open.
+            if (ok || rooms[id]?.state == "failed") {
                 val list = JSONArray()
                 order.filter { it != id }.forEach { list.put(store.room(it)) }
                 saveRooms(list)
@@ -538,7 +552,11 @@ object Sandio {
         view(null)
         live = active
         peers.clear()
-        command(cmd("room.active").put("room", live ?: JSONObject.NULL))
+        val room = live
+        command(cmd("room.active").put("room", room ?: JSONObject.NULL)) { ok, _ ->
+            // A room that couldn't be opened must not leave the one before connected.
+            if (!ok && room != null && live == room) command(cmd("room.active").put("room", JSONObject.NULL)) { _, _ -> }
+        }
     }
 
     fun returnToCall() {
@@ -561,7 +579,7 @@ object Sandio {
                 Channel(it.getString("id"), cleanName(it.optString("name"), "Channel"), it.getString("kind"), it.optBoolean("locked"))
             },
             o.optString("error").ifEmpty { null },
-            o.optString("invite").takeIf { it.unhex(10) != null }
+            o.optString("invite").takeIf { it.unhex(10) != null }, o.optBoolean("conflict"), o.optBoolean("dropped")
         )
         if (primary && id !in order && id !in adding) return
         if (phase != Phase.Ready && id !in order) return
@@ -653,8 +671,8 @@ object Sandio {
     fun edit(id: String, body: String) = command(cmd("edit").put("room", active).put("id", id).put("body", body))
     fun delete(id: String) = command(cmd("delete").put("room", active).put("id", id))
 
-    fun sendPicture(uri: Uri, body: String) {
-        val at = (active ?: return) to (channel ?: return)
+    fun sendPicture(uri: Uri, body: String, at: Pair<String, String>) {
+        if (rooms[at.first]?.channels?.any { it.id == at.second } != true) return
         preparing = true
         work.execute {
             try {
@@ -801,8 +819,8 @@ object Sandio {
         }
     }
     /** To this person's own PC, or to everyone else who has the room open. */
-    fun sendFile(uri: Uri, own: Boolean) {
-        if (apart) return
+    fun sendFile(uri: Uri, own: Boolean, room: String) {
+        if (apart || room != active) { notice = "The file wasn’t sent, because another room is open now."; return }
         val (raw, size) = Shared.nameOf(app, uri)
         val to = peers.keys.filter { isMine(it) == own }.mapNotNull { links[it]?.takeIf { link -> link.room == active } }
         if (size <= 0) { notice = "This file can’t be read."; return }

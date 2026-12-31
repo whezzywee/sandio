@@ -160,6 +160,15 @@ test('wrong pieces are refused and an interrupted save goes on', { timeout: 5800
   await until(() => last(a, 'vault.job', e => e.state === 'saved'), 'going on')
   t.ok(fs.readFileSync(a.home + '/saved/big.iso').equals(data))
 
+  // Leaving in the middle of a save takes the half with it, and only that.
+  const other = await add(b, 'half.iso', bytes(1000000))
+  await sees(c, other.id)
+  c.current.vault.resume = [{ id: other.id, path: c.home + '/saved/half.iso' }]
+  fs.writeFileSync(c.home + '/saved/half.iso.part', 'half')
+  await c.send('room.leave')
+  t.absent(fs.existsSync(c.home + '/saved/half.iso.part'))
+  t.ok(fs.existsSync(c.home + '/saved/big.iso'))
+
   await a.send('vault.stop', { id: random(16) })
   await b.engine.close()
   await c.engine.close()

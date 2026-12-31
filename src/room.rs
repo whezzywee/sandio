@@ -119,7 +119,8 @@ pub fn clean_name(name: &str, fallback: &str) -> String {
         })
         .take(32)
         .collect();
-    let name = name.trim();
+    // The engine also counts the byte order mark as a space.
+    let name = name.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
     if name.is_empty() {
         fallback.into()
     } else {

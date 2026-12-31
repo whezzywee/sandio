@@ -3,6 +3,7 @@ package app.sandio
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.Base64
+import java.util.concurrent.Future
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -156,6 +157,10 @@ class VaultReader(val size: Long, private val fetch: (Long, Int) -> String) {
     init { require(size in 1..VAULT_LIMIT) }
     private var start = 0L
     private var part = ByteArray(0)
+    @Volatile var pending: Future<*>? = null
+
+    /** Lets go of a read that waits for a slow device. */
+    fun cancel() { pending?.cancel(false) }
 
     fun readRange(position: Long, buffer: ByteArray, offset: Int, length: Int): Int {
         var got = readAt(position, buffer, offset, length)

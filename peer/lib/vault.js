@@ -878,7 +878,11 @@ class Vault {
     clearTimeout(this.reporting)
     for (const load of this.loads.values()) load.fail(new Error('Closed'))
     for (const s of [...this.sessions]) s.channel.close()
-    if (forget) fs.rmSync(this.dir, { recursive: true, force: true })
+    if (!forget) return
+    // A room that is gone leaves no halves of its files behind. Finished ones belong to the person.
+    for (const save of this.saves.values()) save.stopped = true
+    for (const { path: file } of [...this.saves.values(), ...this.resume]) fs.rmSync(file + '.part', { force: true })
+    fs.rmSync(this.dir, { recursive: true, force: true })
   }
 }
 

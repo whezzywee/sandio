@@ -344,14 +344,17 @@ private fun Composer(room: Room) {
     BackHandler(change != null || attach) { editing = null; attach = false }
     LaunchedEffect(key) { editing = null }
     val text = if (change != null) edited else drafts[key] ?: TextFieldValue("")
+    // Where the person was when they opened the picker.
+    var target by rememberSaveable { mutableStateOf("") }
     val picture = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        val (at, to) = target.split('/').takeIf { it.size == 2 } ?: return@rememberLauncherForActivityResult
         if (uri != null) {
-            Sandio.sendPicture(uri, (drafts[key]?.text ?: "").trim())
-            drafts.remove(key)
+            Sandio.sendPicture(uri, (drafts[at + to]?.text ?: "").trim(), at to to)
+            drafts.remove(at + to)
         }
     }
     var own by rememberSaveable { mutableStateOf(false) }
-    val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) Sandio.sendFile(it, own) }
+    val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) Sandio.sendFile(it, own, target) }
     Column(Modifier.animateContentSize(spring(0.85f, 500f))) {
         if (Sandio.preparing) Row(Modifier.padding(22.dp, 6.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
             Spin(14.dp)
@@ -365,10 +368,11 @@ private fun Composer(room: Room) {
         if (attach && change == null) Row(Modifier.padding(12.dp, 6.dp), Arrangement.spacedBy(8.dp)) {
             Way("image", "Photo or video") {
                 attach = false
+                target = room.id + '/' + channel.id
                 picture.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
             }
-            if (!Sandio.apart && Sandio.peers.keys.any(Sandio::isMine)) Way("screen", "File to my PC") { attach = false; own = true; file.launch(arrayOf("*/*")) }
-            if (!Sandio.apart) Way("users", "File to all") { attach = false; own = false; file.launch(arrayOf("*/*")) }
+            if (!Sandio.apart && Sandio.peers.keys.any(Sandio::isMine)) Way("screen", "File to my PC") { attach = false; own = true; target = room.id; file.launch(arrayOf("*/*")) }
+            if (!Sandio.apart) Way("users", "File to all") { attach = false; own = false; target = room.id; file.launch(arrayOf("*/*")) }
         }
         val edge by animateColorAsStateOf(if (focused) Accent.copy(alpha = 0.6f) else Line)
         Row(

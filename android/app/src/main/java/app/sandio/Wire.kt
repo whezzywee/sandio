@@ -126,7 +126,8 @@ internal fun unsafe(c: Int) = Character.isISOControl(c) || c in 0x202a..0x202e |
 fun cleanName(text: String, fallback: String): String {
     val out = StringBuilder()
     text.codePoints().filter { !unsafe(it) }.limit(32).forEach { out.appendCodePoint(it) }
-    return out.toString().trim().ifEmpty { fallback }
+    // The engine also counts the byte order mark as a space.
+    return out.toString().trim { it.isWhitespace() || it == '\uFEFF' }.ifEmpty { fallback }
 }
 
 fun validName(text: String) = text.isNotBlank() && cleanName(text, "") == text

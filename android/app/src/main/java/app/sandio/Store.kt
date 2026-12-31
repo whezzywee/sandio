@@ -62,6 +62,7 @@ class Store(private val app: Context) {
         file.delete()
         peerDir.deleteRecursively()
         File(app.filesDir, "shared").deleteRecursively()
+        File(app.filesDir, "Sandio").deleteRecursively()
         File(app.cacheDir, "media").deleteRecursively()
         fresh()
     }

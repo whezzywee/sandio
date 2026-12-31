@@ -70,6 +70,7 @@ class WireTest {
         assertTrue(validName("Sam 🎮"))
         assertFalse(validName(" Sam"))
         assertFalse(validName("Sam\u202e"))
+        assertFalse(validName("\uFEFF"))
         assertEquals("a".repeat(32), cleanName("a".repeat(50), "x"))
         for (bad in listOf("CON.txt", "a/b.png", "x:y", "", ".", "a.", "a ", "com1.png", "a\u0000.png")) assertFalse(bad, safeName(bad))
         assertTrue(safeName("Holiday (1).jpg"))

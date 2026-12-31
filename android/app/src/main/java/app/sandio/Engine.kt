@@ -8,6 +8,7 @@ import java.io.File
 import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Future
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -22,6 +23,7 @@ class Engine(private val app: Context, private val events: (Engine, JSONObject) 
     private val waiting = ConcurrentHashMap.newKeySet<CompletableFuture<JSONObject>>()
     private val links = HashMap<Int, Link>()
     private lateinit var process: Process
+    private var writer: Thread? = null
     @Volatile var stopped = false
         private set
 
@@ -37,7 +39,7 @@ class Engine(private val app: Context, private val events: (Engine, JSONObject) 
             // The engine's own messages may name peers. Only say that there was one.
             runCatching { process.errorStream.bufferedReader().forEachLine { if (BuildConfig.DEBUG) Log.w(TAG, it) } }
         }
-        thread(name = "engine-out") { write() }
+        writer = thread(name = "engine-out") { write() }
         thread(name = "engine-in") { read(process.inputStream) }
         command(init)
     }
@@ -69,6 +71,7 @@ class Engine(private val app: Context, private val events: (Engine, JSONObject) 
             if (!stopped) Log.w(TAG, "Engine connection ended: ${e.javaClass.simpleName}")
         }
         stopped = true
+        writer?.interrupt()
         waiting.forEach { it.cancel(false) }
         links.values.toList().forEach(Link::disconnect)
         links.clear()
@@ -102,8 +105,9 @@ class Engine(private val app: Context, private val events: (Engine, JSONObject) 
     }
 
     /** Only for worker threads. A read may wait for a device to come online. */
-    fun request(o: JSONObject): JSONObject {
+    fun request(o: JSONObject, started: (Future<*>) -> Unit = {}): JSONObject {
         val answer = CompletableFuture<JSONObject>()
+        started(answer)
         waiting.add(answer)
         try {
             command(o) { answer.complete(it) }

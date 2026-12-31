@@ -30,10 +30,14 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.channels.FileChannel
 
-private fun reader(engine: Engine, room: String, media: Media) = VaultReader(media.size) { at, n ->
-    check(!Thread.currentThread().isInterrupted)
-    val request = vaultCommand(room, "read").put("id", media.id).put("offset", at).put("length", n)
-    engine.request(request).getString("data")
+private fun reader(engine: Engine, room: String, media: Media): VaultReader {
+    lateinit var reader: VaultReader
+    reader = VaultReader(media.size) { at, n ->
+        check(!Thread.currentThread().isInterrupted)
+        val request = vaultCommand(room, "read").put("id", media.id).put("offset", at).put("length", n)
+        engine.request(request) { reader.pending = it }.getString("data")
+    }
+    return reader
 }
 
 // ImageDecoder needs the encoded picture for the lifetime of an animation.
@@ -65,7 +69,10 @@ internal fun streamPicture(source: VaultReader, progress: (Float) -> Unit): Imag
 private class Movie(private val reader: VaultReader) : MediaDataSource() {
     @Volatile private var closed = false
     override fun getSize() = reader.size
-    override fun close() { closed = true }
+    override fun close() {
+        closed = true
+        reader.cancel()
+    }
 
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
         if (closed) return -1

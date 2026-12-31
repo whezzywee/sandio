@@ -556,6 +556,15 @@ fun Head(text: String) = Label(text, 13.sp, modifier = Modifier.padding(22.dp, 2
 
 @Composable
 fun Banners(open: (Page) -> Unit) = Column(Modifier.fillMaxWidth().animateContentSize(spring(0.85f, 420f))) {
+    Sandio.room?.let { room ->
+        if (room.conflict) Label("Another community may use this code. The rooms stay separate.", 13.sp, modifier = Modifier.padding(22.dp, 5.dp))
+        if (room.dropped && room.open && Sandio.peers.isEmpty()) Banner {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Badge("leave", 42.dp)
+                Label("It looks like you were removed from this room. New messages won’t reach anyone.", 14.sp, Ink)
+            }
+        }
+    }
     Sandio.requests.firstOrNull { it.link.room == Sandio.active }?.let { r ->
         Banner {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
