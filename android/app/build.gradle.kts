@@ -24,8 +24,8 @@ android {
         applicationId = "app.sandio"
         minSdk = 29
         targetSdk = 36
-        versionCode = 13
-        versionName = "0.13.0"
+        versionCode = 14
+        versionName = "0.14.0"
         // -Pabi=arm64-v8a builds only for real phones and halves the download.
         val abi = providers.gradleProperty("abi").orNull
         ndk { abiFilters += if (abi != null) listOf(abi) else listOf("arm64-v8a", "x86_64") }
@@ -60,6 +60,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.12.4")
     implementation("org.bouncycastle:bcprov-jdk18on:1.87")
+    // Reads QR codes from camera pictures on the phone itself.
+    implementation("com.google.zxing:core:3.5.3")
     testImplementation("junit:junit:4.13.2")
     // Android's own copy is only a stub outside a phone.
     testImplementation("org.json:json:20250517")
