@@ -9,6 +9,10 @@ const messageId = str => typeof str === 'string' && /^[0-9a-f]{32}$/.test(str)
 const channelId = str => typeof str === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(str)
 const rank = role => ['member', 'moderator', 'admin', 'owner'].indexOf(role)
 const indexer = role => rank(role) >= 2
+// The most a vault can hold, the largest file in it, and the largest preview of a file.
+const VAULT = 50000
+const FILE = 128 * 1024 ** 3
+const THUMB = 64 * 1024
 const unsafe = /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u
 const name = s => typeof s === 'string' && s.length <= 64 && !!s.trim() &&
   !unsafe.test(s) && [...s].length <= 32
@@ -46,6 +50,13 @@ function validMedia(m) {
     m.poster.length <= 20000 && /^[A-Za-z0-9+/]*={0,2}$/.test(m.poster)
 }
 
+// Any kind of file, with a name that every system can save.
+function fileName(s) {
+  if (typeof s !== 'string' || s !== s.trim() || !s || s.endsWith('.') || b4a.byteLength(s) > 210 ||
+      unsafe.test(s) || /[\\/:*?"<>|]/.test(s)) return false
+  return !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(s.split('.')[0].trim())
+}
+
 function body(op) {
   return typeof op.body === 'string' && b4a.byteLength(op.body) <= 8192 &&
     !/[\u0000\ud800-\udfff]/u.test(op.body) && Number.isSafeInteger(op.ts) && op.ts >= 0
@@ -81,7 +92,7 @@ function channel(meta, op, used) {
   } else {
     if (!name(op.name) || typeof op.locked !== 'boolean') return
     if (op.t === 'channel.add') {
-      if (used || meta.channels.length >= 50 || !['text', 'voice'].includes(op.kind)) return
+      if (used || meta.channels.length >= 50 || !['text', 'voice', 'vault'].includes(op.kind)) return
     } else if (!prev) return
     next = { id: op.id, name: op.name, kind: prev ? prev.kind : op.kind, locked: op.locked }
   }
@@ -117,6 +128,58 @@ function message(meta, me, op, { location, previous, seq }) {
   if (!own && (rank(me.role) < 1 || rank(me.role) <= rank(author?.role))) return
   const { media, reply, ...item } = previous
   return { changes: [[location, { ...item, body: '', deleted: true }]] }
+}
+
+// Sorted by folders first and then by name, so that a page of a huge folder is one short read.
+// Only plain letters change case: every device must compute exactly the same path.
+function shelf({ vault, parent, kind, name, id }) {
+  const plain = name.replace(/[A-Z]/g, c => c.toLowerCase())
+  return ['file', vault, parent || 'root', kind === 'folder' ? 0 : 1, plain, id].join('!')
+}
+
+function vault(meta, me, op, { location, previous, count, trail, empty }) {
+  if (!messageId(op.id)) return
+  const ch = meta.channels.find(c => c.id === (op.t === 'vault.add' ? op.vault : previous?.vault))
+  if (ch?.kind !== 'vault' || (ch.locked && rank(me.role) < 1)) return
+  const total = { items: count?.items ?? 0, size: count?.size ?? 0, rev: (count?.rev ?? 0) + 1 }
+  if (op.t === 'vault.remove') {
+    const author = meta.members.find(m => m.key === previous.author)
+    if (me.key !== previous.author && (rank(me.role) < 1 || rank(me.role) <= rank(author?.role))) return
+    if (previous.kind === 'folder' && !empty) return
+    total.items--
+    total.size -= previous.size ?? 0
+    const changes = [[location, null], ['item!' + op.id, { removed: true }], ['vault!' + ch.id, total]]
+    for (const hash of [previous.hash, previous.thumb]) {
+      if (hash) changes.push(['hash!' + hash + '!' + op.id, null])
+    }
+    return { changes }
+  }
+  const parent = op.parent ?? null
+  if (!fileName(op.name) || !trail || trail.includes(op.id)) return
+  if (op.t === 'vault.edit') {
+    const item = { ...previous, name: op.name, parent }
+    const path = shelf(item)
+    if (path === location && item.name === previous.name) return { duplicate: true, changes: [] }
+    return { changes: [[location, null], [path, item], ['item!' + op.id, path], ['vault!' + ch.id, total]] }
+  }
+  if (location) return { duplicate: true, changes: [] }
+  if (total.items >= VAULT || !Number.isSafeInteger(op.ts) || op.ts < 0) return
+  const item = { id: op.id, vault: ch.id, parent, kind: op.kind, name: op.name, author: me.key, by: me.name, ts: op.ts }
+  const changes = []
+  if (op.kind === 'file') {
+    if (!key(op.hash) || !Number.isSafeInteger(op.size) || op.size < 1 || op.size > FILE ||
+        (op.thumb != null && (!key(op.thumb) || !Number.isSafeInteger(op.thumbSize) || op.thumbSize < 1 ||
+          op.thumbSize > THUMB))) return
+    Object.assign(item, { size: op.size, hash: op.hash })
+    if (op.thumb) Object.assign(item, { thumb: op.thumb, thumbSize: op.thumbSize })
+    total.size += op.size
+    for (const hash of [item.hash, item.thumb]) {
+      if (hash) changes.push(['hash!' + hash + '!' + op.id, ch.id])
+    }
+  } else if (op.kind !== 'folder') return
+  total.items++
+  const path = shelf(item)
+  return { changes: [...changes, [path, item], ['item!' + op.id, path], ['vault!' + ch.id, total]] }
 }
 
 // The command preflight and the replicated log use exactly the same decision.
@@ -200,8 +263,12 @@ function decide(op, state) {
     case 'msg.edit':
     case 'msg.delete':
       return message(meta, me, op, state)
+    case 'vault.add':
+    case 'vault.edit':
+    case 'vault.remove':
+      return vault(meta, me, op, state)
   }
 }
 
 module.exports = { hex, bytes, name, key, secret, messageId, channelId, rank, binding, deviceBinding, signed,
-  devices, person, writerOf, decide }
+  devices, person, writerOf, fileName, FILE, THUMB, decide }

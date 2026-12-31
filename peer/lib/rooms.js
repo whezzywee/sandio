@@ -45,6 +45,26 @@ async function read(view, k) {
   return (await view.get(k))?.value
 }
 
+// The folders above an item, from the inside out. Null when one of them is not there.
+async function trail(view, vault, parent) {
+  const list = []
+  while (parent != null) {
+    if (!messageId(parent) || list.length >= 32 || list.includes(parent)) return null
+    const path = await read(view, 'item!' + parent)
+    const item = typeof path === 'string' ? await read(view, path) : null
+    if (item?.kind !== 'folder' || item.vault !== vault) return null
+    list.push(parent)
+    parent = item.parent
+  }
+  return list
+}
+
+async function empty(view, vault, folder) {
+  const prefix = 'file!' + vault + '!' + folder
+  for await (const _ of view.createReadStream({ gte: prefix + '!', lt: prefix + '"', limit: 1 })) return false
+  return true
+}
+
 async function plan(view, op, context, writer, length) {
   if (!op || typeof op.t !== 'string') return
   const state = { context, writer, length, meta: await read(view, 'meta'), seq: view.version }
@@ -53,6 +73,14 @@ async function plan(view, op, context, writer, length) {
     if (key(op.writer)) state.bound = await read(view, 'writer!' + op.writer)
   } else if (op.t === 'channel.add' && channelId(op.id)) {
     state.used = await read(view, 'channel!' + op.id)
+  } else if (messageId(op.id) && op.t.startsWith('vault.')) {
+    state.location = await read(view, 'item!' + op.id)
+    if (typeof state.location === 'string') state.previous = await read(view, state.location)
+    const vault = state.previous?.vault ?? op.vault
+    if (!channelId(vault)) return
+    state.count = await read(view, 'vault!' + vault)
+    if (op.t === 'vault.remove') state.empty = await empty(view, vault, op.id)
+    else state.trail = await trail(view, vault, op.parent)
   } else if (messageId(op.id)) {
     state.location = await read(view, 'id!' + op.id)
     if (state.location && op.t !== 'msg') state.previous = await read(view, state.location)
@@ -184,4 +212,4 @@ async function tails(room, view, channels) {
   }
 }
 
-module.exports = { hash, sign, signDevice, read, open, append, bans, page, tails }
+module.exports = { hash, sign, signDevice, read, open, append, bans, page, tails, trail }

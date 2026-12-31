@@ -4,6 +4,8 @@ const { read, open, append, page, bans, tails } = require('./rooms')
 const { listen, topics, replicate } = require('./join')
 const Devices = require('./devices')
 const Looks = require('./looks')
+const { Vault, Cache, Turns } = require('./vault')
+const path = globalThis.Bare ? require('bare-path') : process.getBuiltinModule('path')
 
 function code(value) {
   if (secret(value)) return value
@@ -86,6 +88,7 @@ class Room {
       members: () => this.meta?.members.flatMap(devices) || [],
       replicate: (conn, mux, peer) => {
         this.looks.attach(conn, mux)
+        this.vault.attach(conn, mux)
         return replicate(this.base, conn, mux, writerOf(this.meta, peer))
       },
       join: session => listen(this, session),
@@ -137,6 +140,7 @@ class Room {
         this.banned = new Set(list)
         this.status(this.pending ? 'pending' : undefined)
         if (this.me) await tails(this, view, this.meta.channels)
+        if (this.me) await this.vault.update(view)
       } finally {
         await view.close()
       }
@@ -154,6 +158,8 @@ class Room {
     this.me = null
     this.looks?.close()
     this.looks = new Looks(this)
+    this.vault?.close()
+    this.vault = new Vault(this)
     this.refresh(meta)
     base.on('update', () => {
       if (!this.closed && this.base === base) this.publish()
@@ -273,6 +279,7 @@ class Room {
     this.closed = true
     this.cancel?.()
     this.looks?.close(forget)
+    this.vault?.close(forget)
     this.app.net.leave(this.id)
     for (const join of this.joins.values()) join.close()
     await this.loading?.catch(() => {})
@@ -288,6 +295,8 @@ class Community {
     this.name = opts.name ?? 'Member'
     if (!name(this.name)) throw new Error('Invalid name')
     this.rooms = new Map()
+    if (this.home) this.cache = new Cache(path.join(this.home, 'vaults', 'cache'), opts.cache)
+    this.turns = new Turns(6)
     // Every saved room, also one that could not be opened.
     this.known = new Set(opts.rooms.map(idOf))
   }
@@ -387,6 +396,10 @@ class Community {
       if (!r.looks) throw new Error('Not a member')
       return r.looks.set(cmd.kind, cmd.data)
     }
+    if (c.startsWith('vault.')) {
+      if (!r.vault) throw new Error('Not a member')
+      return r.vault.command(cmd)
+    }
     if (c === 'room.leave') {
       const alone = r.meta?.members.length === 1
       if (r.me?.role === 'owner' && !alone) throw new Error('Make someone else the owner first')
@@ -411,6 +424,7 @@ class Community {
     this.devices?.close()
     await Promise.all([...this.rooms.values()].map(r => r.close()))
     this.rooms.clear()
+    this.cache?.close()
   }
 }
 
