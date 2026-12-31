@@ -667,9 +667,10 @@ impl Registry<'_> {
             64 => decode::<32>(&open.hash)?.to_vec(),
             _ => bail!("Invalid Noise hash"),
         };
-        ensure!(
-            hash.starts_with(&check) && matches!(open.route.as_str(), "direct" | "relay" | "lan")
-        );
+        ensure!(matches!(
+            open.route.as_str(),
+            "direct" | "relay" | "lan"
+        ));
         ensure!(open.link > 0 && !self.links.contains_key(&open.link));
         let (endpoint, rx) = Endpoint::new(open.link, self.session.clone());
         if mesh.tag() != Some(decode(&open.room)?) || peer == mesh.key || self.links.len() >= 272 {

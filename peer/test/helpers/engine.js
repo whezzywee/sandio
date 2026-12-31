@@ -149,7 +149,7 @@ async function connected(a, b, member = true) {
     b.wait('link', () => b.link(a, member))])
   assert.match(x.hash, /^(?:[a-f0-9]{64}){1,2}$/)
   assert.equal(x.hash, y.hash)
-  assert.equal(x.check, x.hash.slice(0, 12))
+  if (!member) assert.notEqual(x.check, x.hash.slice(0, 12))
   assert.equal(x.check, y.check)
   assert.equal(x.initiator, !y.initiator)
   return [x.link, y.link]

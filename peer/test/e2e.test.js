@@ -112,7 +112,8 @@ scenario('live link interruption and member removal', async t => {
       !p.status.members.some(m => m.key === c.key) && !p.link(c))
   }
   await c.wait('both links gone', () => !c.link(a) && !c.link(b))
-  await c.wait('removal notice', () => c.status.dropped)
+  // The log itself may reach them before the links close, which says more than the notice.
+  await c.wait('removal notice', () => c.status.dropped || c.status.state === 'removed')
   assert.ok(!a.status.dropped && !b.status.dropped)
   const privateId = await a.post('after removal')
   await b.message(privateId)

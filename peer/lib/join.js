@@ -1,5 +1,6 @@
 const b4a = require('b4a')
 const c = require('compact-encoding')
+const crypto = require('hypercore-crypto')
 const sodium = require('sodium-universal')
 const { hex, bytes, name, key, signed, rank } = require('./rules')
 const { hash, sign, read } = require('./rooms')
@@ -75,15 +76,28 @@ class Join {
     this.open = open
     this.topic = room.topic
     const { psk, inviteTopic } = this.topic
-    const proof = initiator => hash(psk, initiator ? 'initiator' : 'responder', conn.handshakeHash)
+    const role = initiator => initiator ? 'initiator' : 'responder'
+    const proof = initiator => hash(psk, role(initiator), conn.handshakeHash)
+    // Both sides commit to a nonce before either is revealed. Otherwise someone with the
+    // code could sit in the middle and search for two handshakes with equal numbers.
+    const commit = (nonce, initiator) => hash(nonce, 'sandio/check-commit/v1', role(initiator), conn.handshakeHash)
+    const nonce = crypto.randomBytes(32)
+    this.reveal = theirs => {
+      if (!key(theirs) || !b4a.equals(commit(bytes(theirs), !conn.isInitiator), this.commitment)) return false
+      const pair = conn.isInitiator ? [nonce, bytes(theirs)] : [bytes(theirs), nonce]
+      this.check = hash(conn.handshakeHash, 'sandio/check/v1', ...pair).subarray(0, 6)
+      return true
+    }
     this.stage = 'proof'
     const channel = mux.createChannel({
       protocol: 'sandio/join/1', id: inviteTopic, handshake: c.raw,
       onopen: data => {
-        if (data.length !== 32 || !sodium.sodium_memcmp(data, proof(!conn.isInitiator))) return this.close()
+        if (data.length !== 64 ||
+            !sodium.sodium_memcmp(data.subarray(0, 32), proof(!conn.isInitiator))) return this.close()
+        this.commitment = b4a.from(data.subarray(32))
         this.local = describe(room)
         this.stage = 'hello'
-        this.send({ t: 'hello', ...this.local })
+        this.send({ t: 'hello', nonce: hex(nonce), ...this.local })
       },
       onclose: () => {
         if (room.joins.get(peer) === this) room.joins.delete(peer)
@@ -100,7 +114,7 @@ class Join {
     if (!channel) return
     this.channel = channel
     room.joins.set(peer, this)
-    channel.open(proof(conn.isInitiator))
+    channel.open(b4a.concat([proof(conn.isInitiator), commit(nonce, conn.isInitiator)]))
   }
 
   link() {
@@ -148,7 +162,7 @@ class Join {
   }
 
   hello(remote) {
-    if (!valid(remote)) return this.close()
+    if (!valid(remote) || !this.reveal(remote.nonce)) return this.close()
     const selected = winner(this.local, remote)
     if (!selected) return this.close()
     const r = this.room
@@ -200,7 +214,7 @@ class Join {
 
   activate() {
     if (!this.approved && this.current() && (this.op || this.stage === 'welcome') &&
-        !this.link()) this.open()
+        !this.link()) this.open(this.check)
   }
 
   async approve(link) {

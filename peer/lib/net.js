@@ -261,7 +261,7 @@ class Net {
         } else if (invite && hooks.join && !s.joining.has(room)) {
           s.joining.add(room)
           // Only the join protocol can call open after verifying the role-bound proof.
-          const open = () => this.candidate(s, room)
+          const open = check => this.candidate(s, room, check)
           const task = hooks.join({ conn: s.conn, mux: s.mux, peer: s.peer, open })
           if (task?.then) task.catch(() => this.drop(s))
         }
@@ -273,13 +273,13 @@ class Net {
     }
   }
 
-  candidate(s, room) {
+  candidate(s, room, check) {
     const allowed = () => this.active === room.id && this.rooms.get(room.id) === room &&
       this.sessions.get(s.peer) === s && !s.authorized.has(room)
     if (!allowed() || s.link || s.conn.destroying) return false
     clearTimeout(s.timeout)
     if (!s.authorized.size) s.timeout = setTimeout(() => this.drop(s), 120000)
-    const candidate = { id: room.id, topic: room.invite, member: false, allowed }
+    const candidate = { id: room.id, topic: room.invite, member: false, allowed, check }
     s.mux.pair({ protocol: 'sandio/approval/1', id: room.invite }, () => {
       if (allowed()) this.links.start(s, candidate)
     })

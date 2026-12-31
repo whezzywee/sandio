@@ -116,7 +116,7 @@ class Link {
     this.room.welcome?.()
     this.io.event({
       e: 'link.open', link: this.id, room: this.room.id, peer,
-      member: this.room.member, check: b4a.toString(conn.handshakeHash.subarray(0, 6), 'hex'),
+      member: this.room.member, check: b4a.toString(this.room.check || conn.handshakeHash.subarray(0, 6), 'hex'),
       hash: b4a.toString(conn.handshakeHash, 'hex'),
       route, initiator: conn.isInitiator
     })

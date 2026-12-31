@@ -1,4 +1,5 @@
 const Autobase = require('autobase')
+const Writer = require('autobase/lib/writer')
 const Corestore = require('corestore')
 const Hyperbee = require('hyperbee')
 const Hypercore = require('hypercore')
@@ -25,6 +26,20 @@ function writer(net, context, owner = false) {
 
 function sign(net, context, id = writer(net, context).id) {
   return { writer: id, sig: hex(crypto.sign(binding(context, id), net.keyPair.secretKey)) }
+}
+
+// A member can sign an entry that Autobase refuses with an assertion, which would end
+// this process on every start. Ignore the rest of that feed instead, as Autobase
+// already does for entries it cannot decode.
+const { update } = Writer.prototype
+Writer.prototype.update = async function (boot) {
+  try {
+    return await update.call(this, boot)
+  } catch (err) {
+    if (this.core.writable || this.base.closing) throw err
+    this.frozen = true
+    return false
+  }
 }
 
 async function read(view, k) {

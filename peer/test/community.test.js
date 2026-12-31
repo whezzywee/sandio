@@ -7,6 +7,7 @@ const b4a = require('b4a')
 const c = require('compact-encoding')
 const DHT = require('hyperdht')
 const Protomux = require('protomux')
+const { OplogMessage } = require('autobase/lib/messages')
 const { hex, bytes, decide } = require('../lib/rules')
 const { hash, sign, read } = require('../lib/rooms')
 const { topics } = require('../lib/join')
@@ -376,7 +377,8 @@ test('encrypted communities on one local DHT', { timeout: 58000 }, async t => {
     t.is(a.saved.key, b.saved.key)
     const [x, y] = [a, b].map(p => p.events.find(e => e.e === 'link.open' && !e.member))
     t.is(x.hash, y.hash)
-    t.is(x.check, x.hash.slice(0, 12))
+    t.is(x.check, y.check)
+    t.not(x.check, x.hash.slice(0, 12), 'numbers are not the handshake hash')
     t.is(x.initiator, !y.initiator)
   })
 
@@ -457,6 +459,76 @@ test('encrypted communities on one local DHT', { timeout: 58000 }, async t => {
     t.absent(alone.current)
   })
 
+  await t.test('approval numbers need the nonce that was committed to', async t => {
+    const a = await new Peer(t, bootstrap, saved(), 'A').create()
+    const { inviteTopic, psk } = topics(a.room.secret)
+    for (const honest of [false, true]) {
+      const dht = new DHT({ bootstrap })
+      const conn = dht.connect(bytes(a.key))
+      conn.on('error', () => {})
+      await new Promise(resolve => conn.once('open', resolve))
+      const role = conn.isInitiator ? 'initiator' : 'responder'
+      const nonce = crypto.randomBytes(32)
+      const commit = hash(nonce, 'sandio/check-commit/v1', role, conn.handshakeHash)
+      let closed = false
+      const key = hex(crypto.randomBytes(32))
+      const mux = new Protomux(conn)
+      mux.pair({ protocol: 'sandio/approval/1', id: inviteTopic }, () => {
+        mux.createChannel({ protocol: 'sandio/approval/1', id: inviteTopic, handshake: c.raw }).open(crypto.randomBytes(8))
+      })
+      const ch = mux.createChannel({ protocol: 'sandio/join/1', id: inviteTopic, handshake: c.raw,
+        onclose: () => { closed = true },
+        messages: [{ encoding: c.raw, onmessage: data => {
+          const { t: step, nonce: theirs, key: room } = JSON.parse(b4a.toString(data))
+          const send = v => ch.messages[0].send(b4a.from(JSON.stringify(v)))
+          if (step === 'hello') {
+            ch.room = room
+            ch.theirs = theirs
+            send({ t: 'hello', nonce: honest ? hex(nonce) : random(32), key: null, count: 0 })
+          } else if (step === 'offer') {
+            const id = { net: { keyPair: dht.defaultKeyPair } }
+            send({ t: 'writer', name: 'Raw', ...sign(id.net, ch.room, key) })
+          }
+        } }] })
+      ch.open(b4a.concat([hash(psk, role, conn.handshakeHash), commit]))
+      const opened = () => a.events.find(e => e.e === 'link.open')
+      await until(() => honest ? opened() : closed, 'nonce check')
+      if (honest) {
+        const pair = conn.isInitiator ? [nonce, bytes(ch.theirs)] : [bytes(ch.theirs), nonce]
+        t.is(opened().check, hex(hash(conn.handshakeHash, 'sandio/check/v1', ...pair).subarray(0, 6)))
+      } else t.absent(opened(), 'a different nonce never reaches approval')
+      conn.destroy()
+      await dht.destroy({ force: true })
+    }
+  })
+
+  await t.test('entries Autobase refuses only silence the member who wrote them', async t => {
+    const attacks = {
+      json: n => [{ ...n, node: { ...n.node, value: b4a.from('{bad') } }],
+      'repeated heads': (n, own) => [n, { ...n, node: { ...n.node, heads: [own, own] } }]
+    }
+    for (const [label, make] of Object.entries(attacks)) {
+      const [a, b] = await people(t, bootstrap)
+      await b.post('fine')
+      await until(async () => (await a.history()).items.length === 1, 'first message')
+      const { local } = b.base
+      b.base.localWriter.frozen = true // The attacker's own copy must not read it.
+      const raw = local.session({ valueEncoding: 'binary' })
+      await raw.ready()
+      const last = await local.get(local.length - 1)
+      const length = local.length + 1
+      const blocks = make(last, { key: local.key, length })
+      await raw.append(blocks.map(block => c.encode(OplogMessage, block)))
+      await until(() => a.base.activeWriters.get(local.key)?.frozen, label)
+      const id = random(16)
+      await a.post('after', id)
+      t.ok(await a.has(id), label + ': room still works')
+      await a.restart()
+      await a.send('remove', { key: b.key, ban: true })
+      t.is(a.current.meta.members.length, 1, label + ': the member can be banned after a restart')
+    }
+  })
+
   await t.test('a stranger with the code cannot crash, enter or stall a room', async t => {
     const [a, b] = await people(t, bootstrap)
     await a.post('before', random(16))
@@ -479,7 +551,7 @@ test('encrypted communities on one local DHT', { timeout: 58000 }, async t => {
       const opened = await Promise.race([new Promise(resolve => conn.once('open', () => resolve(true))), delay(3000)])
       if (opened) {
         const mux = new Protomux(conn)
-        const proof = hash(psk, conn.isInitiator ? 'initiator' : 'responder', conn.handshakeHash)
+        const proof = b4a.concat([hash(psk, conn.isInitiator ? 'initiator' : 'responder', conn.handshakeHash), crypto.randomBytes(32)])
         const specs = [
           ['sandio/join/1', inviteTopic, round % 3 ? proof : junk(), 1], ['sandio/live/1', inviteTopic, junk(), 3],
           ['sandio/approval/1', inviteTopic, crypto.randomBytes(8), 3], ['sandio/replicate/1', a.base.discoveryKey, null, 1],

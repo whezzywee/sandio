@@ -56,8 +56,12 @@ Topics, 32 bytes, keyed BLAKE2b through `hypercore-crypto`/sodium:
 1. Candidate finds a member on `inviteTopic`. Both sides open Protomux protocol `sandio/join/1`,
    id = `inviteTopic`, and exchange `proof = blake2b(key=invitePsk, role || handshakeHash)`.
    `role` differs per side so a proof cannot be reflected. A wrong proof closes the channel.
+   The same 64 byte handshake carries `commit = blake2b(key=nonce, "sandio/check-commit/v1" || role || handshakeHash)`.
+   `hello` then reveals the 32 byte `nonce`. A nonce that does not fit its commitment closes the channel.
 2. The engine opens a link to Rust with `member: false`. Rust runs the existing
-   "Numbers match" approval over that link. `check` = first 6 bytes of `handshakeHash`.
+   "Numbers match" approval over that link. `check` = first 6 bytes of
+   `blake2b(key=handshakeHash, "sandio/check/v1" || initiatorNonce || responderNonce)`. It must never come from
+   the handshake hash alone: whoever holds the code could search for two handshakes with equal numbers.
 3. Only a member whose role may admit (moderator or higher) is offered candidates.
    Other members answer `cannot-admit` and the candidate keeps looking.
 4. When both people approve, Rust sends `admit`. The engine appends the member record,
@@ -181,7 +185,8 @@ This keeps rooms working with no internet at all.
 ## 8. Trust boundaries
 
 Everything from a peer is untrusted: validate type, size and role before use, in the
-engine for the log and in Rust for link packets. The engine only replicates with
+engine for the log and in Rust for link packets. An entry Autobase refuses freezes only its writer's feed
+(`Writer.prototype.update` in `peer/lib/rooms.js`), because its assertion would otherwise end the process on every start. The engine only replicates with
 keys that are current members. Removed members lose their connection and replication at once.
 
 ## 9. Verified facts (Windows x64, 2026-12-31)
