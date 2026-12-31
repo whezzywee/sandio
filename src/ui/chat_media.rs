@@ -565,8 +565,11 @@ impl Room {
                     .justify_center()
                     .gap_2()
                     .px_4()
-                    .child(icon(if kind == Kind::Image { "image" } else { "live" }, 30., GRAY))
-                    .child(text(info.name.clone(), 13., GRAY).max_w_full().truncate())
+                    // The play button sits in the middle of everything else.
+                    .when(kind == Kind::Image, |d| {
+                        d.child(icon("image", 30., GRAY))
+                            .child(text(info.name.clone(), 13., GRAY).max_w_full().truncate())
+                    })
                     .into_any_element()
             }));
             if opens {
@@ -598,12 +601,7 @@ impl Room {
             } else if !opens {
                 frame = frame.child(pill(
                     icon("wifi", 14., GRAY).into_any_element(),
-                    if line.author.is_none() {
-                        "Small preview. No longer shared"
-                    } else {
-                        "Small preview. Sender is offline"
-                    }
-                    .into(),
+                    "Preview only".into(),
                 ));
             } else if kind != Kind::Image {
                 frame = frame

@@ -1,0 +1,225 @@
+package app.sandio
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.media.RingtoneManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/** Asks for the microphone the first time, then runs what was asked for. */
+@Composable
+fun rememberVoice(): (() -> Unit) -> Unit {
+    val app = LocalContext.current
+    var next by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (it) next?.invoke() else Sandio.notice = "Allow the microphone for Sandio in Android’s settings to talk."
+        next = null
+    }
+    return { then ->
+        if (app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) then()
+        else { next = then; ask.launch(Manifest.permission.RECORD_AUDIO) }
+    }
+}
+
+private fun inside(id: String) = Sandio.peers.values.filter { it.voice == id }
+
+/** A voice channel in the list: who is in it, and one tap to join. */
+@Composable
+fun VoiceCard(room: Room, c: Channel, modifier: Modifier, click: () -> Unit) {
+    val mine = Sandio.voice == c.id
+    val others = inside(c.id)
+    val busy = mine || others.isNotEmpty()
+    val fill by animateColorAsStateOf(if (busy) Color(0xff16231f) else Side)
+    Column(
+        modifier.fillMaxWidth().padding(12.dp, 4.dp).press(RoundedCornerShape(22.dp), fill, onClick = click).animateContentSize(spring(0.85f, 420f)).padding(12.dp),
+        Arrangement.spacedBy(12.dp)
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Badge("voice", 46.dp, if (busy) Green else Sand)
+            Column(Modifier.weight(1f)) {
+                Title(c.name, 16.sp, lines = 1)
+                val n = others.size + if (mine) 1 else 0
+                Label(if (n == 0) "Nobody here yet" else "$n in voice", 13.sp, if (n == 0) Gray else Green)
+            }
+            Box(Modifier.background(if (mine) Raised else if (busy) Green else Raised, CircleShape).padding(16.dp, 9.dp)) {
+                Title(if (mine) "Open" else "Join", 14.sp, color = if (!mine && busy) Color(0xff06281c) else Ink)
+            }
+        }
+        if (busy) Row(verticalAlignment = Alignment.CenterVertically) {
+            val all = (if (mine) listOf(null to Sandio.talking) else emptyList()) + others.map { (room.person(it.key)?.key ?: it.key) to it.speaking }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { all.take(6).forEach { (id, speaking) -> Avatar(id, 30.dp, speaking) } }
+            Label("  " + ((if (mine) listOf("You") else emptyList()) + others.map { if (Sandio.isMine(it.key)) "You, on your PC" else who(it.key) }).distinct().joinToString(", "), 13.sp, lines = 1)
+        }
+    }
+}
+
+/** The call while you do something else. */
+@Composable
+fun VoiceBar(room: Room?, open: () -> Unit) {
+    val id = Sandio.voice
+    AnimatedVisibility(id != null, enter = expandVertically(spring(0.8f, 400f)) + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+        val others = inside(id ?: "")
+        Row(
+            Modifier.fillMaxWidth().padding(10.dp, 6.dp).clip(RoundedCornerShape(22.dp)).background(Color(0xff16231f))
+                .border(1.dp, Green.copy(alpha = 0.28f), RoundedCornerShape(22.dp)).clickable(onClick = open).padding(14.dp, 5.dp, 5.dp, 5.dp),
+            Arrangement.spacedBy(12.dp), Alignment.CenterVertically
+        ) {
+            Bars()
+            Column(Modifier.weight(1f)) {
+                Title(room?.channels?.firstOrNull { it.id == id }?.name ?: "Voice", 14.sp, lines = 1)
+                val speaking = others.filter { it.speaking }.map { who(it.key) } + if (Sandio.talking) listOf("You") else emptyList()
+                Label(
+                    if (speaking.isNotEmpty()) speaking.distinct().joinToString(", ") + if (speaking.distinct() == listOf("You")) " are speaking" else " speaking"
+                    else if (others.isEmpty()) "Just you so far" else "With " + others.map { who(it.key) }.distinct().joinToString(", "),
+                    12.sp, Green, lines = 1
+                )
+            }
+            val off = Voice.muted || Voice.deaf
+            Tap(if (off) "mute" else "mic", if (off) "Unmute" else "Mute", fill = if (off) Muted else Raised, size = 46.dp) { Sandio.mute() }
+            Tap("hangup", "Leave voice", fill = Red, size = 46.dp) { Sandio.leaveVoice(null) }
+        }
+    }
+}
+
+private class Seat(val id: String?, val name: String, val note: String?, val muted: Boolean, val speaking: Boolean, val live: Link?)
+
+/** The call itself. */
+@Composable
+fun Stage(room: Room, close: () -> Unit, chat: () -> Unit, page: (Page) -> Unit) {
+    val id = Sandio.voice
+    val others = inside(id ?: "")
+    val seats = listOf(Seat(null, Sandio.name, "You", Voice.muted || Voice.deaf, Sandio.talking, null)) + others.map {
+        val mine = Sandio.isMine(it.key)
+        Seat(room.person(it.key)?.key ?: it.key, who(it.key), if (mine) "On your PC" else null, it.muted, it.speaking, if (it.live) Sandio.links[it.key] else null)
+    }
+    Column(
+        Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xff1d1a33), Base, Base))).pointerInput(Unit) {}.safeDrawingPadding(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Tap("chevron", "Keep talking and go back", onClick = close)
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Title(room.channels.firstOrNull { it.id == id }?.name ?: "Voice", 17.sp, lines = 1)
+                Label((if (seats.size == 1) "Just you" else "${seats.size} in voice") + " · " + clock(seconds(Sandio.voiceSince)), 13.sp, Green)
+            }
+            Tap("chat", "Open the chat", onClick = chat)
+        }
+        val columns = if (seats.size <= 2) 1 else 2
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val wide = maxWidth > maxHeight
+            val across = if (wide) minOf(seats.size, 4) else columns
+            val rows = (seats.size + across - 1) / across
+            val high = maxOf(150.dp, (maxHeight - 24.dp - 10.dp * (rows - 1)) / rows)
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), Arrangement.spacedBy(10.dp)) {
+                seats.chunked(across).forEach { line ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        line.forEach { s -> key(s.id) { Tile(s, Modifier.weight(1f).height(high), if (rows <= 2 && across == 1) 104 else 74, page) } }
+                    }
+                }
+            }
+        }
+        if (seats.size == 1) Label("Friends see that you’re here and can join any time.", 14.sp, modifier = Modifier.padding(20.dp, 4.dp))
+        Row(
+            Modifier.padding(12.dp, 10.dp).background(Panel, RoundedCornerShape(32.dp)).border(1.dp, Line, RoundedCornerShape(32.dp)).padding(12.dp, 14.dp, 12.dp, 10.dp),
+            Arrangement.spacedBy(4.dp)
+        ) {
+            val touch = LocalHapticFeedback.current
+            val off = Voice.muted || Voice.deaf
+            Knob(if (off) "mute" else "mic", if (off) "Unmute" else "Mute", if (off) Muted else Raised) { touch.performHapticFeedback(HapticFeedbackType.LongPress); Sandio.mute() }
+            Knob(if (Voice.deaf) "deaf" else "headphones", if (Voice.deaf) "Listen" else "Deafen", if (Voice.deaf) Muted else Raised) { Sandio.deafen() }
+            Knob(if (Voice.speaker) "voice" else "phone", if (Voice.speaker) "Speaker" else "Earpiece", if (Voice.speaker) Accent else Raised) { Voice.loud(!Voice.speaker) }
+            Knob("hangup", "Leave", Red) { touch.performHapticFeedback(HapticFeedbackType.LongPress); Sandio.leaveVoice(null) }
+        }
+    }
+}
+
+@Composable
+private fun Tile(s: Seat, modifier: Modifier, face: Int, page: (Page) -> Unit) {
+    val edge by animateColorAsStateOf(if (s.speaking) Green else Line)
+    val grow by animateFloatAsState(if (s.speaking) 1.05f else 1f, spring(0.5f, 300f), label = "grow")
+    Box(modifier.clip(RoundedCornerShape(28.dp)).border(if (s.speaking) 2.5.dp else 1.dp, edge, RoundedCornerShape(28.dp)), Alignment.Center) {
+        Dusk(Modifier.fillMaxSize(), Offset(0.84f, 0.4f))
+        Box(Modifier.fillMaxSize().background(Base.copy(alpha = 0.55f)))
+        if (s.speaking) Waves((face * 1.8f).dp, face.dp, Green) { Avatar(s.id, (face * grow).dp, true) }
+        else Avatar(s.id, (face * grow).dp)
+        Row(
+            Modifier.align(Alignment.BottomStart).padding(10.dp).background(Base.copy(alpha = 0.8f), CircleShape).padding(12.dp, 7.dp),
+            Arrangement.spacedBy(7.dp), Alignment.CenterVertically
+        ) {
+            if (s.muted) Sym("mute", 15.dp, Rose) else if (s.speaking) Bars(size = 14.dp) else Sym("mic", 15.dp, Gray)
+            Title(s.name, 14.sp, Modifier.weight(1f, false), lines = 1)
+            if (s.note != null) Label(s.note, 12.sp, lines = 1)
+        }
+        s.live?.let { link ->
+            Row(Modifier.align(Alignment.TopEnd).padding(10.dp).press(CircleShape, Accent) { page(Page.Watch(link)) }.padding(14.dp, 9.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+                Sym("screen", 16.dp, Dark)
+                Title("Watch", 14.sp, color = Dark)
+            }
+        }
+    }
+}
+
+/** Someone is calling. Takes the whole screen, like any call on a phone. */
+@Composable
+fun Incoming(join: () -> Unit) {
+    val link = Sandio.incoming
+    var last by remember { mutableStateOf<Link?>(null) }
+    if (link != null) last = link
+    AnimatedVisibility(link != null, enter = fadeIn() + scaleIn(spring(0.8f, 350f), 1.12f), exit = fadeOut() + slideOutVertically { -it / 6 }) {
+        val caller = link ?: last ?: return@AnimatedVisibility
+        val touch = LocalHapticFeedback.current
+        val app = LocalContext.current
+        DisposableEffect(link) {
+            val sound = if (link == null) null else runCatching {
+                RingtoneManager.getRingtone(app, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))?.apply { isLooping = true; play() }
+            }.getOrNull()
+            if (link != null) touch.performHapticFeedback(HapticFeedbackType.LongPress)
+            onDispose { runCatching { sound?.stop() } }
+        }
+        Box(Modifier.fillMaxSize().pointerInput(Unit) {}) {
+            Dusk(Modifier.fillMaxSize(), Offset(0.8f, 0.17f))
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Base.copy(alpha = 0.25f), Base.copy(alpha = 0.9f)))))
+            Column(
+                Modifier.fillMaxSize().safeDrawingPadding().padding(28.dp).semantics { contentDescription = "Incoming call" },
+                Arrangement.SpaceBetween, Alignment.CenterHorizontally
+            ) {
+                Label("Sandio · ${Sandio.room?.name ?: ""}", 14.sp, Ink, Modifier.padding(top = 16.dp))
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Waves(270.dp, 124.dp, Green) { Avatar(Sandio.room?.person(caller.peer)?.key ?: caller.peer, 124.dp) }
+                    Title(who(caller.peer), 32.sp, lines = 1)
+                    val place = Sandio.peers[caller.peer]?.voice?.let { v -> Sandio.room?.channels?.firstOrNull { it.id == v }?.name }
+                    Label(if (place != null) "is calling you to $place" else "is calling you", 16.sp)
+                }
+                Row(Modifier.padding(bottom = 24.dp), Arrangement.spacedBy(72.dp)) {
+                    Knob("hangup", "Decline", Red, 74.dp) { Sandio.hangUp(false) }
+                    Knob("phone", "Join voice", Green, 74.dp, join)
+                }
+            }
+        }
+    }
+}

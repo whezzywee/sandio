@@ -86,7 +86,7 @@ object Notices {
     )
 
     private fun build(app: Context, channel: String, title: String, body: String) =
-        Notification.Builder(app, channel).setSmallIcon(R.drawable.status).setColor(0xff5865ec.toInt())
+        Notification.Builder(app, channel).setSmallIcon(R.drawable.status).setColor(0xffffab6e.toInt())
             .setContentTitle(title).setContentText(body).setContentIntent(open(app)).setAutoCancel(true)
             // The lock screen says that something arrived, not what.
             .setVisibility(Notification.VISIBILITY_PRIVATE)

@@ -1,9 +1,14 @@
 package app.sandio
 
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,11 +19,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.layout.ContentScale
@@ -26,9 +32,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
@@ -37,27 +43,43 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.sin
 
-// The PC app's colours.
-val Base = Color(0xff15161c)
-val Side = Color(0xff101116)
-val Panel = Color(0xff1e2029)
-val Raised = Color(0xff282b36)
-val Line = Color(0xff30323e)
-val Ink = Color(0xfff4f5fb)
-val Gray = Color(0xffa1a5b7)
-val Blue = Color(0xff5865ec)
-val Lilac = Color(0xffadb5ff)
-val Green = Color(0xff5dd4ab)
-val Red = Color(0xffe34f62)
+// The same dusk as on the PC: deep ink with warm sand.
+val Base = Color(0xff0c0c11)
+val Side = Color(0xff14141b)
+val Panel = Color(0xff1c1c25)
+val Raised = Color(0xff2a2a36)
+val Line = Color(0xff262631)
+val Ink = Color(0xfff7f4ef)
+val Gray = Color(0xffa29daa)
+val Accent = Color(0xffffab6e)
+val Dark = Color(0xff2b1406)
+val Sand = Color(0xffffc79b)
+val Green = Color(0xff5fdcaa)
+val Red = Color(0xffd93d5a)
+val Rose = Color(0xffff9fae)
+val Muted = Color(0xff4a202c)
+
+private fun on(fill: Color) = when (fill) { Accent -> Dark; Green -> Color(0xff06281c); Red -> Color.White; Muted -> Rose; else -> Ink }
 
 @Composable
 fun Look(content: @Composable () -> Unit) = MaterialTheme(
     darkColorScheme(
-        primary = Blue, onPrimary = Color.White, background = Base, onBackground = Ink, surface = Panel, onSurface = Ink,
+        primary = Accent, onPrimary = Dark, background = Base, onBackground = Ink, surface = Panel, onSurface = Ink,
         surfaceContainerHigh = Panel, surfaceContainerLow = Panel, surfaceContainer = Panel, onSurfaceVariant = Gray, error = Red
     ), content = content
 )
+
+/** Sinks a little under the finger. */
+@Composable
+fun Modifier.press(shape: Shape, fill: Color = Color.Transparent, enabled: Boolean = true, onClick: () -> Unit): Modifier {
+    val touch = remember { MutableInteractionSource() }
+    val down by touch.collectIsPressedAsState()
+    val size by animateFloatAsState(if (down) 0.95f else 1f, spring(0.55f, 700f), label = "press")
+    return graphicsLayer { scaleX = size; scaleY = size }.clip(shape).background(fill)
+        .clickable(touch, ripple(), enabled, role = Role.Button, onClick = onClick)
+}
 
 private val vectors = HashMap<String, ImageVector>()
 private fun vector(name: String) = vectors.getOrPut(name) {
@@ -84,10 +106,10 @@ fun Title(text: String, size: TextUnit = 15.sp, modifier: Modifier = Modifier, c
 fun Push(
     text: String, modifier: Modifier = Modifier, icon: String? = null, color: Color = Raised, enabled: Boolean = true, onClick: () -> Unit
 ) {
-    val ink = if (!enabled) Gray else if (color == Blue || color == Red) Color.White else Ink
+    val fill by animateColorAsStateOf(if (enabled) color else Raised)
+    val ink = if (!enabled) Gray else on(color)
     Row(
-        modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).background(if (enabled) color else Raised)
-            .clickable(enabled, role = Role.Button, onClick = onClick).padding(horizontal = 18.dp, vertical = 8.dp),
+        modifier.heightIn(min = 50.dp).press(RoundedCornerShape(16.dp), fill, enabled, onClick).padding(horizontal = 18.dp, vertical = 8.dp),
         Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically
     ) {
         if (icon != null) Sym(icon, 18.dp, ink)
@@ -95,29 +117,124 @@ fun Push(
     }
 }
 
+@Composable
+fun animateColorAsStateOf(target: Color) = androidx.compose.animation.animateColorAsState(target, tween(220), label = "color")
+
 /** An icon button. [says] is what a screen reader announces. */
 @Composable
-fun Tap(icon: String, says: String, modifier: Modifier = Modifier, color: Color = Ink, fill: Color = Color.Transparent, onClick: () -> Unit) =
+fun Tap(icon: String, says: String, modifier: Modifier = Modifier, color: Color? = null, fill: Color = Color.Transparent, size: Dp = 48.dp, onClick: () -> Unit) {
+    val back by animateColorAsStateOf(fill)
     Box(
-        modifier.size(48.dp).clip(CircleShape).background(fill).clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = says }, Alignment.Center
-    ) { Sym(icon, 22.dp, color) }
+        modifier.size(size).press(CircleShape, back, onClick = onClick).semantics { contentDescription = says }, Alignment.Center
+    ) { Sym(icon, if (size > 52.dp) 25.dp else 22.dp, color ?: on(fill)) }
+}
+
+/** A round control with its name below, for calls. */
+@Composable
+fun Knob(icon: String, name: String, fill: Color = Raised, size: Dp = 56.dp, onClick: () -> Unit) =
+    Column(Modifier.widthIn(min = 64.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
+        Tap(icon, name, fill = fill, size = size, onClick = onClick)
+        Label(name, 12.sp, lines = 1)
+    }
+
+/** An icon on a soft tile. */
+@Composable
+fun Badge(icon: String, size: Dp = 44.dp, color: Color = Sand) =
+    Box(Modifier.size(size).background(color.copy(alpha = 0.15f), RoundedCornerShape(size / 3)), Alignment.Center) { Sym(icon, size * 0.48f, color) }
+
+@Composable
+fun Spin(size: Dp = 16.dp, color: Color = Sand) = CircularProgressIndicator(Modifier.size(size), color, size / 8, Color.Transparent, StrokeCap.Round)
+
+/** Waves that spread from whatever is in the middle, for ringing and searching. */
+@Composable
+fun Waves(size: Dp, inner: Dp, color: Color = Accent, middle: @Composable () -> Unit) = Box(Modifier.size(size), Alignment.Center) {
+    val time = rememberInfiniteTransition(label = "waves").animateFloat(0f, 1f, infiniteRepeatable(tween(2600, easing = LinearEasing)), "wave")
+    Canvas(Modifier.fillMaxSize()) {
+        for (i in 0..2) {
+            val p = (time.value + i / 3f) % 1f
+            val r = (inner.toPx() + (this.size.width - inner.toPx()) * (1 - (1 - p) * (1 - p))) / 2
+            drawCircle(color.copy(alpha = 0.15f * (1 - p)), r)
+            drawCircle(color.copy(alpha = 0.5f * (1 - p)), r, style = Stroke(1.dp.toPx()))
+        }
+    }
+    middle()
+}
+
+/** Small moving bars: this voice is live. */
+@Composable
+fun Bars(color: Color = Green, size: Dp = 16.dp) {
+    val time = rememberInfiniteTransition(label = "bars").animateFloat(0f, 6.283f, infiniteRepeatable(tween(900, easing = LinearEasing)), "bar")
+    Canvas(Modifier.size(size)) {
+        for (i in 0..2) {
+            val h = this.size.height * (0.35f + 0.3f * (1 + sin(time.value + i * 1.9f)))
+            val w = this.size.width / 5
+            drawRoundRect(color, Offset(w * 2 * i, (this.size.height - h) / 2), Size(w, h), CornerRadius(w))
+        }
+    }
+}
+
+/** A lake at dusk, with drifting stars. The same place as on the PC's first page. */
+@Composable
+fun Dusk(modifier: Modifier, at: Offset = Offset(0.62f, 0.56f)) {
+    val time = rememberInfiniteTransition(label = "dusk").animateFloat(0f, 6.283f, infiniteRepeatable(tween(9000, easing = LinearEasing)), "sky")
+    val stars = remember { val r = java.util.Random(7); List(46) { Triple(r.nextFloat(), r.nextFloat() * 0.62f, r.nextFloat()) } }
+    Canvas(modifier.clip(RectangleShape)) {
+        val w = size.width
+        val h = size.height
+        drawRect(Brush.verticalGradient(listOf(Color(0xff14122a), Color(0xff352f63), Color(0xff8d6a92))))
+        for ((x, y, k) in stars) drawCircle(Color.White.copy(alpha = 0.25f + 0.3f * (1 + sin(time.value * (1 + (k * 3).toInt()) + k * 9))), (0.6f + k).dp.toPx(), Offset(x * w, y * h))
+        val rise = minOf(h, w * 0.9f)
+        val sun = Offset(w * at.x, h * at.y)
+        val glow = minOf(w, h * 1.6f) * 0.42f
+        drawCircle(Brush.radialGradient(listOf(Color(0x99ffd9b0), Color.Transparent), sun, glow), glow, sun)
+        drawCircle(Color(0xffffe9cf), glow * 0.24f, sun)
+        fun hills(color: Color, base: Float, vararg tops: Float) = drawPath(Path().apply {
+            moveTo(0f, h)
+            tops.forEachIndexed { i, t -> lineTo(w * i / (tops.size - 1), h * base - rise * t) }
+            lineTo(w, h)
+            close()
+        }, color)
+        hills(Color(0xff7a689c), 0.78f, 0.05f, 0.2f, 0.1f, 0.25f, 0.06f, 0.16f, 0.12f)
+        hills(Color(0xff4c4477), 0.84f, 0.16f, 0.06f, 0.18f, 0.05f, 0.14f, 0.04f, 0.17f)
+        hills(Color(0xff27234a), 0.92f, 0.04f, 0.13f, 0.03f, 0.08f, 0.02f, 0.12f, 0.05f)
+        for (i in 0..4) {
+            val y = h * (0.93f + i * 0.015f)
+            val len = w * (0.16f - i * 0.02f)
+            drawLine(Color(0x55ffd9b0), Offset(sun.x - len + sin(time.value + i) * 5.dp.toPx(), y), Offset(sun.x + len + sin(time.value + i) * 5.dp.toPx(), y), 1.5.dp.toPx(), StrokeCap.Round)
+        }
+    }
+}
+
+/** The colour a room keeps everywhere. */
+@Composable
+fun RoomTile(name: String, size: Dp) {
+    val hues = listOf(0xffb7c0ff to 0xff6f78c9, 0xffffb08a to 0xffb0503f, 0xfff0a0b4 to 0xffa3456a, 0xff8fe3c3 to 0xff2f7d6a, 0xffffd68a to 0xffa8703a, 0xffc6a5f5 to 0xff6d4aa8)
+    val (a, b) = hues[Math.floorMod(name.hashCode(), hues.size)]
+    Box(Modifier.size(size).background(Brush.linearGradient(listOf(Color(a), Color(b))), RoundedCornerShape(size / 3)), Alignment.Center) {
+        Title(name.trim().take(1).uppercase(), (size.value * 0.42f).sp, color = Color.White)
+    }
+}
 
 @Composable
 fun Entry(
     value: String, onChange: (String) -> Unit, hint: String, modifier: Modifier = Modifier, single: Boolean = true,
     style: TextStyle = TextStyle(Ink, 16.sp), keys: KeyboardOptions = KeyboardOptions.Default,
     visual: VisualTransformation = VisualTransformation.None
-) = BasicTextField(
-    value, onChange, modifier.semantics { contentDescription = hint }, textStyle = style, singleLine = single,
-    maxLines = if (single) 1 else 6, cursorBrush = SolidColor(Lilac), keyboardOptions = keys, visualTransformation = visual
-) { field ->
-    Box(
-        Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(Side).border(1.dp, Line, RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp), Alignment.CenterStart
-    ) {
-        if (value.isEmpty()) Label(hint, style.fontSize, Gray, lines = 1)
-        field()
+) {
+    val touch = remember { MutableInteractionSource() }
+    val focused by touch.collectIsFocusedAsState()
+    val edge by animateColorAsStateOf(if (focused) Accent else Line)
+    BasicTextField(
+        value, onChange, modifier.semantics { contentDescription = hint }, textStyle = style, singleLine = single, interactionSource = touch,
+        maxLines = if (single) 1 else 6, cursorBrush = SolidColor(Accent), keyboardOptions = keys, visualTransformation = visual
+    ) { field ->
+        Box(
+            Modifier.heightIn(min = 54.dp).clip(RoundedCornerShape(16.dp)).background(Side).border(1.5.dp, edge, RoundedCornerShape(16.dp))
+                .padding(horizontal = 16.dp, vertical = 14.dp), Alignment.CenterStart
+        ) {
+            if (value.isEmpty()) Label(hint, 16.sp, Gray, lines = 1)
+            field()
+        }
     }
 }
 
@@ -134,9 +251,13 @@ fun Avatar(id: String?, size: Dp, speaking: Boolean = false, dim: Boolean = fals
     val key = id ?: "me"
     val mine = id == null || Sandio.room?.me == id
     val img = Sandio.avatars[key] ?: if (mine) Sandio.avatars["me"] else null
-    val shape = RoundedCornerShape(size / 3.2f)
-    val m = Modifier.size(size).then(if (speaking) Modifier.border(2.dp, Green, shape) else Modifier).padding(if (speaking) 3.dp else 0.dp)
-        .clip(shape)
+    val glow by animateFloatAsState(if (speaking) 1f else 0f, spring(0.6f, 400f), label = "speaking")
+    val m = Modifier.size(size).drawBehind {
+        if (glow > 0.01f) {
+            drawCircle(Green.copy(alpha = 0.28f * glow), this.size.width / 2 + 6.dp.toPx() * glow)
+            drawCircle(Green, this.size.width / 2 + 2.5.dp.toPx() * glow)
+        }
+    }.clip(CircleShape)
     val alpha = if (dim) 0.5f else 1f
     if (img != null) {
         Image(remember(img) { img.asImageBitmap() }, null, m, contentScale = ContentScale.Crop, alpha = alpha)
@@ -148,4 +269,4 @@ fun Avatar(id: String?, size: Dp, speaking: Boolean = false, dim: Boolean = fals
 private val FACES = intArrayOf(R.drawable.face0, R.drawable.face1, R.drawable.face2, R.drawable.face3, R.drawable.face4, R.drawable.face5)
 
 @Composable
-fun Dot(color: Color) = Box(Modifier.size(7.dp).background(color, CircleShape))
+fun Dot(color: Color, size: Dp = 7.dp) = Box(Modifier.size(size).background(color, CircleShape))

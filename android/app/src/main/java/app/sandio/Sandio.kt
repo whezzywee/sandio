@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -86,6 +87,15 @@ object Sandio {
     var talking by mutableStateOf(false)
     var incoming by mutableStateOf<Link?>(null)
     var background by mutableStateOf(true)
+    /** When this phone began to look for the others in the room. */
+    var since by mutableLongStateOf(0)
+    var voiceSince = 0L
+        private set
+    /** A picked picture is being copied and made ready. */
+    var preparing by mutableStateOf(false)
+        private set
+    /** The chat is on screen, so what arrives counts as read. */
+    var reading = false
     var visible = false
         private set
 
@@ -162,9 +172,12 @@ object Sandio {
     fun show(on: Boolean) {
         visible = on
         if (on) Notices.clearMessages(app)
+        // A call that rings follows you out of the app and back in.
+        incoming?.let { if (on) Notices.clear(app, Notices.CALL) else Notices.call(app, peers[it.peer]?.name ?: "Someone") }
         val now = SystemClock.elapsedRealtime()
         if (on && connected && now - searched > 15_000) {
             searched = now
+            since = now
             command(cmd("search"))
         }
         // Turning the phone or picking a photo is not leaving.
@@ -245,7 +258,7 @@ object Sandio {
 
     private fun event(o: JSONObject) {
         when (o.getString("e")) {
-            "ready" -> { key = o.getString("key"); connected = true; failures = 0 }
+            "ready" -> { key = o.getString("key"); connected = true; failures = 0; since = SystemClock.elapsedRealtime() }
             "net" -> online = o.optBoolean("dht")
             "note" -> notice = o.getString("text")
             "owner" -> {
@@ -266,6 +279,7 @@ object Sandio {
 
     fun link(code: ByteArray, device: String) {
         linking = true
+        since = SystemClock.elapsedRealtime()
         update()
         command(cmd("device.join").put("code", code.hex()).put("name", cleanName(device, "Phone"))) { ok, r ->
             if (!ok) { linking = false; notice = r.optString("error").ifEmpty { "That didn’t work." }; update() }
@@ -330,11 +344,12 @@ object Sandio {
             Screen.close()
         }
         active = id
+        since = SystemClock.elapsedRealtime()
         channel = id?.let(rooms::get)?.let(::firstChannel)
         store.active = id
         runCatching { store.save() }
         command(cmd("room.active").put("room", id ?: JSONObject.NULL))
-        read()
+        if (reading) read()
     }
     private fun firstChannel(r: Room) = r.channels.firstOrNull { !it.voice }?.id
 
@@ -394,7 +409,7 @@ object Sandio {
         val news = if (older || !feed.loaded) emptyList() else
             ids.filter { it !in feed.tail && feed.lines.none { l -> l.id == it && l.sending == null } }
                 .mapNotNull { fresh[it] }.filter { it.author != me && !it.deleted }
-        val seen = visible && active == at.first && channel == at.second
+        val seen = visible && reading && active == at.first && channel == at.second
         feeds[at] = merged.copy(unread = !seen && (feed.unread || news.isNotEmpty()))
         if (!visible) news.lastOrNull()?.let { Notices.message(app, rooms[at.first], at, it, news.size) }
     }
@@ -448,12 +463,15 @@ object Sandio {
 
     fun sendPicture(uri: Uri, body: String) {
         val at = (active ?: return) to (channel ?: return)
+        preparing = true
         work.execute {
             try {
                 val (media, _) = Shared.add(app, at.first, uri)
                 main.post { post(body, media, at) }
             } catch (e: Exception) {
                 note(if (e is IllegalStateException && e.message?.startsWith("PCs") == true) e.message!! else "Couldn’t open that picture.")
+            } finally {
+                main.post { preparing = false }
             }
         }
     }
@@ -578,6 +596,7 @@ object Sandio {
         if (!r.open || r.channels.none { it.id == id && it.voice }) return
         // Android only allows the microphone to a service that says so, and only from an open app.
         voice = id
+        voiceSince = SystemClock.elapsedRealtime()
         Background.update(app, true)
         if (!Voice.join(app, id)) { voice = null; notice = "The microphone isn’t available."; update(); return }
         announce()
@@ -604,7 +623,8 @@ object Sandio {
         when (signal) {
             "Ring" -> if (voice != null || incoming != null) link.tell(Control.packet("Calling", "Decline")) else {
                 incoming = link
-                Notices.call(app, peers[link.peer]?.name ?: "Someone")
+                // On screen, the call page rings instead.
+                if (!visible) Notices.call(app, peers[link.peer]?.name ?: "Someone")
                 main.postDelayed({
                     if (incoming === link) { hangUp(null); notice = "Missed a call from ${peers[link.peer]?.name ?: "someone"}." }
                 }, 30_000)

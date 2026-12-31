@@ -1,25 +1,25 @@
 package app.sandio
 
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -29,33 +29,29 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
 
-/** What covers the chat. */
+/** What covers everything else. */
 sealed interface Page {
-    data object Settings : Page
     data class Watch(val link: Link) : Page
     data class Look(val media: Media, val author: String) : Page
 }
@@ -63,101 +59,172 @@ sealed interface Page {
 @Composable
 fun Main() {
     Box(Modifier.fillMaxSize().background(Base)) {
-        when (Sandio.phase) {
-            Phase.Starting -> {}
-            Phase.Broken -> Broken()
-            Phase.Link -> Linking()
-            Phase.Ready -> Home()
+        AnimatedContent(Sandio.phase, transitionSpec = { fadeIn(tween(350)) togetherWith fadeOut(tween(200)) }, label = "phase") {
+            when (it) {
+                Phase.Starting -> Box(Modifier.fillMaxSize())
+                Phase.Broken -> Broken()
+                Phase.Link -> Linking()
+                Phase.Ready -> Home()
+            }
         }
-        Notice(Modifier.align(Alignment.BottomCenter))
+        Notice(Modifier.align(Alignment.TopCenter))
     }
 }
 
 @Composable
 private fun Notice(modifier: Modifier) {
-    val text = Sandio.notice ?: return
-    LaunchedEffect(text) { delay(5000); if (Sandio.notice == text) Sandio.notice = null }
-    Box(
-        modifier.safeDrawingPadding().padding(start = 16.dp, end = 16.dp, bottom = if (Sandio.voice != null) 152.dp else 76.dp).clip(RoundedCornerShape(12.dp))
-            .background(Raised).clickable { Sandio.notice = null }.padding(16.dp, 12.dp)
-    ) { Label(text, 14.sp, Ink) }
+    val text = Sandio.notice
+    var last by remember { mutableStateOf("") }
+    LaunchedEffect(text) {
+        if (text == null) return@LaunchedEffect
+        last = text
+        delay(5000)
+        if (Sandio.notice == text) Sandio.notice = null
+    }
+    AnimatedVisibility(
+        text != null, modifier, slideInVertically(spring(0.75f, 400f)) { -it } + fadeIn(), slideOutVertically { -it } + fadeOut()
+    ) {
+        Box(
+            Modifier.statusBarsPadding().padding(16.dp, 8.dp).clip(RoundedCornerShape(18.dp)).background(Raised)
+                .border(1.dp, Color(0xff3a3a48), RoundedCornerShape(18.dp)).clickable { Sandio.notice = null }.padding(18.dp, 13.dp)
+        ) { Label(text ?: last, 14.sp, Ink) }
+    }
 }
 
 @Composable
 private fun Broken() = Column(
     Modifier.fillMaxSize().safeDrawingPadding().padding(28.dp), Arrangement.spacedBy(14.dp, Alignment.CenterVertically)
 ) {
-    Title("Sandio’s saved data can’t be read", 22.sp)
-    Label("Your rooms and messages are still on your PC. Start over here, then link this phone again. Unlink the old one on your PC.")
-    Push("Start over", color = Blue) { Sandio.startOver() }
+    Badge("wifi", 60.dp)
+    Title("Sandio’s saved data can’t be read", 24.sp)
+    Label("Your rooms and messages are still on your PC. Start over here, then link this phone again. Unlink the old one on your PC.", 15.sp)
+    Push("Start over", color = Accent) { Sandio.startOver() }
 }
 
 // Linking
+
+/** Seconds since [from], counting on screen. */
+@Composable
+fun seconds(from: Long): Long {
+    var now by remember(from) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(from) { while (true) { delay(1000); now = SystemClock.elapsedRealtime() } }
+    return if (from == 0L) 0 else (now - from).coerceAtLeast(0) / 1000
+}
+fun clock(s: Long) = if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 
 @Composable
 private fun Linking() {
     var code by rememberSaveable { mutableStateOf("") }
     var device by rememberSaveable { mutableStateOf(cleanName(Build.MODEL ?: "", "Phone")) }
     val focus = LocalFocusManager.current
-    Column(
-        Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(28.dp),
-        Arrangement.spacedBy(16.dp)
-    ) {
-        Spacer(Modifier.height(24.dp))
-        Image(painterResource(R.drawable.mark), null, Modifier.size(52.dp))
-        val pair = Sandio.pairing
-        if (pair != null) {
-            Title("Same numbers on your PC?", 26.sp)
-            Label("Continue only if “${pair.name}” shows exactly these numbers.")
-            Digits(pair.numbers)
-            if (pair.accepted) Label("Now confirm on your PC.", 15.sp, Green) else {
-                Push("Numbers match", Modifier.fillMaxWidth(), "check", Blue) { Sandio.answerPair(true) }
-                Push("They don’t match", Modifier.fillMaxWidth()) { Sandio.answerPair(false) }
+    val pair = Sandio.pairing
+    val step = if (pair != null) 2 else if (Sandio.linking) 1 else 0
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())) {
+        Box {
+            Dusk(Modifier.fillMaxWidth().height(if (step == 0) 270.dp else 190.dp).animateContentSize())
+            Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.6f to Color.Transparent, 1f to Base)))
+            Row(Modifier.statusBarsPadding().padding(24.dp, 18.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                Image(painterResource(R.drawable.mark), null, Modifier.size(34.dp))
+                Title("Sandio", 21.sp)
             }
-        } else if (Sandio.linking) {
-            Title("Looking for your PC…", 26.sp)
-            Label("Keep the code open in Sandio on your PC. Both devices need a network connection.")
-            LinearProgressIndicator(Modifier.fillMaxWidth(), Blue, Raised)
-            Push("Cancel", Modifier.fillMaxWidth()) { Sandio.cancelLink() }
-        } else {
-            Title("Be yourself on this phone", 26.sp)
-            Label("Link it to Sandio on your PC. You’ll have the same name, rooms and messages on both.")
-            Step("1", "On your PC, open Settings, then Your phone.")
-            Step("2", "Choose Link a phone and type the code here.")
-            Entry(
-                code, { code = Code.tidy(it) }, "Code from your PC", Modifier.fillMaxWidth(),
-                style = TextStyle(Ink, 20.sp, fontFamily = FontFamily.Monospace),
-                keys = KeyboardOptions(KeyboardCapitalization.Characters, autoCorrectEnabled = false), visual = Grouped
-            )
-            Entry(device, { device = it.take(32) }, "Name of this phone", Modifier.fillMaxWidth())
-            val bytes = Code.parse(code)
-            Push("Link this phone", Modifier.fillMaxWidth(), color = Blue, enabled = bytes != null) {
-                focus.clearFocus()
-                Sandio.link(bytes!!, device)
+        }
+        AnimatedContent(step, Modifier.padding(horizontal = 24.dp).navigationBarsPadding(), {
+            (slideInHorizontally(spring(0.85f, 380f)) { if (targetState > initialState) it / 3 else -it / 3 } + fadeIn()) togetherWith fadeOut(tween(120))
+        }, label = "step") { at ->
+            Column(Modifier.fillMaxWidth().padding(bottom = 28.dp), Arrangement.spacedBy(16.dp)) {
+                when (at) {
+                    0 -> {
+                        Title("Be yourself on\nthis phone", 32.sp)
+                        Label("Link it to Sandio on your PC. You’ll have the same name, rooms and messages on both.", 15.sp)
+                        Step("1", "On your PC, open Settings, then Your phone.")
+                        Step("2", "Choose Link a phone and type the code here.")
+                        Entry(
+                            code, { code = Code.tidy(it) }, "Code from your PC", Modifier.fillMaxWidth(),
+                            style = TextStyle(Sand, 21.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold),
+                            keys = KeyboardOptions(KeyboardCapitalization.Characters, autoCorrectEnabled = false), visual = Grouped
+                        )
+                        Entry(device, { device = it.take(32) }, "Name of this phone", Modifier.fillMaxWidth())
+                        val bytes = Code.parse(code)
+                        Push("Link this phone", Modifier.fillMaxWidth(), "mobile", Accent, bytes != null) {
+                            focus.clearFocus()
+                            Sandio.link(bytes!!, device)
+                        }
+                    }
+                    1 -> {
+                        val waited = seconds(Sandio.since)
+                        Box(Modifier.fillMaxWidth(), Alignment.Center) { Waves(170.dp, 72.dp) { Badge("screen", 72.dp) } }
+                        Title("Looking for your PC…", 26.sp)
+                        Label(
+                            if (waited < 20) "This usually takes a few seconds. Keep the code open on your PC."
+                            else "Still looking. Check that the code is still on your PC’s screen and that both devices are online.", 15.sp
+                        )
+                        Steps(listOf("Connect to the network", "Find your PC", "Compare the numbers", "Get your rooms"), if (Sandio.connected) 1 else 0, waited)
+                        Push("Cancel", Modifier.fillMaxWidth()) { Sandio.cancelLink() }
+                    }
+                    else -> {
+                        Title("Same numbers on your PC?", 27.sp)
+                        Label("Continue only if “${pair?.name ?: "your PC"}” shows exactly these numbers.", 15.sp)
+                        Digits(pair?.numbers ?: "")
+                        if (pair?.accepted == true) Row(
+                            Modifier.fillMaxWidth().background(Accent.copy(alpha = 0.1f), RoundedCornerShape(16.dp)).padding(16.dp),
+                            Arrangement.spacedBy(12.dp), Alignment.CenterVertically
+                        ) {
+                            Spin(18.dp)
+                            Label("Now confirm on your PC. Your rooms follow right after.", 15.sp, Sand)
+                        } else {
+                            Push("Numbers match", Modifier.fillMaxWidth(), "check", Accent) { Sandio.answerPair(true) }
+                            Push("They don’t match", Modifier.fillMaxWidth()) { Sandio.answerPair(false) }
+                        }
+                    }
+                }
             }
+        }
+    }
+}
+
+/** What has happened, what is happening now, and what comes after it. */
+@Composable
+private fun Steps(names: List<String>, at: Int, waited: Long) = Column(
+    Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(20.dp)).padding(18.dp), Arrangement.spacedBy(14.dp)
+) {
+    names.forEachIndexed { i, name ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(22.dp), Alignment.Center) {
+                if (i < at) Box(Modifier.fillMaxSize().background(Green, CircleShape), Alignment.Center) { Sym("check", 14.dp, Color(0xff06281c)) }
+                else if (i == at) Spin(19.dp) else Dot(Raised)
+            }
+            Label(name, 15.sp, if (i <= at) Ink else Gray, Modifier.weight(1f).padding(start = 14.dp))
+            if (i == at && waited >= 4) Label(clock(waited), 13.sp)
         }
     }
 }
 
 @Composable
 private fun Step(n: String, text: String) = Row(verticalAlignment = Alignment.CenterVertically) {
-    Box(Modifier.size(30.dp).background(Raised, RoundedCornerShape(9.dp)), Alignment.Center) { Title(n, 14.sp, color = Lilac) }
-    Label(text, 15.sp, Ink, Modifier.padding(start = 12.dp))
+    Box(Modifier.size(34.dp).background(Accent.copy(alpha = 0.15f), CircleShape), Alignment.Center) { Title(n, 15.sp, color = Sand) }
+    Label(text, 15.sp, Ink, Modifier.padding(start = 14.dp))
 }
 
 @Composable
-private fun Digits(text: String) = Box(
-    Modifier.fillMaxWidth().background(Side, RoundedCornerShape(14.dp)).padding(8.dp, 20.dp), Alignment.Center
-) { Text(text, color = Ink, fontSize = 25.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, maxLines = 1) }
+fun Digits(text: String) = Box(
+    Modifier.fillMaxWidth().background(Base, RoundedCornerShape(18.dp)).border(1.dp, Line, RoundedCornerShape(18.dp)).padding(8.dp, 18.dp), Alignment.Center
+) { Text(text, color = Sand, fontSize = 25.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, maxLines = 1) }
 
 // Home
 
+private val TABS = listOf("chat" to "Chats", "users" to "People", "gear" to "You")
+
+/** A screen reader must not find what lies under another page. */
+private fun Modifier.covered(on: Boolean) = if (on) clearAndSetSemantics {} else this
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Home() {
-    val drawer = rememberDrawerState(DrawerValue.Closed)
-    val scope = rememberCoroutineScope()
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var chat by rememberSaveable { mutableStateOf(false) }
+    var stage by rememberSaveable { mutableStateOf(false) }
     var page by remember { mutableStateOf<Page?>(null) }
-    val focus = LocalFocusManager.current
+    var person by remember { mutableStateOf<Member?>(null) }
     val app = LocalContext.current
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(Unit) {
@@ -165,120 +232,289 @@ private fun Home() {
             ask.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    LaunchedEffect(drawer.isOpen) { if (drawer.isOpen) focus.clearFocus() }
-    BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
-    ModalNavigationDrawer(
-        drawerState = drawer, gesturesEnabled = page == null,
-        drawerContent = {
-            ModalDrawerSheet(Modifier.widthIn(max = 320.dp), drawerContainerColor = Side, windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start)) {
-                Sidebar({ scope.launch { drawer.close() } }) { page = it; scope.launch { drawer.close() } }
+    val room = Sandio.room
+    val ready = room?.open == true && Sandio.channel != null
+    LaunchedEffect(Sandio.voice) { stage = Sandio.voice != null }
+    LaunchedEffect(ready, Sandio.active) { if (!ready) chat = false }
+    val join = rememberVoice()
+    val push = spring<IntOffset>(0.9f, 420f)
+
+    val calling = Sandio.incoming != null
+    val top = calling || page != null
+    Column(Modifier.fillMaxSize().covered(top || chat || stage)) {
+        BackHandler(tab != 0) { tab = 0 }
+        AnimatedContent(tab, Modifier.weight(1f), {
+            val way = if (targetState > initialState) 1 else -1
+            (slideInHorizontally(spring(0.9f, 500f)) { way * it / 8 } + fadeIn(tween(200))) togetherWith fadeOut(tween(110))
+        }, label = "tab") {
+            when (it) {
+                0 -> Chats(room, { id -> Sandio.channel = id; chat = true }, { id -> if (Sandio.voice == id) stage = true else join { Sandio.joinVoice(id) } }, { m -> person = m }) { p -> page = p }
+                1 -> People(room) { m -> person = m }
+                else -> You()
             }
         }
-    ) {
-        Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-            TopBar { scope.launch { drawer.open() } }
-            Banners { page = it }
-            val room = Sandio.room
-            if (room?.open == true && Sandio.channel != null) {
-                Chat(room, Modifier.weight(1f)) { page = it }
-                VoiceBar(room)
-                Composer(room)
-            } else {
-                Status(room, Modifier.weight(1f))
-                VoiceBar(room)
-            }
+        VoiceBar(room) { stage = true }
+        Bar(tab) { tab = it }
+    }
+    AnimatedVisibility(chat && ready, Modifier.covered(top || stage), enter = slideInHorizontally(push) { it }, exit = slideOutHorizontally(tween(210)) { it }) {
+        BackHandler { chat = false }
+        if (room != null) ChatPage(room, { chat = false }, { stage = true }, { id -> join { Sandio.joinVoice(id) } }) { page = it }
+    }
+    AnimatedVisibility(stage && Sandio.voice != null && room != null, Modifier.covered(top), enter = slideInVertically(push) { it } + fadeIn(), exit = slideOutVertically(tween(230)) { it } + fadeOut()) {
+        BackHandler { stage = false }
+        if (room != null) Stage(room, { stage = false }, { stage = false; if (ready) chat = true }) { page = it }
+    }
+    AnimatedContent(page, Modifier.covered(calling), transitionSpec = {
+        (fadeIn(tween(200)) + scaleIn(spring(0.85f, 420f), 0.92f)) togetherWith (fadeOut(tween(160)) + scaleOut(tween(160), 0.95f)) using null
+    }, label = "page") {
+        when (it) {
+            is Page.Watch -> WatchPage(it.link) { page = null }
+            is Page.Look -> Viewer(it.media) { page = null }
+            null -> Box(Modifier)
         }
     }
-    when (val p = page) {
-        Page.Settings -> SettingsPage { page = null }
-        is Page.Watch -> WatchPage(p.link) { page = null }
-        is Page.Look -> MediaPage(p.media, p.author) { page = null }
-        null -> {}
+    val m = person
+    if (m != null && room != null) ModalBottomSheet({ person = null }, containerColor = Panel, dragHandle = null) {
+        Card(room, m) { person = null; page = it }
     }
+    Incoming { join { Sandio.hangUp(true) } }
 }
 
+/** The pages. The light behind the icon slides to where you go. */
 @Composable
-private fun TopBar(menu: () -> Unit) {
-    val room = Sandio.room
-    val channel = room?.channels?.firstOrNull { it.id == Sandio.channel }
+private fun Bar(tab: Int, go: (Int) -> Unit) {
+    val place by animateFloatAsState(tab.toFloat(), spring(0.7f, 420f), label = "place")
     val unread = Sandio.feeds.any { it.value.unread }
-    Row(Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box {
-            Tap("chat", if (unread) "Rooms and people, unread messages" else "Rooms and people", onClick = menu)
-            if (unread) Box(Modifier.align(Alignment.TopEnd).padding(10.dp)) { Dot(Red) }
-        }
-        Column(Modifier.weight(1f).clickable(onClick = menu).padding(6.dp, 4.dp)) {
-            Title(channel?.name ?: room?.name ?: "Sandio", 17.sp, lines = 1)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Dot(if (Sandio.connected) Green else Red)
-                Label("  " + listOfNotNull(room?.name?.takeIf { channel != null }, here(room)).joinToString(" · "), 12.sp, lines = 1)
+    BoxWithConstraints(Modifier.fillMaxWidth().background(Side).navigationBarsPadding().height(68.dp)) {
+        val each = maxWidth / TABS.size
+        Box(Modifier.offset(each * place + (each - 62.dp) / 2, 8.dp).size(62.dp, 32.dp).background(Accent.copy(alpha = 0.18f), CircleShape))
+        Row(Modifier.fillMaxSize()) {
+            TABS.forEachIndexed { i, (icon, name) ->
+                val color by animateColorAsStateOf(if (i == tab) Sand else Gray)
+                val lift by animateFloatAsState(if (i == tab) 1.08f else 1f, spring(0.5f, 500f), label = "lift")
+                Column(
+                    Modifier.weight(1f).fillMaxHeight().clickable(remember { MutableInteractionSource() }, null, role = Role.Tab) { go(i) }.semantics { selected = i == tab }.padding(top = 11.dp),
+                    Arrangement.spacedBy(5.dp), Alignment.CenterHorizontally
+                ) {
+                    Box(Modifier.height(26.dp).graphicsLayer { scaleX = lift; scaleY = lift }, Alignment.Center) {
+                        if (i == 2) Box(Modifier.border(1.5.dp, color, CircleShape).padding(3.dp)) { Avatar(null, 20.dp) } else Sym(icon, 22.dp, color)
+                        if (i == 0 && (unread || Sandio.requests.isNotEmpty())) Box(Modifier.align(Alignment.TopEnd).offset(5.dp, (-3).dp).semantics { contentDescription = "Something new" }) { Dot(Accent, 9.dp) }
+                    }
+                    Label(name, 12.sp, color, weight = FontWeight.SemiBold)
+                }
             }
         }
     }
 }
 
 /** People with this room open. A person with two devices counts once. */
-private fun present(room: Room): List<Member> =
-    room.members.filter { m -> m.key != room.me && m.keys.any { it in Sandio.peers } }
+fun present(room: Room): List<Member> = room.members.filter { m -> m.key != room.me && m.keys.any { it in Sandio.peers } }
 
-private fun here(room: Room?): String {
-    if (!Sandio.connected) return "Connecting…"
-    val n = room?.takeIf { it.open }?.let { present(it).size } ?: return "Connected"
-    return when (n) { 0 -> "Nobody else here"; 1 -> "1 other here"; else -> "$n others here" }
+/** Looking for people takes a few seconds. After that, nobody is likely to be there. */
+@Composable
+fun searching(): Boolean {
+    var on by remember { mutableStateOf(false) }
+    LaunchedEffect(Sandio.since) {
+        val left = Sandio.since + 25_000 - SystemClock.elapsedRealtime()
+        on = Sandio.since > 0 && left > 0
+        if (on) { delay(left); on = false }
+    }
+    return on
 }
 
+/** How the room is doing, with something that moves while it is still connecting. */
 @Composable
-private fun Banners(open: (Page) -> Unit) {
-    Sandio.requests.firstOrNull { it.link.room == Sandio.active }?.let { r ->
-        Banner {
-            Title("Someone wants to join", 15.sp)
-            Label("Compare these numbers with theirs before approving.", 13.sp)
-            Digits(r.numbers)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Push("Block", Modifier.weight(1f)) { Sandio.answer(r, false) }
-                Push("Numbers match", Modifier.weight(1.6f), color = Blue) { Sandio.answer(r, true) }
+fun Presence(room: Room?) {
+    val n = room?.takeIf { it.open }?.let { present(it).size } ?: 0
+    val looking = searching() && n == 0 && (room?.members?.size ?: 0) > 1
+    val (text, color, busy) = when {
+        !Sandio.connected -> Triple("Connecting…", Sand, true)
+        room == null || !room.open -> Triple("Opening…", Sand, true)
+        looking -> Triple("Finding your friends…", Sand, true)
+        n == 0 -> Triple("Only you online", Gray, false)
+        else -> Triple("${n + 1} online", Green, false)
+    }
+    AnimatedContent(text, transitionSpec = { (fadeIn() + slideInVertically { it / 2 }) togetherWith fadeOut(tween(90)) }, label = "presence") {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            if (busy) Spin(12.dp, color) else Dot(color)
+            Label(it, 13.sp, color, lines = 1)
+        }
+    }
+}
+
+fun who(device: String) = Sandio.room?.person(device)?.name ?: Sandio.peers[device]?.name ?: "Someone"
+
+@Composable
+private fun Chats(
+    room: Room?, open: (String) -> Unit, talk: (String) -> Unit, show: (Member) -> Unit, page: (Page) -> Unit
+) = LazyColumn(
+    Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+    contentPadding = PaddingValues(bottom = 16.dp)
+) {
+    item(key = "head") {
+        Box(Modifier.fillMaxWidth()) {
+            Dusk(Modifier.matchParentSize())
+            Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent, Base.copy(alpha = 0.5f), Base))))
+            Column(Modifier.statusBarsPadding().padding(bottom = 6.dp)) {
+                if (Sandio.order.size > 1) Rooms()
+                Column(Modifier.padding(20.dp, if (Sandio.order.size > 1) 22.dp else 58.dp, 20.dp, 8.dp), Arrangement.spacedBy(3.dp)) {
+                    Title(room?.name ?: "Sandio", 32.sp, lines = 1)
+                    if (Sandio.order.isNotEmpty()) Presence(room)
+                }
             }
         }
     }
-    Sandio.incoming?.let { link ->
-        val join = rememberVoice { Sandio.hangUp(true) }
+    item(key = "banners") { Banners(page) }
+    if (room?.open != true) {
+        item(key = "status") { Status(room, Modifier.fillParentMaxHeight(0.62f)) }
+        return@LazyColumn
+    }
+    val here = present(room)
+    if (here.isNotEmpty()) item(key = "here") {
+        Row(Modifier.animateItem().fillMaxWidth().horizontalScroll(rememberScrollState()).padding(14.dp, 10.dp, 14.dp, 0.dp), Arrangement.spacedBy(4.dp)) {
+            for (m in here) Column(
+                Modifier.width(74.dp).press(RoundedCornerShape(20.dp)) { show(m) }.padding(4.dp, 8.dp), Arrangement.spacedBy(7.dp), Alignment.CenterHorizontally
+            ) {
+                Box {
+                    Avatar(m.key, 54.dp, m.keys.any { Sandio.peers[it]?.speaking == true })
+                    Box(Modifier.align(Alignment.BottomEnd).background(Base, CircleShape).padding(3.dp)) { Dot(Green, 10.dp) }
+                }
+                Label(m.name, 13.sp, Ink, lines = 1)
+            }
+        }
+    }
+    item(key = "chat") { Head("Chat") }
+    items(room.channels.filter { !it.voice }, { "#" + it.id }) { c ->
+        val feed = Sandio.feeds[room.id to c.id]
+        val last = feed?.lines?.lastOrNull { !it.deleted }
+        val unread = feed?.unread == true
+        Row(
+            Modifier.animateItem().fillMaxWidth().padding(horizontal = 12.dp).press(RoundedCornerShape(20.dp)) { open(c.id) }.padding(10.dp),
+            Arrangement.spacedBy(14.dp), Alignment.CenterVertically
+        ) {
+            Badge(if (c.locked) "lock" else "hash", 50.dp, if (unread) Accent else Sand)
+            Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
+                Title(c.name, 16.sp, lines = 1)
+                val text = when {
+                    last == null -> if (feed?.loaded == true) "Say hello" else "Loading…"
+                    last.body.isNotEmpty() -> last.body.replace('\n', ' ')
+                    last.media?.kind == Kind.Video -> "Sent a video"
+                    else -> "Sent a picture"
+                }
+                val by = last?.let { m -> if (m.author == room.me) "You" else room.members.firstOrNull { it.key == m.author }?.name ?: m.name }
+                Label(if (by != null) "$by: $text" else text, 14.sp, if (unread) Ink else Gray, weight = if (unread) FontWeight.SemiBold else FontWeight.Normal, lines = 1)
+            }
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (last != null) Label(short(last.ts), 12.sp, if (unread) Sand else Gray)
+                AnimatedVisibility(unread, enter = scaleIn(spring(0.5f, 500f)), exit = scaleOut()) { Dot(Accent, 10.dp) }
+            }
+        }
+    }
+    if (room.channels.any { it.voice }) item(key = "voice") { Head("Voice") }
+    items(room.channels.filter { it.voice }, { "#" + it.id }) { c -> VoiceCard(room, c, Modifier.animateItem()) { talk(c.id) } }
+}
+
+@Composable
+private fun Rooms() = Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(16.dp, 10.dp, 16.dp, 0.dp), Arrangement.spacedBy(8.dp)) {
+    for (id in Sandio.order) {
+        val on = id == Sandio.active
+        val name = Sandio.rooms[id]?.name ?: "Room"
+        val fill by animateColorAsStateOf(if (on) Raised else Side)
+        val news = !on && Sandio.feeds.any { it.key.first == id && it.value.unread }
+        Row(
+            Modifier.press(RoundedCornerShape(18.dp), fill) { Sandio.select(id) }.animateContentSize(spring(0.8f, 500f)).padding(7.dp),
+            Arrangement.spacedBy(9.dp), Alignment.CenterVertically
+        ) {
+            RoomTile(name, 34.dp)
+            if (on) Title(name, 14.sp, Modifier.widthIn(max = 160.dp).padding(end = 7.dp), lines = 1)
+            if (news) Dot(Accent, 9.dp)
+        }
+    }
+}
+
+@Composable
+private fun Status(room: Room?, modifier: Modifier) {
+    val none = Sandio.order.isEmpty()
+    val (icon, head, body) = when {
+        none -> Triple("home", "No rooms yet", "Create or join a room on your PC. It appears here by itself while both are connected.")
+        room?.state == "removed" -> Triple("leave", "You’re no longer in this room", "Leave it on your PC, or ask for a new code there.")
+        room?.state == "failed" -> Triple("wifi", "This room couldn’t be opened", room.error ?: "Your other rooms are fine.")
+        room?.state == "legacy" -> Triple("home", "This room is from an older Sandio", "Upgrade it on your PC first.")
+        room == null || room.state == "joining" -> Triple("radar", "Getting your rooms…", "")
+        else -> Triple("radar", "Opening your room…", "")
+    }
+    val busy = icon == "radar"
+    val waited = seconds(Sandio.since)
+    Column(modifier.fillMaxWidth().padding(32.dp), Arrangement.spacedBy(12.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+        if (busy) Waves(180.dp, 76.dp) { Badge(icon, 76.dp) } else Badge(icon, 76.dp)
+        Title(head, 22.sp)
+        val more = if (!busy) body else if (waited < 15) "This usually takes a few seconds." else "Keep Sandio open on your PC for a moment. ${clock(waited)}"
+        Text(more, color = Gray, fontSize = 15.sp, textAlign = TextAlign.Center, lineHeight = 21.sp)
+    }
+}
+
+@Composable
+fun Head(text: String) = Label(text, 13.sp, modifier = Modifier.padding(22.dp, 20.dp, 20.dp, 8.dp), weight = FontWeight.SemiBold)
+
+@Composable
+fun Banners(open: (Page) -> Unit) = Column(Modifier.fillMaxWidth().animateContentSize(spring(0.85f, 420f))) {
+    Sandio.requests.firstOrNull { it.link.room == Sandio.active }?.let { r ->
         Banner {
-            Title("${who(link.peer)} is calling", 15.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Badge("invite", 42.dp)
+                Column {
+                    Title("Someone wants to join", 16.sp)
+                    Label("Approve only if they see these numbers too.", 13.sp)
+                }
+            }
+            Digits(r.numbers)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Push("Decline", Modifier.weight(1f)) { Sandio.hangUp(false) }
-                Push("Join voice", Modifier.weight(1f), "phone", Blue, onClick = join)
+                Push("Block", Modifier.weight(1f)) { Sandio.answer(r, false) }
+                Push("Numbers match", Modifier.weight(1.7f), "check", Accent) { Sandio.answer(r, true) }
             }
         }
     }
     Sandio.offers.entries.firstOrNull()?.let { (link, o) ->
         Banner {
-            Title("${who(link.peer)} wants to send you a file", 15.sp)
-            Label("${o.name}  ·  ${pretty(o.size)}", 13.sp, lines = 2)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Badge("file", 42.dp)
+                Column {
+                    Title("${who(link.peer)} wants to send you a file", 15.sp)
+                    Label("${o.name}  ·  ${pretty(o.size)}", 13.sp, lines = 2)
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Push("Decline", Modifier.weight(1f)) { link.answerOffer(false) }
-                Push("Save", Modifier.weight(1f), "download", Blue) { link.answerOffer(true) }
+                Push("Save", Modifier.weight(1f), "download", Accent) { link.answerOffer(true) }
             }
         }
     }
     for (t in Sandio.transfers.toList()) Banner {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Badge(if (t.sending) "send" else "download", 42.dp)
+            Column(Modifier.weight(1f), Arrangement.spacedBy(8.dp)) {
+                val waiting = t.sending && t.progress <= 0f
                 Label(when {
                     !t.sending -> "Receiving ${t.name}"
-                    t.progress <= 0f -> "Waiting for ${if (Sandio.isMine(t.link.peer)) "your PC" else who(t.link.peer)} to accept ${t.name}"
+                    waiting -> "Waiting for ${if (Sandio.isMine(t.link.peer)) "your PC" else who(t.link.peer)} to accept ${t.name}"
                     else -> "Sending ${t.name}"
-                }, 13.sp, Ink, lines = 1)
-                LinearProgressIndicator({ t.progress }, Modifier.fillMaxWidth().padding(top = 8.dp), Blue, Raised, drawStopIndicator = {})
+                }, 14.sp, Ink, lines = 1)
+                val done by animateFloatAsState(t.progress, label = "transfer")
+                if (waiting) LinearProgressIndicator(Modifier.fillMaxWidth(), Accent, Raised)
+                else LinearProgressIndicator({ done }, Modifier.fillMaxWidth(), Accent, Raised, drawStopIndicator = {})
             }
-            Tap("close", "Cancel transfer") { t.link.cancelTransfer(t.sending) }
+            Tap("close", "Cancel transfer", color = Gray) { t.link.cancelTransfer(t.sending) }
         }
     }
     Sandio.peers.values.firstOrNull { it.live }?.let { p ->
         Banner {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Sym("screen", 20.dp, Lilac)
-                Label("${who(p.key)} is sharing a screen", 14.sp, Ink, Modifier.weight(1f), lines = 2)
-                Push("Watch", color = Blue) { Sandio.links[p.key]?.let { open(Page.Watch(it)) } }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Badge("screen", 42.dp)
+                Column(Modifier.weight(1f)) {
+                    Title(who(p.key), 15.sp, lines = 1)
+                    Label("is sharing a screen", 13.sp, lines = 1)
+                }
+                Push("Watch", color = Accent) { Sandio.links[p.key]?.let { open(Page.Watch(it)) } }
             }
         }
     }
@@ -286,363 +522,94 @@ private fun Banners(open: (Page) -> Unit) {
 
 @Composable
 private fun Banner(content: @Composable ColumnScope.() -> Unit) = Column(
-    Modifier.fillMaxWidth().padding(10.dp, 4.dp).clip(RoundedCornerShape(14.dp)).background(Panel).padding(14.dp),
-    Arrangement.spacedBy(10.dp), content = content
+    Modifier.fillMaxWidth().padding(12.dp, 5.dp).clip(RoundedCornerShape(22.dp)).background(Panel)
+        .border(1.dp, Accent.copy(alpha = 0.22f), RoundedCornerShape(22.dp)).padding(14.dp),
+    Arrangement.spacedBy(12.dp), content = content
 )
 
-private fun who(device: String) = Sandio.room?.person(device)?.name ?: Sandio.peers[device]?.name ?: "Someone"
+// People
+
+fun title(role: String) = when (role) { "owner" -> "Owner"; "admin" -> "Admin"; "moderator" -> "Moderator"; else -> null }
 
 @Composable
-private fun Status(room: Room?, modifier: Modifier) {
-    val (icon, head, body) = when {
-        Sandio.order.isEmpty() -> Triple("home", "No rooms yet", "Create or join a room on your PC. It appears here by itself while both are connected.")
-        room == null || room.state == "joining" -> Triple("radar", "Getting your rooms…", "Keep Sandio open on your PC for a moment.")
-        room.state == "removed" -> Triple("leave", "You’re no longer in this room", "Leave it on your PC, or ask for a new code there.")
-        room.state == "failed" -> Triple("wifi", "This room couldn’t be opened", room.error ?: "Your other rooms are fine.")
-        room.state == "legacy" -> Triple("home", "This room is from an older Sandio", "Upgrade it on your PC first.")
-        else -> Triple("radar", "Opening room…", "")
-    }
-    Column(modifier.fillMaxWidth().padding(36.dp), Arrangement.spacedBy(12.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
-        Sym(icon, 34.dp, Lilac)
-        Title(head, 21.sp)
-        Text(body, color = Gray, fontSize = 15.sp, textAlign = TextAlign.Center, lineHeight = 21.sp)
-    }
-}
-
-// Rooms, channels and people
+fun Chip(text: String, color: Color = Sand) =
+    Label(text, 11.sp, color, Modifier.background(color.copy(alpha = 0.15f), CircleShape).padding(8.dp, 2.dp), FontWeight.SemiBold, 1)
 
 @Composable
-private fun Sidebar(close: () -> Unit, open: (Page) -> Unit) {
-    val room = Sandio.room
-    Column(Modifier.fillMaxHeight()) {
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(12.dp)) {
-            item { Head("ROOMS") }
-            items(Sandio.order) { id ->
-                val r = Sandio.rooms[id]
-                val on = id == Sandio.active
-                Item(on, { Sandio.select(id) }) {
-                    Sym("home", 18.dp, if (on) Lilac else Gray)
-                    Title(r?.name ?: "Room", 15.sp, Modifier.weight(1f), if (on) Ink else Gray, 1)
-                    if (!on && Sandio.feeds.any { it.key.first == id && it.value.unread }) Dot(Red)
-                }
-            }
-            if (room?.open == true) {
-                item { Head("CHANNELS") }
-                items(room.channels.filter { !it.voice }) { c ->
-                    val on = c.id == Sandio.channel
-                    val unread = Sandio.feeds[room.id to c.id]?.unread == true
-                    Item(on, { Sandio.channel = c.id; Sandio.read(); close() }) {
-                        Sym(if (c.locked) "lock" else "hash", 18.dp, Gray)
-                        Title(c.name, 15.sp, Modifier.weight(1f), if (on || unread) Ink else Gray, 1)
-                        if (unread) Dot(Red)
-                    }
-                }
-                items(room.channels.filter { it.voice }) { c -> VoiceChannel(room, c, close) }
-                val here = present(room)
-                item { Head("HERE NOW   ${here.size + 1}") }
-                item { Person(room.members.first { it.key == room.me }, "You", true) }
-                items(here) { m ->
-                    val devices = m.keys.mapNotNull { Sandio.peers[it] }
-                    val pc = devices.any { it.key == m.key }
-                    Person(m, listOfNotNull(if (pc) "Online" else m.devices.firstOrNull { d -> devices.any { it.key == d.key } }?.name, title(m.role)).joinToString(" · "), true)
-                }
-                val away = room.members.filter { it.key != room.me && it !in here }
-                if (away.isNotEmpty()) {
-                    item { Head("OFFLINE   ${away.size}") }
-                    items(away) { Person(it, title(it.role) ?: "", false) }
-                }
+private fun People(room: Room?, show: (Member) -> Unit) {
+    LazyColumn(
+        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+        contentPadding = PaddingValues(bottom = 16.dp)
+    ) {
+        item(key = "head") {
+            Column(Modifier.padding(20.dp, 14.dp, 20.dp, 0.dp), Arrangement.spacedBy(3.dp)) {
+                Title("People", 29.sp)
+                Presence(room)
             }
         }
-        Item(false, { open(Page.Settings) }, Modifier.padding(12.dp)) {
-            Avatar(null, 38.dp)
-            Title(Sandio.name, 15.sp, Modifier.weight(1f), lines = 1)
-            Box(Modifier.semantics { contentDescription = "Settings" }) { Sym("gear", 20.dp, Gray) }
+        if (room?.open != true) return@LazyColumn
+        val here = present(room)
+        item(key = "on") { Head("Online · ${here.size + 1}") }
+        room.members.firstOrNull { it.key == room.me }?.let { me -> item("@" + me.key) { Person(room, me, true, Modifier.animateItem()) { show(me) } } }
+        items(here, { "@" + it.key }) { Person(room, it, true, Modifier.animateItem()) { show(it) } }
+        val away = room.members.filter { it.key != room.me && it !in here }
+        if (away.isNotEmpty()) {
+            item(key = "off") { Head("Offline · ${away.size}") }
+            items(away, { "@" + it.key }) { Person(room, it, false, Modifier.animateItem()) { show(it) } }
         }
     }
 }
 
-private fun title(role: String) = when (role) { "owner" -> "Owner"; "admin" -> "Admin"; "moderator" -> "Moderator"; else -> null }
+private fun state(room: Room, m: Member): String {
+    if (m.key == room.me) return Sandio.voice?.let { id -> "In " + (room.channels.firstOrNull { it.id == id }?.name ?: "voice") } ?: "On this phone"
+    val devices = m.keys.mapNotNull { Sandio.peers[it] }
+    if (devices.isEmpty()) return "Offline"
+    devices.firstOrNull { it.live }?.let { return "Sharing a screen" }
+    devices.firstNotNullOfOrNull { it.voice }?.let { id -> return "In " + (room.channels.firstOrNull { it.id == id }?.name ?: "voice") }
+    if (devices.none { it.key == m.key }) return "On " + (m.devices.firstOrNull { d -> devices.any { it.key == d.key } }?.name ?: "a phone")
+    return "Online"
+}
 
 @Composable
-private fun Head(text: String) = Label(text, 12.sp, modifier = Modifier.padding(8.dp, 18.dp, 8.dp, 6.dp), weight = FontWeight.Bold)
-
-@Composable
-private fun Item(on: Boolean, click: () -> Unit, modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) = Row(
-    modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).background(if (on) Panel else Side)
-        .clickable(onClick = click).padding(10.dp, 4.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically, content
-)
-
-@Composable
-private fun Person(m: Member, state: String, here: Boolean) = Row(
-    Modifier.fillMaxWidth().padding(8.dp, 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically
+private fun Person(room: Room, m: Member, here: Boolean, modifier: Modifier, click: () -> Unit) = Row(
+    modifier.fillMaxWidth().padding(horizontal = 12.dp).press(RoundedCornerShape(18.dp), onClick = click).padding(10.dp, 8.dp),
+    Arrangement.spacedBy(14.dp), Alignment.CenterVertically
 ) {
-    val me = Sandio.room?.me == m.key
+    val me = room.me == m.key
     val speaking = if (me) Sandio.talking else m.keys.any { Sandio.peers[it]?.speaking == true }
-    Avatar(m.key, 36.dp, speaking, !here)
+    Box {
+        Avatar(m.key, 48.dp, speaking, !here)
+        if (here) Box(Modifier.align(Alignment.BottomEnd).background(Base, CircleShape).padding(3.dp)) { Dot(Green, 9.dp) }
+    }
     Column(Modifier.weight(1f)) {
-        Title(m.name, 14.sp, color = if (here) Ink else Gray, lines = 1)
-        if (state.isNotEmpty()) Label(state, 12.sp, lines = 1)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Title(m.name, 16.sp, Modifier.weight(1f, false), if (here) Ink else Gray, 1)
+            if (me) Chip("You", Gray)
+            title(m.role)?.let { Chip(it) }
+        }
+        Label(state(room, m), 13.sp, lines = 1)
     }
 }
 
-/** Asks for the microphone the first time, then runs [then]. */
+/** Someone's card, from the bottom of the screen. */
 @Composable
-private fun rememberVoice(then: () -> Unit): () -> Unit {
-    val app = LocalContext.current
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        if (it) then() else Sandio.notice = "Allow the microphone for Sandio in Android’s settings to talk."
+private fun Card(room: Room, m: Member, page: (Page) -> Unit) = Column(Modifier.navigationBarsPadding().padding(bottom = 24.dp)) {
+    Box {
+        Dusk(Modifier.fillMaxWidth().height(130.dp))
+        Box(Modifier.padding(start = 20.dp, top = 84.dp).background(Panel, CircleShape).padding(5.dp)) { Avatar(m.key, 84.dp) }
     }
-    return {
-        if (app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) then()
-        else ask.launch(Manifest.permission.RECORD_AUDIO)
-    }
-}
-
-@Composable
-private fun VoiceChannel(room: Room, c: Channel, close: () -> Unit) {
-    val join = rememberVoice { Sandio.joinVoice(c.id); close() }
-    val inside = Sandio.voice == c.id
-    Item(inside, { if (!inside) join() }) {
-        Sym("voice", 18.dp, if (inside) Green else Gray)
-        Title(c.name, 15.sp, Modifier.weight(1f), if (inside) Ink else Gray, 1)
-        if (!inside) Label("Join", 13.sp, Lilac)
-    }
-    for (p in Sandio.peers.values.filter { it.voice == c.id }) Row(
-        Modifier.padding(start = 38.dp, top = 3.dp, bottom = 3.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically
-    ) {
-        Avatar(room.person(p.key)?.key ?: p.key, 24.dp, p.speaking)
-        Label(if (Sandio.isMine(p.key)) "You, on your PC" else who(p.key), 13.sp, if (p.speaking) Green else Gray, lines = 1)
-        if (p.muted) Sym("mute", 14.dp, Gray)
-    }
-}
-
-@Composable
-private fun VoiceBar(room: Room?) {
-    val id = Sandio.voice ?: return
-    val others = Sandio.peers.values.filter { it.voice == id }
-    Row(
-        Modifier.fillMaxWidth().padding(10.dp, 4.dp).clip(RoundedCornerShape(14.dp)).background(Panel).padding(start = 14.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-            Title(room?.channels?.firstOrNull { it.id == id }?.name ?: "Voice", 14.sp, color = Green, lines = 1)
-            val speaking = others.filter { it.speaking }.map { who(it.key) } + if (Sandio.talking) listOf("You") else emptyList()
-            Label(
-                if (speaking.isNotEmpty()) speaking.distinct().joinToString(", ") + " speaking"
-                else if (others.isEmpty()) "Just you" else "With " + others.map { who(it.key) }.distinct().joinToString(", "),
-                12.sp, lines = 1
-            )
+    Column(Modifier.padding(24.dp, 10.dp), Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Title(m.name, 24.sp, Modifier.weight(1f, false), lines = 1)
+            title(m.role)?.let { Chip(it) }
         }
-        Tap(if (Voice.silent || Voice.muted) "mute" else "mic", if (Voice.muted) "Unmute" else "Mute", color = if (Voice.muted || Voice.deaf) Red else Ink) { Sandio.mute() }
-        Tap(if (Voice.deaf) "deaf" else "headphones", if (Voice.deaf) "Hear others" else "Stop hearing others", color = if (Voice.deaf) Red else Ink) { Sandio.deafen() }
-        Tap(if (Voice.speaker) "voice" else "phone", if (Voice.speaker) "Use the earpiece" else "Use the speaker") { Voice.loud(!Voice.speaker) }
-        Tap("hangup", "Leave voice", color = Red) { Sandio.leaveVoice(null) }
-    }
-}
-
-// Chat
-
-private val clock: DateTimeFormatter = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
-private val calendar: DateTimeFormatter = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
-private fun day(ts: Long): LocalDate = Instant.ofEpochMilli(ts.coerceIn(0, 253402300799000)).atZone(ZoneId.systemDefault()).toLocalDate()
-private fun time(ts: Long) = Instant.ofEpochMilli(ts.coerceIn(0, 253402300799000)).atZone(ZoneId.systemDefault()).format(clock)
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun Chat(room: Room, modifier: Modifier, open: (Page) -> Unit) {
-    val at = room.id to Sandio.channel!!
-    val feed = Sandio.feeds[at] ?: Feed()
-    val list = rememberLazyListState()
-    var menu by remember { mutableStateOf<Message?>(null) }
-    LaunchedEffect(at, feed.unread) { Sandio.read() }
-    LaunchedEffect(at) { list.scrollToItem(0) }
-    val newest = feed.lines.lastOrNull()
-    LaunchedEffect(newest?.id) {
-        if (newest != null && (newest.sending != null || list.firstVisibleItemIndex <= 2)) list.animateScrollToItem(0)
-    }
-    LaunchedEffect(at) {
-        snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) to list.layoutInfo.totalItemsCount }
-            .distinctUntilChanged().collect { (last, total) -> if (total > 1 && last >= total - 8) Sandio.older() }
-    }
-    if (feed.lines.isEmpty()) {
-        return Column(modifier.fillMaxWidth(), Arrangement.Center, Alignment.CenterHorizontally) {
-            Title(if (feed.loaded) "No messages yet" else "Loading…", 18.sp)
+        Label(state(room, m), 15.sp)
+        for (d in m.devices) Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+            Sym("mobile", 17.dp, Gray)
+            Label(d.name, 14.sp, lines = 1)
         }
-    }
-    val lines = feed.lines.asReversed()
-    LazyColumn(modifier.fillMaxWidth(), list, PaddingValues(vertical = 8.dp), reverseLayout = true) {
-        items(lines.size, { lines[it].id }) { i ->
-            val m = lines[i]
-            val above = lines.getOrNull(i + 1)
-            val newDay = above == null || day(above.ts) != day(m.ts)
-            Column {
-                if (newDay) Label(if (day(m.ts) == LocalDate.now()) "Today" else day(m.ts).format(calendar), 12.sp,
-                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(12.dp), weight = FontWeight.Bold)
-                val joined = !newDay && above!!.author == m.author && m.ts - above.ts in 0..300_000
-                Line(room, m, joined, { menu = m }) { open(Page.Look(it, m.author)) }
-            }
-        }
-    }
-    menu?.let { m ->
-        ModalBottomSheet({ menu = null }, containerColor = Panel) { Actions(room, m) { menu = null } }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun Line(room: Room, m: Message, joined: Boolean, menu: () -> Unit, look: (Media) -> Unit) = Row(
-    Modifier.fillMaxWidth().combinedClickable(onLongClick = menu, onLongClickLabel = "Message options") {
-        if (m.sending == Sending.Failed) Sandio.retry(m.id)
-    }.padding(14.dp, if (joined) 2.dp else 8.dp, 14.dp, 2.dp)
-) {
-    if (joined) Spacer(Modifier.width(38.dp)) else Avatar(m.author, 38.dp)
-    Column(Modifier.padding(start = 12.dp).weight(1f)) {
-        if (!joined) Row(verticalAlignment = Alignment.Bottom) {
-            Title(room.members.firstOrNull { it.key == m.author }?.name ?: m.name, 15.sp, Modifier.weight(1f, false), lines = 1)
-            Label("  " + time(m.ts), 12.sp)
-        }
-        if (m.deleted) Label("Message deleted", 15.sp)
-        else {
-            if (m.body.isNotEmpty()) Label(m.body, 15.sp, if (m.sending != null) Gray else Ink)
-            m.media?.let { Card(it, m, look) }
-            if (m.edited) Label("Edited", 11.sp)
-        }
-        when (m.sending) {
-            Sending.Waiting -> Label("Sending…", 12.sp)
-            Sending.Failed -> Label("Not sent. Tap to try again.", 12.sp, Red)
-            null -> {}
-        }
-    }
-}
-
-@Composable
-private fun Card(media: Media, m: Message, look: (Media) -> Unit) {
-    val img = remember(media.poster) { if (media.poster.isEmpty()) null else previewOf(media.poster, 320) }
-    val what = when (media.kind) { Kind.Image -> "Picture"; Kind.Gif -> "GIF"; Kind.Video -> "Video" }
-    Column(
-        Modifier.padding(top = 6.dp).widthIn(max = 300.dp).clip(RoundedCornerShape(14.dp)).background(Panel)
-            .clickable { if (m.sending == null) look(media) }.semantics { contentDescription = "$what ${media.name}" }
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            if (img != null) Image(
-                remember(img) { img.asImageBitmap() }, null,
-                Modifier.fillMaxWidth().aspectRatio((img.width.toFloat() / img.height).coerceIn(0.6f, 2.5f)),
-                contentScale = androidx.compose.ui.layout.ContentScale.Crop
-            ) else Box(Modifier.fillMaxWidth().height(120.dp), Alignment.Center) { Sym("file", 30.dp, Gray) }
-            if (media.kind != Kind.Image) Box(Modifier.background(Base.copy(alpha = 0.75f), RoundedCornerShape(12.dp)).padding(12.dp)) { Sym("play", 24.dp) }
-        }
-        Row(Modifier.padding(12.dp, 9.dp)) {
-            Label(what, 12.sp, Ink, Modifier.weight(1f), FontWeight.SemiBold)
-            Label(pretty(media.size), 12.sp)
-        }
-    }
-}
-
-fun pretty(n: Long): String {
-    for ((base, unit) in listOf((1L shl 30) to "GB", (1L shl 20) to "MB", (1L shl 10) to "KB")) {
-        if (n >= base) return "%.1f %s".format(n.toDouble() / base, unit)
-    }
-    return "$n B"
-}
-
-private var editing by mutableStateOf<Message?>(null)
-
-@Composable
-private fun Actions(room: Room, m: Message, close: () -> Unit) {
-    val app = LocalContext.current
-    var sure by remember { mutableStateOf(false) }
-    val mine = m.author == room.me
-    val theirs = room.members.firstOrNull { it.key == m.author }?.role
-    Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding(), Arrangement.spacedBy(8.dp)) {
-        Label("${time(m.ts)}, ${day(m.ts).format(calendar)}", 13.sp)
-        if (m.body.isNotEmpty()) Push("Copy text", Modifier.fillMaxWidth(), "copy") {
-            app.getSystemService(android.content.ClipboardManager::class.java)
-                .setPrimaryClip(android.content.ClipData.newPlainText("Message", m.body))
-            close()
-        }
-        if (mine && !m.deleted && m.sending == null) Push("Edit", Modifier.fillMaxWidth(), "chat") { editing = m; close() }
-        if (!m.deleted && m.sending == null && (mine || rank(room.role) >= 1 && rank(room.role) > rank(theirs))) {
-            Push(if (sure) "Delete for everyone?" else "Delete", Modifier.fillMaxWidth(), "close", if (sure) Red else Raised) {
-                if (sure) { Sandio.delete(m.id); close() } else sure = true
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun Composer(room: Room) {
-    val channel = room.channels.firstOrNull { it.id == Sandio.channel } ?: return
-    if (channel.locked && rank(room.role) < 1) {
-        return Label("Only moderators can write in this channel.", 14.sp, modifier = Modifier.padding(20.dp))
-    }
-    val drafts = remember { mutableStateMapOf<String, TextFieldValue>() }
-    val key = room.id + channel.id
-    var attach by remember { mutableStateOf(false) }
-    var edited by remember { mutableStateOf(TextFieldValue("")) }
-    val change = editing
-    val focus = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(change?.id) {
-        change?.let {
-            edited = TextFieldValue(it.body, TextRange(it.body.length))
-            delay(300) // The menu has to close before the keyboard can open.
-            focus.requestFocus()
-            keyboard?.show()
-        }
-    }
-    BackHandler(change != null || attach) { editing = null; attach = false }
-    LaunchedEffect(key) { editing = null }
-    val text = if (change != null) edited else drafts[key] ?: TextFieldValue("")
-    val picture = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            Sandio.sendPicture(uri, (drafts[key]?.text ?: "").trim())
-            drafts.remove(key)
-        }
-    }
-    var own by rememberSaveable { mutableStateOf(false) }
-    val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) Sandio.sendFile(it, own) }
-    Column {
-        if (change != null) Row(Modifier.padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Label("Editing your message", 13.sp, Lilac, Modifier.weight(1f))
-            Tap("close", "Stop editing") { editing = null }
-        }
-        if (attach && change == null) FlowRow(Modifier.padding(10.dp, 4.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
-            Push("Picture or video", icon = "attach") {
-                attach = false
-                picture.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-            }
-            if (Sandio.peers.keys.any(Sandio::isMine)) {
-                Push("File to my PC", icon = "file") { attach = false; own = true; file.launch(arrayOf("*/*")) }
-            }
-            Push("File to everyone here", icon = "file") { attach = false; own = false; file.launch(arrayOf("*/*")) }
-        }
-        Row(Modifier.padding(6.dp), verticalAlignment = Alignment.Bottom) {
-            if (change == null) Tap("plus", if (attach) "Close attachments" else "Attach", color = Gray) { attach = !attach }
-            androidx.compose.foundation.text.BasicTextField(
-                text, { v ->
-                    if (v.text.toByteArray().size <= 8192) { if (change != null) edited = v else drafts[key] = v }
-                }, Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = "Message" }, textStyle = TextStyle(Ink, 16.sp), maxLines = 6,
-                cursorBrush = androidx.compose.ui.graphics.SolidColor(Lilac),
-                keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences)
-            ) { field ->
-                Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(16.dp)).background(Panel).padding(16.dp, 13.dp)) {
-                    if (text.text.isEmpty()) Label("Message ${channel.name}", 16.sp, lines = 1)
-                    field()
-                }
-            }
-            val ready = text.text.isNotBlank()
-            Tap("send", if (change != null) "Save changes" else "Send", color = if (ready) Lilac else Gray) {
-                if (!ready) return@Tap
-                val body = text.text.trim().replace("\u0000", "")
-                if (change != null) {
-                    if (body != change.body) Sandio.edit(change.id, body)
-                    editing = null
-                } else {
-                    Sandio.post(body)
-                    drafts.remove(key)
-                }
-            }
+        m.keys.firstOrNull { Sandio.peers[it]?.live == true }?.let { k ->
+            Push("Watch their screen", Modifier.fillMaxWidth(), "screen", Accent) { Sandio.links[k]?.let { page(Page.Watch(it)) } }
         }
     }
 }

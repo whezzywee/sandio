@@ -30,6 +30,9 @@ object Screen {
 
     var size by mutableStateOf<Pair<Int, Int>?>(null)
         private set
+    /** The first picture is on screen. */
+    var started by mutableStateOf(false)
+        private set
     var picture by mutableStateOf<Bitmap?>(null)
         private set
     /** Counts drawn tile pictures, because the bitmap is reused. */
@@ -46,7 +49,7 @@ object Screen {
     /** Main thread. The surface belongs to the open viewing page. */
     fun open(link: Link, surface: Surface) {
         close()
-        size = null; picture = null; pointer = null; paused = false
+        size = null; started = false; picture = null; pointer = null; paused = false
         val v = Viewer(link, surface)
         viewer = v
         watching = link
@@ -94,6 +97,7 @@ object Screen {
         private var codec: MediaCodec? = null
         private var coded: Pair<Int, Int>? = null
         private var asked = false
+        private var first = true
         private var canvas: Bitmap? = null
 
         fun start() {
@@ -122,6 +126,7 @@ object Screen {
                 if (watching !== link) return@post
                 size = w to h
                 picture = tiled
+                if (tiled != null) started = true
                 drawn++
             }
         }
@@ -168,17 +173,21 @@ object Screen {
             val c = codec ?: return
             val info = MediaCodec.BufferInfo()
             var last = -1
-            var first = true
+            var head = true
             try {
                 while (true) {
-                    val i = c.dequeueOutputBuffer(info, if (first) wait else 0)
-                    first = false
+                    val i = c.dequeueOutputBuffer(info, if (head) wait else 0)
+                    head = false
                     if (i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue
                     if (i < 0) break
                     if (last >= 0) c.releaseOutputBuffer(last, false)
                     last = i
                 }
-                if (last >= 0) { c.releaseOutputBuffer(last, true); Screen.frames.incrementAndGet() }
+                if (last >= 0) {
+                    c.releaseOutputBuffer(last, true)
+                    Screen.frames.incrementAndGet()
+                    if (first) { first = false; Sandio.main.post { if (watching === link) started = true } }
+                }
             } catch (e: IllegalStateException) {
                 if (running) throw e
             }

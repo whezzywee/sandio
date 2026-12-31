@@ -101,7 +101,7 @@ object Shared {
             if (scale < 1) d.setTargetSize(maxOf(1, (info.size.width * scale).toInt()), maxOf(1, (info.size.height * scale).toInt()))
             d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }
-        for ((w, h, q) in listOf(Triple(280, 158, 72), Triple(200, 112, 60), Triple(120, 68, 56))) {
+        for ((w, h, q) in listOf(Triple(320, 180, 78), Triple(280, 158, 70), Triple(200, 112, 60), Triple(120, 68, 56))) {
             val scale = minOf(w.toFloat() / img.width, h.toFloat() / img.height, 1f)
             val small = Bitmap.createScaledBitmap(img, maxOf(1, (img.width * scale).toInt()), maxOf(1, (img.height * scale).toInt()), true)
             val bytes = ByteArrayOutputStream().also { small.compress(Bitmap.CompressFormat.JPEG, q, it) }.toByteArray()
@@ -178,10 +178,9 @@ class Fetcher(private val room: String, private val media: Media, private val ho
     @Volatile var cancelled = false
 
     fun load(app: Context, progress: (Float) -> Unit): File? {
-        Shared.file(room, media.id).let { if (it.isFile && it.length() == media.size) return it }
+        local(app, room, media)?.let { return it }
         val dir = File(app.cacheDir, "media").apply { mkdirs() }
         val done = File(dir, "$room-${media.id}")
-        if (done.isFile && done.length() == media.size) return done
         if (dir.usableSpace < media.size + (64L shl 20)) return null
         val part = File.createTempFile("get", null, dir)
         try {
@@ -219,6 +218,12 @@ class Fetcher(private val room: String, private val media: Media, private val ho
             }
         }
         return true
+    }
+
+    companion object {
+        /** The file if this phone sent it or already fetched it. */
+        fun local(app: Context, room: String, media: Media): File? =
+            listOf(Shared.file(room, media.id), File(app.cacheDir, "media/$room-${media.id}")).firstOrNull { it.isFile && it.length() == media.size }
     }
 
     // The cache keeps the newest 500 MB.

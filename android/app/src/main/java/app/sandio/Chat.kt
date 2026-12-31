@@ -1,0 +1,409 @@
+package app.sandio
+
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+
+private val clock: DateTimeFormatter = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
+private val calendar: DateTimeFormatter = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+private fun at(ts: Long) = Instant.ofEpochMilli(ts.coerceIn(0, 253402300799000)).atZone(ZoneId.systemDefault())
+private fun day(ts: Long): LocalDate = at(ts).toLocalDate()
+private fun time(ts: Long) = at(ts).format(clock)
+private fun date(ts: Long): String = when (val d = day(ts)) {
+    LocalDate.now() -> "Today"
+    LocalDate.now().minusDays(1) -> "Yesterday"
+    else -> d.format(calendar)
+}
+/** The time today, the date before that. */
+fun short(ts: Long): String = if (day(ts) == LocalDate.now()) time(ts) else date(ts)
+
+fun pretty(n: Long): String {
+    for ((base, unit) in listOf((1L shl 30) to "GB", (1L shl 20) to "MB", (1L shl 10) to "KB")) {
+        if (n >= base) return "%.1f %s".format(n.toDouble() / base, unit)
+    }
+    return "$n B"
+}
+
+private val LINK = Regex("https?://[^\\s<>\"]+")
+/** Web addresses in a message, as ranges of its text. */
+fun links(body: String): List<IntRange> = LINK.findAll(body).map { m ->
+    m.range.first..<m.range.first + m.value.trimEnd('.', ',', ')', '!', '?', ';', ':', '\'').length
+}.filter { it.last - it.first > 8 }.toList()
+
+private fun styled(body: String) = buildAnnotatedString {
+    append(body)
+    val look = TextLinkStyles(SpanStyle(Sand, textDecoration = TextDecoration.Underline))
+    for (r in links(body)) addLink(LinkAnnotation.Url(body.substring(r), look), r.first, r.last + 1)
+}
+
+/** Up to eight emoji and nothing else. */
+fun emoji(body: String): Boolean = body.length <= 24 && body.isNotBlank() && body.codePoints().allMatch {
+    Character.isWhitespace(it) || it == 0x200d || it == 0xfe0f || it in 0x2600..0x27bf || it in 0x1f000..0x1faff
+}
+
+@Composable
+fun ChatPage(room: Room, close: () -> Unit, stage: () -> Unit, talk: (String) -> Unit, page: (Page) -> Unit) {
+    val channel = room.channels.firstOrNull { it.id == Sandio.channel }
+    DisposableEffect(Unit) {
+        Sandio.reading = true
+        Sandio.read()
+        onDispose { Sandio.reading = false }
+    }
+    Column(Modifier.fillMaxSize().background(Base).pointerInput(Unit) {}.safeDrawingPadding()) {
+        Row(Modifier.fillMaxWidth().padding(6.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Tap("left", "Back", onClick = close)
+            Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
+                Title(channel?.name ?: room.name, 18.sp, lines = 1)
+                Presence(room)
+            }
+            room.channels.firstOrNull { it.voice }?.let { v ->
+                val inside = Sandio.voice != null
+                val busy = Sandio.peers.values.any { it.voice == v.id }
+                Tap("headphones", if (inside) "Open the call" else "Join voice", Modifier.padding(end = 6.dp), fill = if (inside || busy) Green else Panel, size = 44.dp) {
+                    if (inside) stage() else talk(v.id)
+                }
+            }
+        }
+        Banners(page)
+        Messages(room, Modifier.weight(1f), page)
+        VoiceBar(room, stage)
+        Composer(room)
+    }
+}
+
+/** Where messages will be, while they are on their way. */
+@Composable
+private fun Ghosts(modifier: Modifier) {
+    val glow = rememberInfiniteTransition(label = "ghost").animateFloat(0.35f, 0.9f, infiniteRepeatable(tween(800), RepeatMode.Reverse), "glow")
+    Column(modifier.fillMaxWidth().padding(16.dp).graphicsLayer { alpha = glow.value }, Arrangement.spacedBy(22.dp, Alignment.Bottom)) {
+        for (w in listOf(0.7f, 0.45f, 0.85f, 0.55f, 0.65f)) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.size(40.dp).background(Panel, CircleShape))
+            Column(Modifier.weight(1f).padding(top = 3.dp), Arrangement.spacedBy(9.dp)) {
+                Box(Modifier.fillMaxWidth(0.24f).height(11.dp).background(Panel, CircleShape))
+                Box(Modifier.fillMaxWidth(w).height(14.dp).background(Panel, CircleShape))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Messages(room: Room, modifier: Modifier, page: (Page) -> Unit) {
+    val at = room.id to (Sandio.channel ?: return)
+    val feed = Sandio.feeds[at] ?: Feed()
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var menu by remember { mutableStateOf<Message?>(null) }
+    LaunchedEffect(at, feed.unread) { Sandio.read() }
+    LaunchedEffect(at) { list.scrollToItem(0) }
+    val newest = feed.lines.lastOrNull()
+    LaunchedEffect(newest?.id) {
+        if (newest != null && (newest.sending != null || list.firstVisibleItemIndex <= 2)) list.animateScrollToItem(0)
+    }
+    LaunchedEffect(at) {
+        snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) to list.layoutInfo.totalItemsCount }
+            .distinctUntilChanged().collect { (last, total) -> if (total > 1 && last >= total - 8) Sandio.older() }
+    }
+    if (feed.lines.isEmpty()) {
+        if (!feed.loaded) return Ghosts(modifier)
+        return Column(modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+            Badge("chat", 72.dp)
+            Title("It’s quiet here", 22.sp)
+            Label("Say hello or send a picture.", 15.sp)
+        }
+    }
+    val lines = feed.lines.asReversed()
+    val away by remember { derivedStateOf { list.firstVisibleItemIndex > 4 } }
+    Box(modifier.fillMaxWidth()) {
+        LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(vertical = 10.dp), reverseLayout = true) {
+            items(lines.size, { "@" + lines[it].id }) { i ->
+                val m = lines[i]
+                val above = lines.getOrNull(i + 1)
+                val newDay = above == null || day(above.ts) != day(m.ts)
+                Column(Modifier.animateItem(fadeInSpec = tween(220), placementSpec = spring(0.85f, 500f))) {
+                    if (newDay) Label(date(m.ts), 12.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(12.dp).background(Panel, CircleShape).padding(12.dp, 4.dp), weight = FontWeight.SemiBold)
+                    val joined = !newDay && above!!.author == m.author && m.ts - above.ts in 0..300_000
+                    Line(room, m, joined, { menu = m }) { page(Page.Look(it, m.author)) }
+                }
+            }
+            if (feed.loading) item("older") { Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) { Spin(20.dp) } }
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            away, Modifier.align(Alignment.BottomEnd).padding(16.dp), scaleIn(spring(0.6f, 500f)) + fadeIn(), scaleOut() + fadeOut()
+        ) { Tap("down", "Latest messages", Modifier.border(1.dp, Color(0xff3a3a48), CircleShape), fill = Raised) { scope.launch { list.animateScrollToItem(0) } } }
+    }
+    menu?.let { m ->
+        ModalBottomSheet({ menu = null }, containerColor = Panel) { Actions(room, m) { menu = null } }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Line(room: Room, m: Message, joined: Boolean, menu: () -> Unit, look: (Media) -> Unit) {
+    val touch = LocalHapticFeedback.current
+    val hold = { touch.performHapticFeedback(HapticFeedbackType.LongPress); menu() }
+    Row(
+        Modifier.fillMaxWidth().combinedClickable(onLongClick = hold, onLongClickLabel = "Message options") {
+            if (m.sending == Sending.Failed) Sandio.retry(m.id)
+        }.padding(16.dp, if (joined) 2.dp else 10.dp, 16.dp, 2.dp)
+    ) {
+        val speaking = room.members.firstOrNull { it.key == m.author }?.keys?.any { Sandio.peers[it]?.speaking == true } == true
+        if (joined) Spacer(Modifier.width(40.dp)) else Avatar(m.author, 40.dp, speaking)
+        Column(Modifier.padding(start = 12.dp).weight(1f)) {
+            if (!joined) Row(verticalAlignment = Alignment.CenterVertically) {
+                Title(room.members.firstOrNull { it.key == m.author }?.name ?: m.name, 15.sp, Modifier.weight(1f, false), lines = 1)
+                Label("  " + time(m.ts), 12.sp)
+            }
+            if (m.deleted) Label("Message deleted", 15.sp)
+            else {
+                if (m.body.isNotEmpty()) {
+                    val large = emoji(m.body)
+                    Text(remember(m.body) { styled(m.body) }, color = if (m.sending != null) Gray else Ink, fontSize = if (large) 40.sp else 16.sp, lineHeight = if (large) 50.sp else 23.sp)
+                }
+                m.media?.let { Picture(room, it, m, hold, look) }
+                if (m.edited) Label("Edited", 11.sp)
+            }
+            when (m.sending) {
+                Sending.Waiting -> Row(Modifier.padding(top = 3.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) { Spin(11.dp, Gray); Label("Sending…", 12.sp) }
+                Sending.Failed -> Label("Not sent. Tap to try again.", 13.sp, Rose)
+                null -> {}
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Picture(room: Room, media: Media, m: Message, hold: () -> Unit, look: (Media) -> Unit) {
+    val app = LocalContext.current
+    val small = remember(media.poster) { if (media.poster.isEmpty()) null else previewOf(media.poster, 320) }
+    val key = "${room.id}-${media.id}"
+    val sharp = Stills.ready[key]
+    val busy = Stills.busy[key]
+    val online = Sandio.holders(m.author).isNotEmpty() || m.author == room.me
+    DisposableEffect(key, online, busy == null) {
+        val stop = Stills.want(app, room.id, media, m.author)
+        onDispose(stop)
+    }
+    val what = when (media.kind) { Kind.Image -> "Picture"; Kind.Gif -> "GIF"; Kind.Video -> "Video" }
+    val from = sharp ?: small
+    val ratio = if (from == null) 1.6f else (from.width.toFloat() / from.height).coerceIn(0.6f, 2.6f)
+    BoxWithConstraints(Modifier.padding(top = 6.dp, bottom = 4.dp)) {
+        val width = minOf(maxWidth, 360.dp, 380.dp * ratio)
+        Box(
+            Modifier.width(width).aspectRatio(ratio).clip(RoundedCornerShape(20.dp)).background(Panel)
+                .combinedClickable(onLongClick = hold) { if (m.sending == null) look(media) }
+                .semantics { contentDescription = "$what ${media.name}" }, Alignment.Center
+        ) {
+            if (small != null) Image(remember(small) { small.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            else if (sharp == null) Sym(if (media.kind == Kind.Video) "play" else "image", 32.dp, Gray)
+            androidx.compose.animation.AnimatedVisibility(sharp != null, enter = fadeIn(tween(300)), exit = fadeOut()) {
+                sharp?.let { Image(remember(it) { it.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+            }
+            if (media.kind == Kind.Video) Box(Modifier.size(62.dp).background(Base.copy(alpha = 0.78f), CircleShape).border(1.dp, Color(0x33ffffff), CircleShape), Alignment.Center) { Sym("play", 27.dp) }
+            val note = when {
+                media.kind == Kind.Video -> "Video · ${pretty(media.size)}"
+                media.kind == Kind.Gif -> "GIF"
+                sharp == null && busy != null -> pretty(media.size)
+                sharp == null && !online -> "Preview only"
+                else -> null
+            }
+            if (note != null) Row(
+                Modifier.align(Alignment.BottomStart).padding(9.dp).background(Base.copy(alpha = 0.8f), CircleShape).padding(11.dp, 5.dp),
+                Arrangement.spacedBy(7.dp), Alignment.CenterVertically
+            ) {
+                if (sharp == null && busy != null) CircularProgressIndicator({ busy }, Modifier.size(13.dp), Sand, 2.dp, Raised)
+                Label(note, 12.sp, Ink, weight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+private var editing by mutableStateOf<Message?>(null)
+
+@Composable
+private fun Choice(icon: String, text: String, color: Color = Ink, click: () -> Unit) = Row(
+    Modifier.fillMaxWidth().press(RoundedCornerShape(18.dp), onClick = click).padding(10.dp, 8.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically
+) {
+    Badge(icon, 42.dp, if (color == Ink) Sand else color)
+    Title(text, 16.sp, color = color)
+}
+
+@Composable
+private fun Actions(room: Room, m: Message, close: () -> Unit) {
+    val app = LocalContext.current
+    var sure by remember { mutableStateOf(false) }
+    val mine = m.author == room.me
+    val theirs = room.members.firstOrNull { it.key == m.author }?.role
+    Column(Modifier.padding(horizontal = 14.dp).padding(bottom = 20.dp).navigationBarsPadding(), Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth().padding(8.dp, 0.dp, 8.dp, 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            Avatar(m.author, 38.dp)
+            Column(Modifier.weight(1f)) {
+                Title(room.members.firstOrNull { it.key == m.author }?.name ?: m.name, 15.sp, lines = 1)
+                Label(m.body.ifEmpty { "${date(m.ts)}, ${time(m.ts)}" }, 13.sp, lines = 1)
+            }
+        }
+        if (m.body.isNotEmpty()) Choice("copy", "Copy text") {
+            app.getSystemService(android.content.ClipboardManager::class.java)
+                .setPrimaryClip(android.content.ClipData.newPlainText("Message", m.body))
+            close()
+        }
+        if (mine && !m.deleted && m.sending == null) Choice("pencil", "Edit") { editing = m; close() }
+        if (!m.deleted && m.sending == null && (mine || rank(room.role) >= 1 && rank(room.role) > rank(theirs))) {
+            Choice("trash", if (sure) "Delete for everyone?" else "Delete", Rose) { if (sure) { Sandio.delete(m.id); close() } else sure = true }
+        }
+    }
+}
+
+@Composable
+private fun RowScope.Way(icon: String, text: String, click: () -> Unit) = Column(
+    Modifier.weight(1f).press(RoundedCornerShape(20.dp), Panel, onClick = click).padding(8.dp, 14.dp), Arrangement.spacedBy(9.dp), Alignment.CenterHorizontally
+) {
+    Badge(icon, 44.dp)
+    Label(text, 13.sp, Ink, weight = FontWeight.SemiBold, lines = 1)
+}
+
+@Composable
+private fun Composer(room: Room) {
+    val channel = room.channels.firstOrNull { it.id == Sandio.channel } ?: return
+    if (channel.locked && rank(room.role) < 1) {
+        return Row(Modifier.fillMaxWidth().padding(20.dp), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+            Sym("lock", 15.dp, Gray)
+            Label("Only moderators can write here.", 14.sp)
+        }
+    }
+    val drafts = remember { mutableStateMapOf<String, TextFieldValue>() }
+    val key = room.id + channel.id
+    var attach by remember { mutableStateOf(false) }
+    var edited by remember { mutableStateOf(TextFieldValue("")) }
+    var focused by remember { mutableStateOf(false) }
+    val change = editing
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(change?.id) {
+        change?.let {
+            edited = TextFieldValue(it.body, TextRange(it.body.length))
+            delay(300) // The menu has to close before the keyboard can open.
+            focus.requestFocus()
+            keyboard?.show()
+        }
+    }
+    BackHandler(change != null || attach) { editing = null; attach = false }
+    LaunchedEffect(key) { editing = null }
+    val text = if (change != null) edited else drafts[key] ?: TextFieldValue("")
+    val picture = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            Sandio.sendPicture(uri, (drafts[key]?.text ?: "").trim())
+            drafts.remove(key)
+        }
+    }
+    var own by rememberSaveable { mutableStateOf(false) }
+    val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) Sandio.sendFile(it, own) }
+    Column(Modifier.animateContentSize(spring(0.85f, 500f))) {
+        if (Sandio.preparing) Row(Modifier.padding(22.dp, 6.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
+            Spin(14.dp)
+            Label("Preparing your picture…", 13.sp, Sand)
+        }
+        if (change != null) Row(Modifier.padding(start = 22.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Sym("pencil", 16.dp, Sand)
+            Label("Editing your message", 14.sp, Sand, Modifier.weight(1f).padding(start = 9.dp))
+            Tap("close", "Stop editing", color = Gray) { editing = null }
+        }
+        if (attach && change == null) Row(Modifier.padding(12.dp, 6.dp), Arrangement.spacedBy(8.dp)) {
+            Way("image", "Photo or video") {
+                attach = false
+                picture.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+            }
+            if (Sandio.peers.keys.any(Sandio::isMine)) Way("screen", "File to my PC") { attach = false; own = true; file.launch(arrayOf("*/*")) }
+            Way("users", "File to all") { attach = false; own = false; file.launch(arrayOf("*/*")) }
+        }
+        val edge by animateColorAsStateOf(if (focused) Accent.copy(alpha = 0.6f) else Line)
+        Row(
+            Modifier.padding(12.dp, 6.dp, 12.dp, 10.dp).clip(RoundedCornerShape(28.dp)).background(Side).border(1.dp, edge, RoundedCornerShape(28.dp)).padding(5.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            val turn by animateFloatAsState(if (attach) 45f else 0f, spring(0.5f, 500f), label = "turn")
+            if (change == null) Tap("plus", if (attach) "Close attachments" else "Attach", Modifier.rotate(turn), fill = Panel, size = 46.dp) { attach = !attach }
+            BasicTextField(
+                text, { v ->
+                    if (v.text.toByteArray().size <= 8192) { if (change != null) edited = v else drafts[key] = v }
+                }, Modifier.weight(1f).focusRequester(focus).onFocusChanged { focused = it.isFocused }.semantics { contentDescription = "Message" },
+                textStyle = TextStyle(Ink, 16.sp, lineHeight = 22.sp), maxLines = 6, cursorBrush = SolidColor(Accent),
+                keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences)
+            ) { field ->
+                Box(Modifier.heightIn(min = 46.dp).padding(14.dp, 12.dp), Alignment.CenterStart) {
+                    if (text.text.isEmpty()) Label("Message ${channel.name}", 16.sp, lines = 1)
+                    field()
+                }
+            }
+            val ready = text.text.isNotBlank()
+            val size by animateFloatAsState(if (ready) 1f else 0.86f, spring(0.45f, 600f), label = "send")
+            Tap(
+                if (change != null) "check" else "send", if (change != null) "Save changes" else "Send", Modifier.graphicsLayer { scaleX = size; scaleY = size },
+                if (ready) Dark else Gray, if (ready) Accent else Panel, 46.dp
+            ) {
+                if (!ready) return@Tap
+                val body = text.text.trim().replace("\u0000", "")
+                if (change != null) {
+                    if (body != change.body) Sandio.edit(change.id, body)
+                    editing = null
+                } else {
+                    Sandio.post(body)
+                    drafts.remove(key)
+                }
+            }
+        }
+    }
+}

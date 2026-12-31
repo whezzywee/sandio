@@ -14,29 +14,46 @@ import android.widget.ImageView
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -44,11 +61,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
+import kotlinx.coroutines.delay
 
 /** Pinch to zoom and drag. Double tap goes back to the whole picture. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun Zoom(tap: () -> Unit, content: @Composable BoxScope.() -> Unit) {
+private fun Zoom(tap: () -> Unit, grown: (Boolean) -> Unit = {}, content: @Composable BoxScope.() -> Unit) {
     var scale by remember { mutableFloatStateOf(1f) }
+    LaunchedEffect(scale > 1f) { grown(scale > 1f) }
     var shift by remember { mutableStateOf(Offset.Zero) }
     BoxWithConstraints(Modifier.fillMaxSize(), Alignment.Center) {
         val w = constraints.maxWidth
@@ -60,7 +80,7 @@ private fun Zoom(tap: () -> Unit, content: @Composable BoxScope.() -> Unit) {
             shift = Offset((shift.x + pan.x).coerceIn(-x, x), (shift.y + pan.y).coerceIn(-y, y))
         }
         Box(
-            Modifier.fillMaxSize().transformable(state)
+            Modifier.fillMaxSize().transformable(state, canPan = { scale > 1f })
                 .pointerInput(Unit) { detectTapGestures(onDoubleTap = { if (scale > 1f) { scale = 1f; shift = Offset.Zero } else scale = 2.5f }) { tap() } }
                 .graphicsLayer { scaleX = scale; scaleY = scale; translationX = shift.x; translationY = shift.y },
             Alignment.Center, content = content
@@ -106,7 +126,7 @@ fun WatchPage(link: Link, close: () -> Unit) {
         onDispose { if (Screen.watching === link) Screen.close() }
     }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        Zoom({ controls = !controls }) {
+        Zoom({ controls = !controls }, {}) {
             val size = Screen.size
             Box(if (size == null) Modifier.fillMaxSize() else Modifier.aspectRatio(size.first.toFloat() / size.second)) {
                 AndroidView({ context ->
@@ -136,60 +156,116 @@ fun WatchPage(link: Link, close: () -> Unit) {
                 }
             }
         }
-        if (Screen.size == null || Screen.paused) Title(
-            if (Screen.paused) "Paused" else "Waiting for the picture…", 17.sp, Modifier.align(Alignment.Center)
-        )
-        if (controls) Row(Modifier.fillMaxWidth().background(Color(0x99000000)).safeDrawingPadding().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Tap("close", "Stop watching", onClick = close)
-            Title("${Sandio.room?.person(link.peer)?.name ?: "Someone"}’s screen", 15.sp, Modifier.weight(1f), lines = 1)
-            Tap(if (Screen.muted) "silent" else "voice", if (Screen.muted) "Turn sound on" else "Turn sound off") { Screen.mute(!Screen.muted) }
+        val name = who(link.peer)
+        if (!Screen.started || Screen.paused) Column(Modifier.align(Alignment.Center), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
+            if (Screen.paused) Badge("lock", 72.dp) else Waves(180.dp, 72.dp) { Badge("screen", 72.dp) }
+            Title(if (Screen.paused) "Sharing is paused" else "Connecting to $name’s screen…", 19.sp)
+            Label(if (Screen.paused) "The picture returns by itself." else "The picture usually starts within a few seconds.", 14.sp)
+        }
+        LaunchedEffect(controls, Screen.started) { if (controls && Screen.started) { delay(4000); controls = false } }
+        AnimatedVisibility(controls || !Screen.started, enter = fadeIn() + slideInVertically { -it }, exit = fadeOut() + slideOutVertically { -it }) {
+            Row(
+                Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xcc000000), Color.Transparent))).safeDrawingPadding().padding(10.dp, 8.dp, 10.dp, 24.dp),
+                Arrangement.spacedBy(10.dp), Alignment.CenterVertically
+            ) {
+                Tap("close", "Stop watching", fill = Panel, size = 44.dp, onClick = close)
+                Column(Modifier.weight(1f)) {
+                    Title("$name’s screen", 16.sp, lines = 1)
+                    Label("Pinch to zoom, tap to hide this", 12.sp, lines = 1)
+                }
+                Tap(if (Screen.muted) "silent" else "voice", if (Screen.muted) "Turn sound on" else "Turn sound off", fill = if (Screen.muted) Muted else Panel, size = 44.dp) { Screen.mute(!Screen.muted) }
+            }
+        }
+    }
+}
+
+/** Every picture of the channel. Swipe sideways for the next one, down to close. */
+@Composable
+fun Viewer(first: Media, close: () -> Unit) {
+    BackHandler(onBack = close)
+    val at = remember { (Sandio.active ?: "") to (Sandio.channel ?: "") }
+    val lines = remember { Sandio.feeds[at]?.lines.orEmpty().filter { it.media != null && !it.deleted && it.sending == null } }
+    val start = lines.indexOfFirst { it.media?.id == first.id }
+    if (start < 0) return LaunchedEffect(Unit) { close() }
+    val pager = rememberPagerState(start) { lines.size }
+    val m = lines[pager.currentPage]
+    val app = LocalContext.current
+    var files by remember { mutableStateOf(mapOf<String, File>()) }
+    var controls by remember { mutableStateOf(true) }
+    var zoomed by remember { mutableStateOf(false) }
+    var pull by remember { mutableFloatStateOf(0f) }
+    val shown by animateFloatAsState(pull, if (pull == 0f) spring(0.7f, 500f) else snap(), label = "pull")
+    Fullscreen(m.media!!.kind == Kind.Video)
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = (1f - kotlin.math.abs(shown) / 1400f).coerceIn(0.3f, 1f)))) {
+        HorizontalPager(
+            pager, Modifier.fillMaxSize().graphicsLayer { translationY = shown; val k = 1f - kotlin.math.abs(shown) / 4000f; scaleX = k; scaleY = k }
+                .draggable(rememberDraggableState { pull += it }, Orientation.Vertical, !zoomed, onDragStopped = { if (kotlin.math.abs(pull) > 260f) close() else pull = 0f }),
+            pageSpacing = 16.dp, userScrollEnabled = !zoomed, key = { lines[it].id }
+        ) { i ->
+            val line = lines[i]
+            MediaView(at.first, line.media!!, line.author, i == pager.settledPage, { controls = !controls }, { zoomed = it }) { files = files + (line.id to it) }
+        }
+        AnimatedVisibility(controls && pull == 0f, enter = fadeIn(), exit = fadeOut()) {
+            Row(
+                Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xcc000000), Color.Transparent))).safeDrawingPadding().padding(10.dp, 8.dp, 10.dp, 28.dp),
+                Arrangement.spacedBy(11.dp), Alignment.CenterVertically
+            ) {
+                Tap("close", "Close", fill = Panel, size = 44.dp, onClick = close)
+                Avatar(m.author, 36.dp)
+                Column(Modifier.weight(1f)) {
+                    Title(Sandio.room?.members?.firstOrNull { it.key == m.author }?.name ?: m.name, 15.sp, lines = 1)
+                    Label("${short(m.ts)} · ${pretty(m.media.size)}", 12.sp, lines = 1)
+                }
+                files[m.id]?.let { f -> Tap("download", "Save to Downloads", fill = Panel, size = 44.dp) { save(app, m.media, f) } }
+            }
+        }
+        if (lines.size > 1) AnimatedVisibility(controls && pull == 0f, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
+            Label("${pager.currentPage + 1} of ${lines.size}", 13.sp, Ink, Modifier.safeDrawingPadding().padding(bottom = if (m.media.kind == Kind.Video) 110.dp else 18.dp).background(Color(0xaa0c0c11), CircleShape).padding(14.dp, 6.dp))
         }
     }
 }
 
 @Composable
-fun MediaPage(media: Media, author: String, close: () -> Unit) {
-    BackHandler(onBack = close)
-    Fullscreen(media.kind == Kind.Video)
+private fun MediaView(room: String, media: Media, author: String, active: Boolean, tap: () -> Unit, grown: (Boolean) -> Unit, got: (File) -> Unit) {
     val app = LocalContext.current
     var progress by remember { mutableFloatStateOf(0f) }
     var file by remember { mutableStateOf<File?>(null) }
     var picture by remember { mutableStateOf<Drawable?>(null) }
     var failed by remember { mutableStateOf(false) }
-    val room = remember { Sandio.active ?: "" }
     DisposableEffect(media.id) {
         val f = Fetcher(room, media) { Sandio.holders(author) }
         Sandio.work.execute {
-            val got = runCatching { f.load(app.applicationContext) { p -> Sandio.main.post { progress = p } } }.getOrNull()
-            val img = if (got == null || media.kind == Kind.Video) null else runCatching {
-                ImageDecoder.decodeDrawable(ImageDecoder.createSource(got)) { d, info, _ ->
+            val data = runCatching { f.load(app.applicationContext) { p -> Sandio.main.post { progress = p } } }.getOrNull()
+            val img = if (data == null || media.kind == Kind.Video) null else runCatching {
+                ImageDecoder.decodeDrawable(ImageDecoder.createSource(data)) { d, info, _ ->
                     val scale = 2560f / maxOf(info.size.width, info.size.height)
                     if (scale < 1) d.setTargetSize(maxOf(1, (info.size.width * scale).toInt()), maxOf(1, (info.size.height * scale).toInt()))
                 }
             }.getOrNull()
             Sandio.main.post {
                 if (f.cancelled) return@post
-                file = got
+                file = data
+                if (data != null) got(data)
                 picture = img
-                failed = got == null || (img == null && media.kind != Kind.Video)
+                failed = data == null || (img == null && media.kind != Kind.Video)
             }
         }
         onDispose { f.cancelled = true }
     }
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    val before = Stills.ready["$room-${media.id}"] ?: remember(media.id) { if (media.poster.isEmpty()) null else previewOf(media.poster, 320) }
+    Box(Modifier.fillMaxSize()) {
         val f = file
+        val still = @Composable {
+            if (before != null) Image(remember(before) { before.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        }
         when {
-            failed -> Column(Modifier.align(Alignment.Center).padding(32.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
-                Title("This can’t be opened now", 18.sp)
-                Label("The file is on the sender’s device. Try again when they are online.")
-            }
-            picture != null -> Zoom({}) {
+            picture != null -> Zoom(tap, grown) {
                 AndroidView({ ImageView(it).apply { scaleType = ImageView.ScaleType.FIT_CENTER } }, Modifier.fillMaxSize()) {
                     it.setImageDrawable(picture)
                     (picture as? AnimatedImageDrawable)?.start()
                 }
             }
-            f != null && media.kind == Kind.Video -> AndroidView({ c ->
+            f != null && media.kind == Kind.Video && active && !failed -> AndroidView({ c ->
                 VideoView(c).apply {
                     setMediaController(MediaController(c).also { it.setAnchorView(this) })
                     setOnErrorListener { _, _, _ -> failed = true; true }
@@ -197,15 +273,19 @@ fun MediaPage(media: Media, author: String, close: () -> Unit) {
                     start()
                 }
             }, Modifier.align(Alignment.Center).safeDrawingPadding(), onRelease = { it.stopPlayback() })
-            else -> Column(Modifier.align(Alignment.Center).width(220.dp), Arrangement.spacedBy(12.dp)) {
-                Label("Getting ${pretty(media.size)}…", 14.sp, Ink)
-                LinearProgressIndicator({ progress }, Modifier.fillMaxWidth(), Blue, Raised)
+            else -> {
+                Box(Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, null, onClick = tap)) { still() }
+                Row(
+                    Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(24.dp, 64.dp).background(Color(0xdd14141b), RoundedCornerShape(24.dp)).padding(18.dp, 12.dp),
+                    Arrangement.spacedBy(11.dp), Alignment.CenterVertically
+                ) {
+                    if (failed) Label("The full ${if (media.kind == Kind.Video) "video" else "picture"} is on the sender’s device. Try again when they’re online.", 14.sp, Ink)
+                    else {
+                        CircularProgressIndicator({ progress }, Modifier.size(20.dp), Accent, 2.5.dp, Raised)
+                        Label("Getting the full ${if (media.kind == Kind.Video) "video" else "picture"}, ${pretty(media.size)}", 14.sp, Ink)
+                    }
+                }
             }
-        }
-        Row(Modifier.fillMaxWidth().background(Color(0x99000000)).safeDrawingPadding().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Tap("close", "Close", onClick = close)
-            Title(media.name, 15.sp, Modifier.weight(1f), lines = 1)
-            if (f != null) Tap("download", "Save to Downloads") { save(app, media, f) }
         }
     }
 }
@@ -227,51 +307,57 @@ private fun save(app: Context, media: Media, from: File) = Sandio.work.execute {
     Sandio.note(if (ok) "Saved in Downloads, in the Sandio folder." else "Couldn’t save it. Check your free space.")
 }
 
+/** One choice: the whole row turns it on and off. */
 @Composable
-fun SettingsPage(close: () -> Unit) {
-    BackHandler(onBack = close)
+private fun Option(icon: String, name: String, hint: String, on: Boolean, change: (Boolean) -> Unit) = Row(
+    Modifier.fillMaxWidth().press(RoundedCornerShape(20.dp), Side) { change(!on) }.padding(14.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically
+) {
+    Badge(icon)
+    Column(Modifier.weight(1f)) {
+        Title(name, 16.sp)
+        Label(hint, 13.sp)
+    }
+    Switch(on, change, colors = SwitchDefaults.colors(checkedTrackColor = Accent, checkedThumbColor = Dark, uncheckedTrackColor = Raised, uncheckedThumbColor = Ink, uncheckedBorderColor = Raised))
+}
+
+@Composable
+private fun Info(icon: String, name: String, hint: String, action: String, color: Color = Raised, click: () -> Unit) = Column(
+    Modifier.fillMaxWidth().background(Side, RoundedCornerShape(20.dp)).padding(14.dp), Arrangement.spacedBy(12.dp)
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Badge(icon)
+        Column(Modifier.weight(1f)) {
+            Title(name, 16.sp)
+            Label(hint, 13.sp)
+        }
+    }
+    Push(action, Modifier.fillMaxWidth(), color = color, onClick = click)
+}
+
+@Composable
+fun You() {
     var sure by remember { mutableStateOf(false) }
     var stored by remember { mutableLongStateOf(-1L) }
     var blocked by remember { mutableIntStateOf(Sandio.blockedCount) }
     LaunchedEffect(Unit) { Sandio.work.execute { val n = Shared.size(); Sandio.main.post { stored = n } } }
-    Column(Modifier.fillMaxSize().background(Base).pointerInput(Unit) {}.safeDrawingPadding()) {
-        Row(Modifier.padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Tap("close", "Close settings", onClick = close)
-            Title("Settings", 19.sp)
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Box {
+            Dusk(Modifier.fillMaxWidth().height(210.dp))
+            Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.55f to Color.Transparent, 1f to Base)))
+            Box(Modifier.padding(start = 18.dp, top = 142.dp).background(Base, CircleShape).padding(6.dp)) { Avatar(null, 96.dp, Sandio.talking) }
         }
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp, 8.dp), Arrangement.spacedBy(20.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Avatar(null, 56.dp)
-                Column(Modifier.padding(start = 14.dp)) {
-                    Title(Sandio.name, 19.sp)
-                    Label("Change your name and picture on your PC.", 13.sp)
-                }
+        Column(Modifier.padding(16.dp, 8.dp).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)), Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.padding(8.dp, 0.dp, 8.dp, 8.dp)) {
+                Title(Sandio.name, 28.sp, lines = 1)
+                Label("Change your name and picture on your PC.", 14.sp)
             }
-            Row(Modifier.clickable(role = Role.Switch) { Sandio.keepRunning(!Sandio.background) }, verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                    Title("Stay connected in the background")
-                    Label("Needed for notifications, because Sandio has no server that could wake your phone. Uses some battery.", 13.sp)
-                }
-                Switch(Sandio.background, { Sandio.keepRunning(it) }, colors = SwitchDefaults.colors(checkedTrackColor = Blue, uncheckedTrackColor = Raised))
+            Option("wifi", "Stay connected", "For notifications while Sandio is closed. There’s no server that could wake your phone, so it uses some battery.", Sandio.background) { Sandio.keepRunning(it) }
+            if (stored > 0) Info("image", "Pictures you sent", "${pretty(stored)} on this phone. Friends get the full picture from here. If you clear them, new friends only see small previews.", "Clear") { Shared.clear(); stored = 0 }
+            if (blocked > 0) Info("lock", "Blocked join requests", "$blocked blocked on this phone.", "Unblock all") { Sandio.unblockAll(); blocked = 0 }
+            Info("leave", "Unlink this phone", "Removes your rooms and messages from this phone. They stay on your PC.", if (sure) "Unlink and erase?" else "Unlink", if (sure) Red else Raised) {
+                if (sure) Sandio.unlink() else sure = true
             }
-            if (stored > 0) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Title("Pictures sent from this phone")
-                Label("${pretty(stored)}. Friends get the full picture from here. If you clear them, only the small previews stay in chat.", 13.sp)
-                Push("Clear") { Shared.clear(); stored = 0 }
-            }
-            if (blocked > 0) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Title("Blocked join requests")
-                Label("$blocked blocked on this phone.", 13.sp)
-                Push("Unblock all") { Sandio.unblockAll(); blocked = 0 }
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Title("Unlink this phone")
-                Label("Removes your rooms and messages from this phone. They stay on your PC.", 13.sp)
-                Push(if (sure) "Unlink and erase?" else "Unlink", icon = "leave", color = if (sure) Red else Raised) {
-                    if (sure) { close(); Sandio.unlink() } else sure = true
-                }
-            }
-            Label("Sandio ${BuildConfig.VERSION_NAME}", 12.sp)
+            Label("Sandio ${BuildConfig.VERSION_NAME}", 12.sp, modifier = Modifier.padding(8.dp))
         }
     }
 }
