@@ -589,7 +589,10 @@ impl Room {
                 "Your devices",
                 "Be yourself on your phone and other PCs",
                 cx,
-                |v, w, cx| v.show(Panel::Phone, w, cx),
+                |v, w, cx| {
+                    v.field = input::new(cx, "Code from the other PC", "");
+                    v.show(Panel::Phone, w, cx)
+                },
             ))
             .child(head("Voice"))
             .child(option(

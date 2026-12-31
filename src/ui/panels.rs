@@ -392,8 +392,10 @@ impl Room {
     }
     /// Over everything while dragging, so nothing else reacts to the pointer.
     pub(super) fn drag_cover(&self, cx: &mut Cx) -> Option<Stateful<Div>> {
-        let drag = self.drag.as_ref().filter(|d| d.moved)?;
-        let cover = div().id("drag-cover").absolute().inset_0().occlude();
+        let drag = self.drag.as_ref()?;
+        let cover = div().id("drag-cover").absolute().inset_0();
+        // Until it moves this may still be a click on something below.
+        let cover = if drag.moved { cover.occlude() } else { cover };
         let cover = match drag.what {
             What::Move(_) => cover.cursor_move(),
             What::Side => cover.cursor_ew_resize(),

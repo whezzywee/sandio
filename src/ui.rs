@@ -141,6 +141,7 @@ pub struct Room {
     deaf: bool,
     seq: usize,
     scroll: ScrollHandle,
+    tail: Rc<Cell<messages::Tail>>,
     transfers: BTreeMap<(PeerId, bool), FileTask>,
     live: Option<Preset>,
     pick: Preset,
@@ -479,6 +480,7 @@ impl Room {
             deaf: false,
             seq: 0,
             scroll: ScrollHandle::new(),
+            tail: Default::default(),
             transfers: BTreeMap::new(),
             live: None,
             pick: config.quality,
@@ -890,7 +892,6 @@ impl Room {
             .tag()
             .filter(|tag| self.busy() && self.config.rooms.iter().any(|r| r.tag() == *tag));
         self.away = false;
-        self.side_chat = false;
         self.clear_stills(cx);
         self.stop_media(cx);
         self.since = Instant::now();
@@ -910,6 +911,7 @@ impl Room {
             let sent = self.mesh.view_room(view);
             self.command(sent, cx);
         } else {
+            self.side_chat = false;
             self.select_text(None, w, cx);
             if let Some((_, task)) = self.saving.take() {
                 task.cancel();

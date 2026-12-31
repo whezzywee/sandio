@@ -328,7 +328,7 @@ impl Room {
                 }
                 // On a PC that signed in from a phone, that phone.
                 self.mine(id)
-                    .then(|| (id, format!("{} (phone)", self.config.name)))
+                    .then(|| (id, format!("{} (other device)", self.config.name)))
             })
             .collect();
         for (id, name) in names {

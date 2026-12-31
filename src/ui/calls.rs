@@ -127,9 +127,13 @@ impl Room {
         }
     }
     pub(super) fn voice_dock(&self, cx: &mut Cx) -> Div {
-        let name = self
+        let mut name = self
             .voice_choice()
             .map_or("Voice".into(), |c| c.name.clone());
+        let live = self.mesh.tag().filter(|_| self.apart());
+        if let Some(room) = self.config.rooms.iter().find(|r| Some(r.tag()) == live) {
+            name = format!("{name} · {}", room.name);
+        }
         let ringing = self.ringing();
         col()
             .gap_2()

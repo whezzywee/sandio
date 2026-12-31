@@ -95,7 +95,7 @@ impl Room {
         if self.linking.is_some() || self.mesh.signed_in() {
             return;
         }
-        let Some(code) = room::parse(self.code.read(cx).content.trim()) else {
+        let Some(code) = room::parse(self.field.read(cx).content.trim()) else {
             self.notify("Check the code. It should have 16 letters and numbers.", cx);
             return;
         };
@@ -368,7 +368,7 @@ impl Room {
         .child(
             row()
                 .gap_2()
-                .child(div().flex_1().min_w_0().child(entry(&self.code, w, cx)))
+                .child(div().flex_1().min_w_0().child(entry(&self.field, w, cx)))
                 .child(button("link-code", "", "Link", RAISED, cx, Self::link_code).h(px(42.))),
         )
     }

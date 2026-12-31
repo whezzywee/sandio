@@ -5,6 +5,13 @@ fn when(ts: u64) -> Option<DateTime<Local>> {
     Local.timestamp_millis_opt(ts.try_into().ok()?).single()
 }
 
+/// Where the chat was before its panel changed its size.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Tail {
+    size: Size<Pixels>,
+    end: bool,
+    moving: bool,
+}
 impl Room {
     pub(super) fn author(&self, line: &Message) -> String {
         if line.author.is_none() {
@@ -183,11 +190,7 @@ impl Room {
         card = card.child(self.menu_line(
             "line-person",
             "users",
-            if own {
-                "Your profile".into()
-            } else {
-                self.author(line)
-            },
+            if own { "Your profile" } else { "See profile" },
             INK,
             cx,
             move |v, w, cx| v.show_person(who, w, cx),
@@ -502,11 +505,35 @@ impl Room {
             });
             history = history.child(item);
         }
+        let mut tail = self.tail.get();
+        if !tail.moving {
+            tail.end = self.scroll.max_offset().y + self.scroll.offset().y < px(64.);
+            self.tail.set(tail);
+        }
+        let (scroll, tail) = (self.scroll.clone(), self.tail.clone());
+        // Someone at the newest message stays there when the panel changes its size.
+        let keep = canvas(
+            move |b, w, _| {
+                let old = tail.get();
+                let moving = old.size != b.size;
+                tail.set(Tail {
+                    size: b.size,
+                    moving,
+                    ..old
+                });
+                if moving && old.end {
+                    scroll.scroll_to_bottom();
+                    w.request_animation_frame()
+                }
+            },
+            |_, _, _, _| {},
+        );
         div()
             .relative()
             .flex_1()
             .min_h_0()
             .child(history)
+            .child(keep.absolute().inset_0().size_full())
             .when(self.away, |d| {
                 d.child(
                     row().absolute().bottom_2().w_full().justify_center().child(

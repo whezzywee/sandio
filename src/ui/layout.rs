@@ -164,7 +164,7 @@ impl Room {
                     .child(title("Your people.", 42.).line_height(px(48.)))
                     .child(
                         text(
-                            "Talk, share screens and send files straight between your devices. No account, no server.",
+                            "Talk, share screens and send files straight between your devices. No server in between.",
                             15.,
                             INK,
                         )
