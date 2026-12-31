@@ -179,9 +179,13 @@ Measured with the pinned versions in `peer/package.json`:
 - Two compiled processes with Corestore, encrypted Autobase and Hyperswarm connect through a local
   testnet in about 120 ms and move 1.1 Gbps through a Protomux channel in 48 KiB messages.
 - `conn.trySend(buffer)` and `conn.on('message')` on the secret stream deliver unordered datagrams. UDX MTU starts at 1200.
-- `new Pipe(0)` and `new Pipe(1)` from `bare-pipe` work with anonymous pipes, which is what Rust `Stdio::piped()` creates.
-- A **Node** test harness that spawns the engine must use `stdio: ['overlapped', 'overlapped', 'inherit']`.
-  With `'pipe'` the Node parent blocks, and any testnet it hosts blocks with it.
+- `new Pipe(0)` and `new Pipe(1)` from `bare-pipe` work with the synchronous pipes Rust's `Stdio::piped()` creates,
+  with one trap: a write made inside the previous write's callback is never sent and the stream stalls.
+  `Output` in `peer/lib/ipc.js` batches frames and starts the next write from `setImmediate`. All output goes through it.
+  Measured from a Rust parent: 3.4 Gbit/s in each direction at once in 48 KiB frames.
+- In a compiled executable `require.main === module` is false, so `peer/index.js` starts the engine unconditionally
+  and is never imported. The engine class lives in `peer/lib/engine.js`.
+- Link packets, credit and voice are handled as soon as they are read. Only control commands queue, one at a time.
 - Bare has no `process`, `Buffer` or `require('crypto')` globals. Use `b4a`, `hypercore-crypto` and `bare-*` modules.
 - Node 26 and npm are on PATH. `npx brittle-node` and `npx brittle-bare` run tests.
 - `bare-os` `networkInterfaces()` returns address, netmask, cidr and `internal`, but no link state.
