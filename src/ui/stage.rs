@@ -103,15 +103,6 @@ impl Room {
                     .child(text(detail, 12., GRAY).truncate()),
             )
             .child(round(
-                "stream-stats",
-                "signal",
-                "Stream details",
-                34.,
-                (PANEL, INK),
-                cx,
-                Self::show_stats,
-            ))
-            .child(round(
                 "audio-host",
                 if audio { "voice" } else { "silent" },
                 if audio {
@@ -290,7 +281,7 @@ impl Room {
     }
 }
 
-fn badge(label: &'static str, paused: bool) -> Div {
+pub(super) fn badge(label: &'static str, paused: bool) -> Div {
     text(label, 11., INK)
         .font_weight(FontWeight::BOLD)
         .flex_none()

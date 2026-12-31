@@ -7,7 +7,7 @@ use windows::{
         SizeInt32,
     },
     Win32::{
-        Foundation::{HWND, LPARAM, RECT},
+        Foundation::{HWND, LPARAM, POINT, RECT},
         Graphics::{
             Direct3D11::{ID3D11Device, ID3D11Texture2D},
             Dwm::*,
@@ -158,7 +158,10 @@ impl Capture {
             match target {
                 Target::Window { handle, .. } => interop.CreateForWindow(HWND(handle as _))?,
                 Target::Monitor(handle) => interop.CreateForMonitor(HMONITOR(handle as _))?,
-                Target::Primary => anyhow::bail!("Use desktop duplication for the primary display"),
+                Target::Primary => interop.CreateForMonitor(MonitorFromPoint(
+                    POINT::default(),
+                    MONITOR_DEFAULTTOPRIMARY,
+                ))?,
             }
         };
         let size = item.Size()?;

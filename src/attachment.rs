@@ -1,6 +1,6 @@
 //! Demand-driven, seekable attachments on the existing paired connection.
 //! A peer can only ask for ranges of handles advertised on that very link.
-use crate::{files, mesh::Mesh};
+use crate::{files, mesh::Mesh, peer, trust::Tag};
 use anyhow::{Context, Result, ensure};
 use base64::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -68,7 +68,7 @@ pub struct Local {
     modified: std::time::SystemTime,
 }
 fn read_still(r: impl io::BufRead + Seek) -> Result<image::DynamicImage> {
-    let reader = image::ImageReader::new(r).with_guessed_format()?;
+    let mut reader = image::ImageReader::new(r).with_guessed_format()?;
     ensure!(matches!(
         reader.format(),
         Some(
@@ -82,6 +82,7 @@ fn read_still(r: impl io::BufRead + Seek) -> Result<image::DynamicImage> {
     limits.max_image_width = Some(12288);
     limits.max_image_height = Some(12288);
     limits.max_alloc = Some(128 << 20);
+    reader.limits(limits.clone());
     use image::ImageDecoder;
     let mut decoder = reader.into_decoder()?;
     ensure!(decoder.total_bytes() <= 128 << 20);
@@ -92,38 +93,93 @@ fn read_still(r: impl io::BufRead + Seek) -> Result<image::DynamicImage> {
     img.apply_orientation(turn);
     Ok(img)
 }
-fn jpeg(img: image::DynamicImage) -> Result<Vec<u8>> {
+fn jpeg(img: image::DynamicImage, vault: bool) -> Result<Vec<u8>> {
+    let (limit, sizes) = if vault {
+        (
+            64 << 10,
+            [
+                (480, 480, 82),
+                (480, 480, 66),
+                (384, 384, 58),
+                (240, 240, 52),
+            ],
+        )
+    } else {
+        (
+            15000,
+            [
+                (320, 180, 78),
+                (280, 158, 70),
+                (200, 112, 60),
+                (120, 68, 56),
+            ],
+        )
+    };
     let mut bytes = vec![];
-    for (w, h, q) in [
-        (320, 180, 78),
-        (280, 158, 70),
-        (200, 112, 60),
-        (120, 68, 56),
-    ] {
+    for (w, h, q) in sizes {
         bytes.clear();
         let thumb = img.thumbnail(w, h).to_rgb8();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, q).encode_image(&thumb)?;
-        if bytes.len() <= 15000 {
-            break;
+        if bytes.len() <= limit {
+            return Ok(bytes);
         }
     }
-    ensure!(bytes.len() <= 15000);
-    Ok(bytes)
+    anyhow::bail!("Preview too large")
 }
 extern "C" fn poster(user: *mut c_void, p: *const u8, w: u32, h: u32, _: i64) -> i32 {
     // clip_read passes exactly w*h tightly packed BGRA pixels, synchronously.
-    let out = unsafe { &mut *user.cast::<Vec<u8>>() };
+    let out = unsafe { &mut *user.cast::<Option<image::RgbaImage>>() };
     let mut bytes = unsafe { std::slice::from_raw_parts(p, (w * h * 4) as usize) }.to_vec();
     for pixel in bytes.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
         pixel[3] = 255;
     }
-    if let Some(img) = image::RgbaImage::from_raw(w, h, bytes)
-        && let Ok(data) = jpeg(img.into())
-    {
-        *out = data;
-    }
+    *out = image::RgbaImage::from_raw(w, h, bytes);
     0
+}
+fn preview(path: &Path, file: &File, vault: bool) -> Option<String> {
+    let image = if kind(path)? == Kind::Video {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut frame: Option<image::RgbaImage> = None;
+        unsafe {
+            crate::media::clip_read(wide.as_ptr(), std::ptr::from_mut(&mut frame).cast(), poster);
+        }
+        frame?.into()
+    } else {
+        if file.metadata().ok()?.len() > 64 << 20 {
+            return None;
+        }
+        read_still(BufReader::new(file)).ok()?
+    };
+    Some(BASE64_STANDARD.encode(jpeg(image, vault).ok()?))
+}
+pub fn vault_preview(path: &Path) -> Option<String> {
+    kind(path)?;
+    preview(path, &File::open(path).ok()?, true)
+}
+
+pub fn vault_thumb(path: &Path) -> Option<Arc<gpui::RenderImage>> {
+    let mut data = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(65537)
+        .read_to_end(&mut data)
+        .ok()?;
+    if data.len() > 65536 {
+        return None;
+    }
+    let (w, h) = image::ImageReader::with_format(Cursor::new(&data), image::ImageFormat::Jpeg)
+        .into_dimensions()
+        .ok()?;
+    if w == 0 || h == 0 || w > 1024 || h > 1024 {
+        return None;
+    }
+    let mut image = read_still(Cursor::new(data)).ok()?;
+    if w > 480 || h > 480 {
+        image = image.thumbnail(480, 480);
+    }
+    Some(texture(image.into_rgba8(), true))
 }
 impl Local {
     pub fn open(path: PathBuf) -> Result<Arc<Self>> {
@@ -142,19 +198,7 @@ impl Local {
         };
         ensure!(meta.is_file() && info.valid());
         let modified = meta.modified()?;
-        let mut data = Vec::new();
-        if info.kind() == Kind::Video {
-            use std::os::windows::ffi::OsStrExt;
-            let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
-            unsafe {
-                crate::media::clip_read(wide.as_ptr(), (&mut data as *mut Vec<u8>).cast(), poster);
-            }
-        } else if info.size <= 64 << 20
-            && let Ok(bytes) = read_still(BufReader::new(&file)).and_then(jpeg)
-        {
-            data = bytes;
-        }
-        info.poster = BASE64_STANDARD.encode(data);
+        info.poster = preview(&path, &file, false).unwrap_or_default();
         Ok(Arc::new(Self {
             info,
             path,
@@ -198,6 +242,8 @@ pub struct Post {
 }
 #[derive(Default)]
 pub struct Player {
+    // The native video reader returns only a status code on a failed read.
+    pub offline: AtomicBool,
     pub stop: AtomicBool,
     pub paused: AtomicBool,
     pub sound: crate::stream_audio::Playback,
@@ -228,11 +274,41 @@ impl Player {
         false
     }
 }
+const VAULT_PART: usize = 256 << 10;
+pub const VAULT_LIMIT: u64 = 128 << 30;
+
+fn vault_bytes(data: &str, limit: usize) -> io::Result<Vec<u8>> {
+    if !data.is_empty()
+        && data.len() <= limit.div_ceil(3) * 4
+        && let Ok(bytes) = BASE64_STANDARD.decode(data)
+        && !bytes.is_empty()
+        && bytes.len() <= limit
+    {
+        return Ok(bytes);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "Invalid file data",
+    ))
+}
+
+enum Origin {
+    Chat {
+        peers: Vec<u64>,
+        post: Post,
+    },
+    Vault {
+        tag: Tag,
+        id: String,
+        path: Option<PathBuf>,
+        kept: Option<File>,
+    },
+}
 pub struct Source {
     mesh: Arc<Mesh>,
-    /// The sender's connections. The file is on the PC or phone it was sent from.
-    peers: Vec<u64>,
-    post: Post,
+    origin: Origin,
+    size: u64,
+    kind: Kind,
     session: Arc<Player>,
     generation: u64,
     offset: u64,
@@ -242,11 +318,43 @@ pub struct Source {
 }
 impl Source {
     pub fn new(mesh: Arc<Mesh>, peers: Vec<u64>, post: Post, session: Arc<Player>) -> Self {
+        Self::start(
+            mesh,
+            session,
+            post.info.size,
+            post.info.kind(),
+            Origin::Chat { peers, post },
+        )
+    }
+    pub fn vault(
+        mesh: Arc<Mesh>,
+        tag: Tag,
+        item: &peer::Item,
+        session: Arc<Player>,
+    ) -> Option<Self> {
+        if !(1..=VAULT_LIMIT).contains(&item.size) {
+            return None;
+        }
+        Some(Self::start(
+            mesh,
+            session,
+            item.size,
+            item.media()?,
+            Origin::Vault {
+                tag,
+                id: item.id.clone(),
+                path: item.path.clone(),
+                kept: None,
+            },
+        ))
+    }
+    fn start(mesh: Arc<Mesh>, session: Arc<Player>, size: u64, kind: Kind, origin: Origin) -> Self {
         let generation = mesh.generation();
         Self {
             mesh,
-            peers,
-            post,
+            origin,
+            size,
+            kind,
             session,
             generation,
             offset: 0,
@@ -257,7 +365,7 @@ impl Source {
     }
     /// The whole picture, scaled down to what a screen can show.
     pub fn still(self, w: u32, h: u32) -> Result<image::RgbaImage> {
-        ensure!(self.post.info.kind() == Kind::Image && self.post.info.size <= 64 << 20);
+        ensure!(self.kind == Kind::Image && self.size <= 64 << 20);
         let mut img = read_still(BufReader::new(self))?;
         if img.width() > w || img.height() > h {
             img = img.thumbnail(w, h);
@@ -265,10 +373,13 @@ impl Source {
         Ok(img.into_rgba8())
     }
     pub fn save(mut self) -> Result<PathBuf> {
+        let Origin::Chat { post, .. } = &self.origin else {
+            anyhow::bail!("Use the vault to save this file")
+        };
         let mut file = files::Incoming::new(
             &self.mesh.dir.join("Inbox"),
-            self.post.info.name.clone(),
-            self.post.info.size,
+            post.info.name.clone(),
+            self.size,
         )?;
         let mut buf = [0; PART];
         while self.session.active() {
@@ -280,13 +391,77 @@ impl Source {
         }
         anyhow::bail!("Cancelled")
     }
-}
-impl Read for Source {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+    fn part(&mut self) -> io::Result<(u64, Vec<u8>)> {
+        match &mut self.origin {
+            Origin::Chat { peers, post } => {
+                let base = self.offset / PART as u64 * PART as u64;
+                let size = PART.min((self.size - base) as usize);
+                let data = if let Some(file) = &post.local {
+                    file.read(base).ok().filter(|b| b.len() == size)
+                } else {
+                    let found = peers.iter().enumerate().find_map(|(i, &id)| {
+                        let data = self.mesh.media_chunk(id, post.info.id, base)?;
+                        (data.len() == size).then_some((i, data))
+                    });
+                    found.map(|(i, data)| {
+                        peers.swap(0, i);
+                        data
+                    })
+                }
+                .ok_or_else(|| io::Error::other("Original unavailable"))?;
+                Ok((base, data))
+            }
+            Origin::Vault {
+                tag,
+                id,
+                path,
+                kept,
+            } => {
+                // Answers can end at a piece boundary, even in the middle of a read.
+                let offset = self.offset;
+                let length = VAULT_PART.min((self.size - offset) as usize);
+                if let Some(path) = path.take() {
+                    *kept = File::open(path).ok().filter(|f| {
+                        f.metadata()
+                            .is_ok_and(|m| m.is_file() && m.len() == self.size)
+                    });
+                }
+                if let Some(file) = kept {
+                    let mut bytes = vec![0; length];
+                    file.seek(SeekFrom::Start(offset))?;
+                    file.read_exact(&mut bytes)?;
+                    return Ok((offset, bytes));
+                }
+                let args = serde_json::json!({"id":id,"offset":offset,"length":length});
+                let reply = self
+                    .mesh
+                    .vault(*tag, "read", args)
+                    .inspect_err(|e| {
+                        if e.to_string().contains("offline")
+                            || e.to_string().contains("Nobody who has")
+                        {
+                            self.session.offline.store(true, Ordering::Release);
+                        }
+                    })
+                    .map_err(io::Error::other)?;
+                Ok((
+                    offset,
+                    vault_bytes(reply["data"].as_str().unwrap_or_default(), length)?,
+                ))
+            }
+        }
+    }
+    fn check(&self) -> io::Result<()> {
         if !self.session.active() || self.mesh.generation() != self.generation {
             return Err(io::Error::other("Media closed"));
         }
-        if self.offset >= self.post.info.size || out.is_empty() {
+        Ok(())
+    }
+}
+impl Read for Source {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        self.check()?;
+        if self.offset >= self.size || out.is_empty() {
             return Ok(0);
         }
         if let Some(bytes) = &self.loop_bytes
@@ -299,21 +474,8 @@ impl Read for Source {
             return Ok(n);
         }
         if self.offset < self.base || self.offset >= self.base + self.buf.len() as u64 {
-            let base = self.offset / PART as u64 * PART as u64;
-            let size = PART.min((self.post.info.size - base) as usize);
-            let data = if let Some(file) = &self.post.local {
-                file.read(base).ok().filter(|b| b.len() == size)
-            } else {
-                let found = self.peers.iter().enumerate().find_map(|(i, &id)| {
-                    let data = self.mesh.media_chunk(id, self.post.info.id, base)?;
-                    (data.len() == size).then_some((i, data))
-                });
-                found.map(|(i, data)| {
-                    self.peers.swap(0, i);
-                    data
-                })
-            }
-            .ok_or_else(|| io::Error::other("Original unavailable"))?;
+            let (base, data) = self.part()?;
+            self.check()?;
             if let Some(bytes) = &mut self.loop_bytes
                 && base == bytes.len() as u64
             {
@@ -331,10 +493,11 @@ impl Read for Source {
 }
 impl Seek for Source {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.check()?;
         self.offset = match pos {
             SeekFrom::Start(n) => Some(n),
             SeekFrom::Current(n) => self.offset.checked_add_signed(n),
-            SeekFrom::End(n) => self.post.info.size.checked_add_signed(n),
+            SeekFrom::End(n) => self.size.checked_add_signed(n),
         }
         .ok_or(io::ErrorKind::InvalidInput)?;
         Ok(self.offset)
@@ -457,7 +620,7 @@ extern "C" fn emit(user: *mut c_void, p: *const u8, w: u32, h: u32, ts: i64) -> 
 impl Source {
     pub fn play(mut self, tx: Frames) -> Result<()> {
         use image::AnimationDecoder;
-        match self.post.info.kind() {
+        match self.kind {
             Kind::Video => {
                 let mut header = [0; 12];
                 self.read_exact(&mut header)?;
@@ -470,7 +633,7 @@ impl Source {
                     audio: vec![crate::stream_audio::PACKET],
                     frames: 0,
                 };
-                let size = self.post.info.size;
+                let size = self.size;
                 let code = unsafe {
                     stream_video(
                         size,
@@ -492,7 +655,7 @@ impl Source {
                 use image::ImageDecoder;
                 let player = self.session.clone();
                 // Build a small in-memory loop progressively. Never re-request it every cycle.
-                if self.post.info.size <= 8 << 20 {
+                if self.size <= 8 << 20 {
                     self.loop_bytes = Some(Vec::new());
                 }
                 loop {
@@ -531,5 +694,75 @@ impl Source {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod vault_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn short_answers_and_invalid_data() {
+        let tail = BASE64_STANDARD.encode([2, 3]);
+        assert_eq!(vault_bytes(&tail, VAULT_PART).unwrap(), [2, 3]);
+        for bad in ["", "?", "AQID", "AQIDBA=="] {
+            assert!(vault_bytes(bad, 2).is_err());
+        }
+        assert!(vault_bytes(&BASE64_STANDARD.encode(vec![0; VAULT_PART + 1]), VAULT_PART).is_err());
+    }
+
+    #[test]
+    fn kept_file_seeks_across_blocks_and_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.mp4");
+        let mut data = vec![1; VAULT_PART + 3];
+        data[VAULT_PART..].copy_from_slice(&[2, 3, 4]);
+        fs::write(&path, &data).unwrap();
+        let (events, _rx) = async_channel::bounded(4);
+        let mesh = Mesh::new(dir.path(), events, None, "Reader".into()).unwrap();
+        let item: peer::Item = serde_json::from_value(serde_json::json!({
+            "id":"ab".repeat(16),"vault":"docs","kind":"file","name":"clip.mp4","ts":1,
+            "author":"aa".repeat(32),"by":"Jo","size":data.len(),"path":path
+        }))
+        .unwrap();
+        let player = Arc::new(Player::default());
+        let mut src = Source::vault(mesh, [0; 8], &item, player.clone()).unwrap();
+        let mut bytes = [0; 4];
+        src.read_exact(&mut bytes).unwrap();
+        assert_eq!(bytes, [1; 4]);
+        src.seek(SeekFrom::End(-4)).unwrap();
+        src.read_exact(&mut bytes).unwrap();
+        assert_eq!(bytes, [1, 2, 3, 4]);
+        assert_eq!(src.read(&mut bytes).unwrap(), 0);
+        assert!(src.seek(SeekFrom::End(-(data.len() as i64) - 1)).is_err());
+        src.seek(SeekFrom::Current(-1)).unwrap();
+        player.cancel();
+        assert!(src.read(&mut bytes).is_err());
+        assert!(src.rewind().is_err());
+    }
+
+    #[test]
+    fn bounded_jpeg_previews() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide.png");
+        image::RgbImage::new(960, 600).save(&path).unwrap();
+        let bytes = BASE64_STANDARD
+            .decode(vault_preview(&path).unwrap())
+            .unwrap();
+        assert!(bytes.len() <= 65536);
+        assert_eq!(
+            image::guess_format(&bytes).unwrap(),
+            image::ImageFormat::Jpeg
+        );
+        let preview = dir.path().join("preview.jpg");
+        fs::write(&preview, bytes).unwrap();
+        assert_eq!(image::image_dimensions(&preview).unwrap(), (480, 300));
+        assert!(vault_thumb(&preview).is_some());
+        image::RgbImage::new(1025, 2).save(&preview).unwrap();
+        assert!(vault_thumb(&preview).is_none());
+        fs::write(&preview, vec![0; 65537]).unwrap();
+        assert!(vault_thumb(&preview).is_none());
+        assert!(vault_thumb(&path).is_none());
     }
 }

@@ -369,7 +369,19 @@ impl Room {
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|v, _, w, cx| v.dismiss_menu(w, cx)),
+                cx.listener(|v, e: &MouseDownEvent, w, cx| {
+                    // The first click opened this layer over the file.
+                    if e.click_count == 2
+                        && let Some(Items::File(id)) =
+                            v.menu.as_ref().and_then(|m| m.items.as_ref())
+                    {
+                        let id = id.clone();
+                        v.dismiss_menu(w, cx);
+                        v.double_open(&id, cx);
+                    } else {
+                        v.dismiss_menu(w, cx)
+                    }
+                }),
             )
             .on_mouse_down(
                 MouseButton::Right,

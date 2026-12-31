@@ -112,7 +112,8 @@ pub struct Room {
     address: Entity<TextInput>,
     /// The open vault, instead of a chat channel.
     vault: Option<vault::View>,
-    jobs: BTreeMap<String, peer::Job>,
+    jobs: BTreeMap<(Tag, String), peer::Job>,
+    vaults: vault::Library,
     members: BTreeMap<PeerId, Member>,
     talking: HashSet<Option<PeerId>>,
     addresses: Vec<Ipv4Addr>,
@@ -158,6 +159,8 @@ pub struct Room {
     paused: bool,
     menu: Option<menus::Menu>,
     picker: Option<picker::Picker>,
+    thumbs: Vec<picker::Thumbnail>,
+    local_share: calls::LocalShare,
     stills: BTreeMap<String, pictures::Still>,
     shelf: shelf::Shelf,
     /// When this room was opened, to tell "still looking" from "nobody there".
@@ -340,6 +343,10 @@ impl Room {
         mesh.set_devices(config.devices.clone());
         mesh.set_profile(config.profile.clone());
         Self::listen(&mesh, w, cx);
+        cx.observe_window_activation(w, |_, _, cx| cx.notify())
+            .detach();
+        cx.observe_window_visibility(w, |_, _, _, cx| cx.notify())
+            .detach();
         if !args.bench {
             lan::start(mesh.clone(), args.port);
             if let Some(a) = args.connect {
@@ -448,6 +455,7 @@ impl Room {
             composer,
             vault: None,
             jobs: Default::default(),
+            vaults: Default::default(),
             address: input::new(cx, "Local IP address", ""),
             members: BTreeMap::new(),
             talking: HashSet::new(),
@@ -496,6 +504,8 @@ impl Room {
             paused: false,
             menu: None,
             picker: None,
+            thumbs: vec![],
+            local_share: Default::default(),
             stills: Default::default(),
             shelf: shelf::Shelf::open(&args.home),
             since: Instant::now(),
@@ -856,7 +866,7 @@ impl Room {
         self.confirm = None;
         if self.viewing {
             self.viewer.focus(w, cx)
-        } else if self.on_stage() {
+        } else if self.on_stage() || self.vault.is_some() {
             self.neutral.focus(w, cx)
         } else if self.config.room().is_some() {
             self.composer.focus_handle(cx).focus(w, cx)
@@ -1053,6 +1063,7 @@ impl Room {
                 self.remote(Remote::Key(13, false, false))
             }
             None if self.on_stage() && !self.side_chat => {}
+            None if self.vault.is_some() && !self.on_stage() => self.submit_vault(w, cx),
             None => {
                 let Some(key) = self.channel.clone().filter(|key| self.can_post(key)) else {
                     return;
@@ -1923,6 +1934,12 @@ impl Room {
 }
 impl Render for Room {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        self.local_share.prepare(
+            self.live
+                .filter(|_| self.config.share_preview)
+                .map(|_| self.live_source.target),
+            cx,
+        );
         self.fit_scale(w, cx);
         if self.apart() && !self.busy() {
             self.attach(cx);
@@ -1936,10 +1953,11 @@ impl Render for Room {
         }
         if self.playing.as_ref().is_some_and(|p| {
             !chatting
-                || !self
-                    .lines()
-                    .iter()
-                    .any(|m| m.seq == p.seq && m.media.is_some())
+                || (p.file.is_none()
+                    && !self
+                        .lines()
+                        .iter()
+                        .any(|m| m.seq == p.seq && m.media.is_some()))
         }) {
             self.stop_media(cx);
         }
@@ -1970,7 +1988,7 @@ impl Render for Room {
             } else if self.viewing {
                 area = area.child(self.video(cx));
             } else if self.on_stage() {
-                area = area.child(self.call_stage(cx));
+                area = area.child(self.call_stage(w, cx));
             } else if self.vault.is_some() {
                 area = area.child(self.vault_page(w, cx).flex_1().min_h_0());
             } else {
@@ -2087,6 +2105,8 @@ impl Render for Room {
                     v.close(w, cx)
                 } else if v.playing.as_ref().is_some_and(|p| p.wide) {
                     v.close_lightbox(cx)
+                } else if !v.on_stage() && v.vault.is_some() {
+                    v.cancel_vault(w, cx)
                 } else if v.expanded {
                     v.expanded = false
                 } else if v.on_stage() {

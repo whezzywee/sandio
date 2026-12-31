@@ -387,6 +387,19 @@ pub struct Report {
     pub mbps: f32,
     pub dropped: u64,
 }
+/// One bounded WGC read on a worker, independent of encoder and viewer demand.
+pub fn thumbnail(target: crate::sources::Target) -> Option<(Arc<RenderImage>, bool)> {
+    if target.minimized() || !rubylight::desktop_active() {
+        return None;
+    }
+    let mut capture = Duplication::peek(target).ok()?;
+    let frame = capture.preview().ok()??;
+    Some((
+        Arc::new(RenderImage::new([image::Frame::new(frame)])),
+        capture.outlined(),
+    ))
+}
+
 pub struct Host {
     reports: Mutex<HashMap<u64, (Report, Instant)>>,
     pub preset: Preset,
@@ -432,6 +445,7 @@ impl Host {
             .unwrap()
             .insert(id, (report, Instant::now()));
     }
+    #[cfg(test)]
     pub fn metrics(&self, id: u64) -> (Option<Report>, Option<Duration>, u64) {
         let data = self
             .reports
