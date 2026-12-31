@@ -227,8 +227,20 @@ object Sandio {
         if (phase == Phase.Link) linking else visible || background || voice != null || linking
 
     private var searched = 0L
+
+    // Some networks only let this phone call the others, so it looks again while nobody is here.
+    private val seeking = object : Runnable {
+        override fun run() {
+            if (!visible) return
+            if (connected && peers.isEmpty()) command(cmd("search")) { _, _ -> }
+            main.postDelayed(this, if (SystemClock.elapsedRealtime() - since < 180_000) 15_000 else 60_000)
+        }
+    }
+
     fun show(on: Boolean) {
         visible = on
+        main.removeCallbacks(seeking)
+        if (on) main.postDelayed(seeking, 15_000)
         if (on) Notices.clearMessages(app)
         // A call that rings follows you out of the app and back in.
         incoming?.let { if (on) Notices.clear(app, Notices.CALL) else Notices.call(app, peers[it.peer]?.name ?: "Someone") }

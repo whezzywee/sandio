@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
@@ -83,7 +84,7 @@ fun ScanCode(found: (String) -> Unit) {
     }
     Box(Modifier.fillMaxWidth().height(260.dp).clip(RoundedCornerShape(18.dp)).background(Base), Alignment.Center) {
         val image = frame
-        if (image == null) Spin(26.dp) else Image(image.asImageBitmap(), "Camera preview", Modifier.fillMaxSize())
+        if (image == null) Spin(26.dp) else Image(image.asImageBitmap(), "Camera preview", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
     Push("Type the code instead", Modifier.fillMaxWidth()) { scanning = false }
 }

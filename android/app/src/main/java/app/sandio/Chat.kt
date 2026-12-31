@@ -185,7 +185,7 @@ private fun Messages(room: Room, modifier: Modifier, page: (Page) -> Unit) {
         ) { Tap("down", "Latest messages", Modifier.border(1.dp, Color(0xff3a3a48), CircleShape), fill = Raised) { scope.launch { list.animateScrollToItem(0) } } }
     }
     menu?.let { m ->
-        ModalBottomSheet({ menu = null }, containerColor = Panel) { Actions(room, m) { menu = null } }
+        ModalBottomSheet({ menu = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Panel) { Actions(room, m) { menu = null } }
     }
 }
 

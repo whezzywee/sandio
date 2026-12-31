@@ -229,7 +229,8 @@ class Link private constructor(
     }
 
     fun sendProfile() {
-        val bytes = Sandio.profile ?: return
+        // Someone new has the first picture, like on a PC.
+        val bytes = Sandio.profile ?: if (Sandio.primary) "{}".toByteArray() else return
         var at = 0
         while (at < bytes.size) {
             val n = minOf(BLOCK, bytes.size - at)

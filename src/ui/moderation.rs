@@ -279,7 +279,7 @@ impl Room {
             "pending" => (
                 "users",
                 "Almost in",
-                "Check that both PCs show the same numbers, then approve on both.".into(),
+                "Check that both devices show the same numbers, then approve on both.".into(),
             ),
             "removed" => (
                 "leave",

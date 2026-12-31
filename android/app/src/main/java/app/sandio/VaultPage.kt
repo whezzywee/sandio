@@ -252,7 +252,7 @@ private fun FileActions(
             else -> Choice("download", "Save to this phone") { Vaults.save(at, item); show(null) }
         }
         if (Vaults.online[room.id]?.get(item.hash) == 0) Label("Nobody with a copy is online. Saving will wait for someone to return.", 13.sp)
-        if (item.media == null) Label("Once the file is saved, tap it and choose Open.", 13.sp)
+        if (item.media == null) Label("Once the file is saved, tap it to open it.", 13.sp)
     }
     if (change) {
         Choice("pencil", "Rename") { show(Sheet.Rename) }
@@ -357,18 +357,18 @@ private fun VaultGrid(
         items(page.items, key = { it.id }) { item ->
             val enabled = move == null || item.folder && item.id != move.id
             val cell = Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.45f).press(RoundedCornerShape(18.dp), Panel, enabled) {
-                if (item.folder) open(item) else menu(item)
+                if (item.folder || item.media != null || item.path != null) open(item) else menu(item)
             }.padding(9.dp)
             if (grid) Column(cell, Arrangement.spacedBy(6.dp)) {
                 Box {
                     Art(room, item, engine, Modifier.fillMaxWidth().height(100.dp))
-                    if (item.folder && move == null) Tap("more", "Options for ${item.name}", Modifier.align(Alignment.TopEnd)) { menu(item) }
+                    if (move == null) Tap("more", "Options for ${item.name}", Modifier.align(Alignment.TopEnd).padding(4.dp), fill = Base.copy(alpha = 0.6f), size = 36.dp) { menu(item) }
                 }
                 Details(room, item)
             } else Row(cell, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 Art(room, item, engine, Modifier.size(58.dp))
                 Box(Modifier.weight(1f)) { Details(room, item) }
-                if (item.folder && move == null) Tap("more", "Options for ${item.name}") { menu(item) }
+                if (move == null) Tap("more", "Options for ${item.name}") { menu(item) }
             }
         }
     }
@@ -379,7 +379,7 @@ private fun Details(room: String, item: VaultItem) {
     Column {
         Title(item.name, 15.sp, lines = 1)
         Label("${if (item.folder) "Folder" else pretty(item.size)} · ${item.by}", 12.sp, lines = 1)
-        if (!item.folder) Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (item.folder) Label("", 12.sp) else Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
             val count = Vaults.online[room]?.get(item.hash)
             val job = Vaults.jobs[room to item.id]
             if (item.path != null) {

@@ -1366,10 +1366,10 @@ impl Room {
                                 row()
                                     .gap_2()
                                     .child(spinner("approval-busy", 14., SAND))
-                                    .child(text("Waiting for the other PC to confirm…", 13.5, SAND))
+                                    .child(text("Waiting for the other device to confirm…", 13.5, SAND))
                             } else {
                                 text(
-                                    "Does the other PC show the same numbers? Check by phone before you approve.",
+                                    "Does the other device show the same numbers? Compare them in a call before you approve.",
                                     13.5,
                                     GRAY,
                                 )
