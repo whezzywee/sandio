@@ -1,12 +1,13 @@
-Sandio 0.13  |  Windows x64
+Sandio 0.14  |  Windows x64
 
 YOUR PHONE
-Everyone in your rooms needs 0.12 or newer first. Copy the APK to your Android phone and open it.
-On the PC choose Settings, Your phone, Link a phone. Enter the code on the phone and
-compare the numbers. You are then the same person on both.
+Copy the APK to your Android phone and open it. Then either make an account there, or
+choose "I have Sandio on my PC" and scan the code from Settings, Your devices on the PC.
+To use a phone account on a new PC, choose Sign in on the PC and scan its code with the
+phone. The numbers on both must match. You are then the same person on both.
 
 UPDATING FROM 0.10
-Everyone needs 0.13. It cannot talk to 0.10, and 0.10 cannot download it by itself.
+Everyone needs 0.14. It cannot talk to 0.10, and 0.10 cannot download it by itself.
 1. Close Sandio on every PC and run Sandio Setup. Use the same Windows accounts.
    Your rooms, settings and paired PCs are kept. Do not create a new room.
 2. ONE person opens the room and chooses Upgrade room. They become its owner.
@@ -32,8 +33,8 @@ open. Next time, open Sandio and it will reconnect.
 Chat          Type a message and press Enter. Everyone in the room can read it.
               Messages are saved. People who are offline get them later, once they are
               online at the same time as someone who has them.
-              Hover over your message to edit or delete it.
-Channels      Owners and admins click + beside Chat or Voice to add channels.
+              Click a message to copy, edit or delete it. Click the room's name for its menu.
+Channels      Owners and admins click + beside Chat, Voice or Vaults to add one.
 Rooms         Your rooms are the tabs at the top. The arrow by the room's name has its menu.
 Roles         Click a person to see their role. Admins and the owner change roles.
               Moderators and up can remove or ban people.
@@ -44,11 +45,15 @@ Videos, GIFs  Click to play. Save keeps the original in Received files.
               The sender must be online. Otherwise only a preview shows.
 Files         Add them the same way. Everyone online can choose Save.
               The folder button at the top opens Received files.
+Vaults        A folder the whole room shares. Pictures and videos play right away
+              while someone who has them is online. Save a copy to keep it.
+              Everyone in a room that uses a vault needs 0.14.
 Voice         Click Join voice. The phone button rings people who haven't joined yet.
               Join muted answers a call with your mic off.
               The small arrow on the microphone button chooses your mic and speakers.
-              With headphones, 3D sound places voices around you.
+              Settings > 3D sound places voices around you with headphones.
               Click a person's picture to mute them or adjust their volume.
+              Read and write in another room during a call.
 Small window  The button at the top right of a call keeps it over a windowed or
               borderless game. Open returns to Sandio.
 Share         Click Share, pick a window or a screen from the live pictures and press
@@ -67,15 +72,19 @@ Control       Share the main display to use Give control. Confirm one viewer.
               On a Windows secure desktop, sharing pauses and control ends.
 Profile       Settings > Your profile. Use a photo, GIF or H.264 MP4, or design a page
               with HTML & CSS. Try the example Retro.html.
+Room look     Admins set the room picture and banner. Chat and people panels move to
+              any side, float and resize. Settings > Interface size makes it all larger.
 Calmer        Settings > Animations turns motion off.
 
 Keep the room code private. Anyone with it can ask to join and can see the internet
 addresses of members who are online. They cannot read messages.
 If the code leaks, or after a ban, choose Invite people > Reset invite code.
 
-If you cannot see each other, check that both PCs use 0.13 and the same code, and that the
+If you cannot see each other, check that both PCs use 0.14 and the same code, and that the
 owner, an admin or a moderator has the room open. At home, use Settings > Connection help to
 try the other PC's local address. Guest Wi-Fi may block connections between PCs.
 Some mobile and company networks cannot connect directly. Try another network on one side.
+
+Room pictures and recently streamed vault parts are kept unencrypted on the device.
 
 No account or Sandio server is needed. Rooms on one home network also work without internet.

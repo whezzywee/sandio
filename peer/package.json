@@ -1,6 +1,6 @@
 {
   "name": "sandio-peer",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "private": true,
   "license": "GPL-3.0-only",
   "description": "Peer-to-peer engine for Sandio",

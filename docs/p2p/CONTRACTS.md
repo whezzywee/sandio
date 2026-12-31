@@ -52,6 +52,10 @@ Linking, on Protomux protocol `sandio/link/1`:
 3. The PC saves the device and sends `welcome {topic, name}`. `topic = blake2b(key=PC secret, "sandio/devices/v1")`
    is where the two meet from then on. The code stops working.
 
+Since 0.14 the main device ("PC" above and below) may also be a phone, and the linked one a PC. Either side can show the
+code. As a QR code it reads `SANDIO:1:<code, 20 hex>:<public key, 64 hex>:<J|I>` in capitals: `J` is shown by a device that
+wants to join, `I` by the main device. The one who scans passes the key as `peer`, and only that key is accepted.
+
 Own devices keep protocol `sandio/devices/1` open on every connection. The PC sends its room list. For each room
 the device does not have, it answers with a writer and `sig = sign(device, "sandio/device/v1" || context || writer || memberKey)`,
 the PC appends `device.add`, and the device opens the room. Rooms added on the PC later arrive the same way.
@@ -182,7 +186,15 @@ Commands (`c`): `init {v:1,home,seed,name,port,lan,bootstrap?,relays?,rooms,acti
 `remove {room,key,ban}`, `unban {room,key}`, `room.name {room,name}`, `invite.reset {room}`,
 `admit {link}` (sent by both sides, each when its own person approved), `link.close {link}`, `network {relays?,lan?}`,
 `search` (look for peers again now, e.g. when a phone's app is opened), `quit`,
-`device.invite {code}` (PC), `device.join {code,name}` (device), `device.answer {yes}`, `device.cancel`, `device.unlink {key?}`.
+`device.invite {code,peer?}` (main device), `device.join {code,name,peer?,auto?}` (device, only without rooms), `device.answer {yes}`, `device.cancel`, `device.unlink {key?}`.
+
+Since 0.14: `room.view {room|null}` (read this room while the active one keeps its live links),
+`look {room,kind:"icon"|"banner",data:base64|null}` (owner and admins, at most 512 KiB), and the vault commands, all with `room`:
+`vault.list {vault,folder|null,after|null,limit}` -> `{items,next,trail}`, `vault.find {vault,text}` -> `{items,more}`,
+`vault.folder {id,vault,parent,name}`, `vault.add {id,vault,parent,path,name,thumb:base64 jpeg|null}`, `vault.edit {id,name,parent}`, `vault.remove {id}`,
+`vault.read {id,offset,length}` -> `{data:base64}` (at most 256 KiB), `vault.thumb {id}` -> `{path|null}`, `vault.who {ids}` (answers with `vault.online`),
+`vault.save {id,dir}` -> `{path}`, `vault.stop {id}`. Ids are 32 hex digits chosen by the app. A vault is a channel of kind `vault`.
+`init` also takes `cache`, the bytes kept for streaming.
 
 Events (`e`): `ready {key}`,
 `net {dht, lan:[ip], firewalled, port_busy}`,
@@ -193,7 +205,9 @@ where `state` is `legacy|joining|pending|open|removed|failed`. `conflict` is onl
 `link.close {link}`, `reply`, `note {text}`,
 `devices {devices:[{key,name}]}` (PC: save this list), `owner {key,topic,name}` (device: save this),
 `rooms {rooms:[{id,name,secret,key,enc,invite}]}` (device: save this list), `unlinked` (device: erase everything),
-`pair {state:"check"|"done"|"ended", name?, check?}`.
+`pair {state:"check"|"done"|"ended", name?, check?}`,
+`look {room,icon:path|null,banner:path|null}`, `online {room,peers:[key]}` (for the viewed room),
+`vault {room,vault,items,size}` (something changed), `vault.job {room,id,vault,name,state,size,done,path?,error?}`, `vault.online {room,files}`.
 
 Message: `{id, author, name, body, ts, edited, deleted, media?}`.
 

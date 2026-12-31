@@ -8,7 +8,7 @@
 | Connecting | Each other's PCs being on at the same time | You | Messages wait until two members overlap |
 | Difficult networks | A relay | Someone you choose | Those two people cannot connect directly |
 
-There is no Sandio account, server, database or storage.
+There is no Sandio server, database or storage. An account is a key on your main device and nowhere else.
 
 ## Connections
 
@@ -39,6 +39,19 @@ What to expect, read from the source of the installed HyperDHT 6.37.0. It has **
 - Leaving a room keeps its encrypted log on your PC.
 - The log only grows. Reopening a room with 2,000 messages took about 0.2 seconds on the test PC.
 
+## Vaults
+
+- **Everyone in a room that has a vault needs 0.14.** Older versions do not know this kind of channel and would no longer agree
+  with the others about the room.
+- A file can only be opened or saved while the people online have all its pieces. That is certain when someone who added or saved it
+  is there. People who only streamed it pass on the pieces they still have, up to 1 GB per PC.
+- Files are sent by every online device that has them, so many viewers are no problem once a few people saved a copy. With only
+  one source, its upload speed is shared by everyone who watches.
+- One vault holds up to 50,000 files and folders, and one file up to 128 GB.
+- A file you add from the PC stays where it is. If you move, change or delete it, the vault can no longer send it from your PC.
+- Removing a file takes it out of the vault. Copies that people saved stay with them.
+- Only pictures, GIFs and MP4 videos open while streaming.
+
 ## Owners and admins
 
 - The approver must have that room open. If no moderator, admin or owner is online, nobody new can join.
@@ -54,7 +67,8 @@ What to expect, read from the source of the installed HyperDHT 6.37.0. It has **
 ## Phones
 
 - Everyone in a room needs 0.12 or newer. Older versions ignore linked phones, so they would not show their messages.
-- A person can link at most four devices. Rooms are created, joined and left on the PC.
+- A person can link at most four devices. Rooms are created, joined and left on the main device.
+- The main device cannot be changed later. Without it no device can be added or removed.
 - There is no push server. Notifications only arrive while Sandio stays connected in the background. Android
   may delay them while the phone sleeps, and may stop the app to save battery. It does not start by itself
   after the phone restarts.
@@ -83,6 +97,8 @@ Tested on one Windows PC. "Real app" means the finished program with separate pr
 | Voice | Packets delivered | Joining only. Nobody has listened to it | **No** |
 | Same network, two PCs | Loopback only | **No** | Does not apply |
 | Relay | Settings only | **No** | **No** |
+| Sign in on another PC with a code | Yes | Yes | **No** |
+| Room pictures and vaults | Yes | Yes | **No** |
 | Phone: link, chat, history, pictures, files, approve, unlink | Engine part | Yes, in the Android 16 emulator | **No** |
 | Phone: voice | Sound format | Emulator, sound crossed both ways. Nobody has listened to it | **No** |
 | Phone: watch a screen | No | Yes, in the emulator with H.264. The JPEG fallback was not tried | **No** |

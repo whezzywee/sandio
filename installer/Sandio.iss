@@ -1,4 +1,4 @@
-#define Stage "..\target\Sandio-0.13"
+#define Stage "..\target\Sandio-0.14"
 
 [Setup]
 AppId=Sandio.Desktop

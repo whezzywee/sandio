@@ -41,6 +41,25 @@ Changed in 0.13, after the review above.
   files you shared, so they stay available after a restart. Leaving a room deletes its entries in both. The phone
   keeps its copies in private app storage and unlinking deletes them.
 
+## Signing in, room pictures and vaults
+
+Added in 0.14, after the review above. Tested, but not reviewed separately.
+
+- The first device of an account is its main device, a PC or a phone. Only the main device can add others. It always
+  asks and shows the numbers, also after a QR code was scanned.
+- A QR code holds the one-time code and the public key of the device that shows it. A device that scanned it only
+  talks to that key, so a stranger who saw the typed code cannot step in between. The code lasts 10 minutes and works once.
+  Never scan a code that someone sends you, and never confirm a sign-in you did not start.
+- Signing out on a PC removes its rooms, its key and saved previews at the next start. Received files in `Inbox` stay.
+- Only the owner and admins set the room picture and banner. Each is signed, at most 512 KB, and checked for its size in
+  memory before it is shown.
+- Every part of a vault file is checked against a hash that the person who added it signed in the log. A device that
+  sends something else is no longer asked. File names are checked again on every device before anything is saved.
+- Pictures and videos in a vault open in Sandio. Other files must be saved first, and Sandio never starts them by itself.
+  Check who added a program before you open it.
+- Room pictures, vault thumbnails and recently streamed parts are kept unencrypted in Sandio's folder.
+- Someone who streams or saves a vault file can be seen doing so by the people whose devices send it.
+
 ## What others can see
 
 - **Anyone with the room code** can find the internet addresses and device keys of members who are online,
@@ -86,7 +105,7 @@ calculated from the design. The second was reproduced: the old engine stopped, t
 
 - **The code leaked:** open **Invite people** and choose **Reset invite code**.
 - **Someone unwanted joined:** remove and ban them, then reset the invite.
-- **A phone was lost:** unlink it on your PC under **Settings > Your phone**.
+- **A phone was lost:** unlink it on your main device under **Your devices**. If it was the main device itself, treat it like a stolen PC.
 - **A PC was stolen:** ban that device from every room and reset the invites. If it was the owner's PC, its
   role cannot be taken away, so start a new room.
 - **The release key leaked:** stop using updates from other members and install a build with a new key.
