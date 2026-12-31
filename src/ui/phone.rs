@@ -91,7 +91,7 @@ impl Room {
         self.show_code(true, cx)
     }
     /// The code that a new device shows, typed here.
-    pub(super) fn link_code(&mut self, _: &mut Window, cx: &mut Cx) {
+    pub(super) fn link_code(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.linking.is_some() || self.mesh.signed_in() {
             return;
         }
@@ -100,6 +100,7 @@ impl Room {
             return;
         };
         if self.command(self.mesh.invite_device(&code, None), cx) {
+            self.field.update(cx, |i, cx| i.reset(w, cx));
             self.linking = Some(Linking {
                 code,
                 art: None,
