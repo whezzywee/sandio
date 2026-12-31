@@ -127,6 +127,61 @@ pub fn thumbnail(path: &Path, banner: bool) -> Result<String> {
     }
     anyhow::bail!("Photo too detailed")
 }
+/// A room's picture or banner. Stills can be larger than in a profile, which travels often.
+pub fn room_picture(path: &Path, banner: bool) -> Result<String> {
+    const LIMIT: usize = 512 << 10;
+    let still = crate::attachment::load_still(path);
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if still.is_err() || ext.eq_ignore_ascii_case("gif") {
+        let moving = thumbnail(path, banner)?;
+        if moving.len() / 4 * 3 <= LIMIT {
+            return Ok(moving);
+        }
+    }
+    let still = image::DynamicImage::from(still?);
+    let (w, h) = if banner { (960, 400) } else { (256, 256) };
+    let image = still.resize_to_fill(w, h, FilterType::Triangle);
+    let mut data = Vec::new();
+    // See-through pictures keep their shape.
+    if !banner && image.to_rgba8().pixels().any(|p| p[3] < 250) {
+        image.write_to(&mut Cursor::new(&mut data), image::ImageFormat::Png)?;
+    }
+    for q in [90, 80, 65, 45] {
+        if !data.is_empty() && data.len() <= LIMIT {
+            break;
+        }
+        data.clear();
+        JpegEncoder::new_with_quality(&mut data, q).encode_image(&image.to_rgb8())?;
+    }
+    anyhow::ensure!(data.len() <= LIMIT, "Photo too detailed");
+    Ok(BASE64_STANDARD.encode(data))
+}
+#[test]
+fn room_pictures_are_sharp_and_small() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.png");
+    image::RgbaImage::from_fn(700, 500, |x, y| {
+        image::Rgba([x as u8, y as u8, 90, if x < 150 { 0 } else { 255 }])
+    })
+    .save(&path)
+    .unwrap();
+    for (banner, size, kind) in [
+        (false, (256, 256), image::ImageFormat::Png),
+        (true, (960, 400), image::ImageFormat::Jpeg),
+    ] {
+        let data = BASE64_STANDARD
+            .decode(room_picture(&path, banner).unwrap())
+            .unwrap();
+        assert!(data.len() <= 512 << 10);
+        assert_eq!(image::guess_format(&data).unwrap(), kind);
+        assert_eq!(
+            image::load_from_memory(&data)
+                .map(|i| (i.width(), i.height()))
+                .unwrap(),
+            size
+        );
+    }
+}
 // Choose up to 100 frames under the existing LAN profile budget. Keep
 // constant-rate GIFs evenly paced, and leave long holds in variable-rate
 // clips intact by merging the shortest consecutive intervals first.

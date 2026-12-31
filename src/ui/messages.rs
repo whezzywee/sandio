@@ -25,7 +25,7 @@ impl Room {
     }
     pub(super) fn save_edit(&mut self, w: &mut Window, cx: &mut Cx) {
         let body = self.field.read(cx).content.trim().to_owned();
-        let Some((tag, seq)) = self.mesh.tag().zip(self.editing) else {
+        let Some((tag, seq)) = self.tag().zip(self.editing) else {
             return;
         };
         let Some(line) = self.lines().iter().find(|l| l.seq == seq) else {
@@ -49,7 +49,7 @@ impl Room {
         }
     }
     fn delete_line(&mut self, seq: usize, cx: &mut Cx) {
-        let Some((tag, id)) = self.mesh.tag().zip(
+        let Some((tag, id)) = self.tag().zip(
             self.lines()
                 .iter()
                 .find(|l| l.seq == seq)
@@ -142,6 +142,68 @@ impl Room {
                 }),
         )
     }
+    /// Everything you can do with a message, right where it was clicked.
+    pub(super) fn message_menu(&self, seq: usize, mut card: Div, cx: &mut Cx) -> Div {
+        let Some(line) = self.lines().iter().find(|l| l.seq == seq) else {
+            return card;
+        };
+        let body = line.data.body.clone();
+        let edit = body.clone();
+        let own = line.author.is_none();
+        let settled = line.delivery.is_none() && !line.data.deleted;
+        if !body.is_empty() {
+            card = card.child(self.menu_line(
+                "copy-text",
+                "copy",
+                "Copy text",
+                INK,
+                cx,
+                move |v, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(body.clone()));
+                    v.notify("Copied.", cx);
+                },
+            ));
+        }
+        card = card.children(self.media_lines(line, cx));
+        if own && settled {
+            card = card.child(self.menu_line(
+                "edit-text",
+                "pencil",
+                "Edit message",
+                INK,
+                cx,
+                move |v, w, cx| {
+                    v.editing = Some(seq);
+                    v.field = input::new(cx, "Message", &edit);
+                    v.show(Panel::EditMessage, w, cx)
+                },
+            ));
+        }
+        let who = line.author;
+        card = card.child(self.menu_line(
+            "line-person",
+            "users",
+            if own {
+                "Your profile".into()
+            } else {
+                self.author(line)
+            },
+            INK,
+            cx,
+            move |v, w, cx| v.show_person(who, w, cx),
+        ));
+        if settled && self.may_delete(line) {
+            card = card.child(Self::rule()).child(self.menu_careful(
+                "delete-text",
+                "trash",
+                "Delete message",
+                "Delete for everyone?",
+                cx,
+                move |v, _, cx| v.delete_line(seq, cx),
+            ));
+        }
+        card
+    }
     fn empty_channel(&self, cx: &mut Cx) -> Div {
         let alone = self.open().is_some_and(|r| r.members.len() < 2);
         if alone {
@@ -196,7 +258,10 @@ impl Room {
                 StyledText::new(body.clone())
                     .with_highlights(links.iter().map(|r| (r.clone(), style))),
             )
-            .on_click(links, move |i, _, cx| cx.open_url(&urls[i])),
+            .on_click(links, move |i, _, cx| {
+                cx.open_url(&urls[i]);
+                cx.stop_propagation()
+            }),
         )
         .into_any_element()
     }
@@ -346,15 +411,33 @@ impl Room {
                     .child(self.avatar(face, &name, 40., self.talking.contains(&line.author)))
                     .on_click(cx.listener(move |v, _, w, cx| {
                         v.show_person(face, w, cx);
+                        cx.stop_propagation();
                         cx.notify()
                     }))
                     .into_any_element()
             };
+            let chosen = matches!(
+                self.menu.as_ref().and_then(|m| m.items.as_ref()),
+                Some(menus::Items::Message(s)) if *s == seq
+            );
             let message = div()
+                .id(("message-row", seq))
                 .group("message")
                 .relative()
                 .rounded(px(12.))
                 .hover(|s| s.bg(rgba(0xffffff07)))
+                .when(chosen, |d| d.bg(rgba(0xffffff0d)))
+                .when(!line.data.deleted, |d| {
+                    d.on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
+                        v.open_items(menus::Items::Message(seq), e.position(), w, cx)
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                            v.open_items(menus::Items::Message(seq), e.position, w, cx)
+                        }),
+                    )
+                })
                 .flex()
                 .gap_3()
                 .px_3()
@@ -401,7 +484,10 @@ impl Room {
                                         "Try again",
                                         RAISED,
                                         cx,
-                                        move |v, _, cx| v.retry_one(seq, cx),
+                                        move |v, _, cx| {
+                                            v.retry_one(seq, cx);
+                                            cx.stop_propagation()
+                                        },
                                     )
                                     .h(px(26.)),
                                 ),
@@ -410,7 +496,7 @@ impl Room {
                 )
                 .children(self.line_actions(line, cx));
             item = item.child(if seq == self.seq {
-                self.enter_panel(("message", seq), message)
+                self.enter_panel(("message", seq), div().child(message))
             } else {
                 message.into_any_element()
             });

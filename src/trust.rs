@@ -98,6 +98,12 @@ pub struct Linked {
     pub key: String,
     pub name: String,
 }
+/// The main device of this person, when this PC signed in from it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Owner {
+    pub key: String,
+    pub topic: String,
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Book {
     pub identity: Key,
@@ -105,6 +111,8 @@ pub struct Book {
     /// An empty list means that a device was linked once. The engine still answers it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     linked: Option<Vec<Linked>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner: Option<Owner>,
 }
 impl Book {
     pub fn open(dir: &Path) -> Result<Self> {
@@ -124,6 +132,7 @@ impl Book {
             identity,
             devices: vec![],
             linked: None,
+            owner: None,
         };
         let bytes = protect(&serde_json::to_vec(&b)?, true)?;
         if let Err(err) = write(&path, &bytes, existing.is_none()) {
@@ -143,6 +152,14 @@ impl Book {
     pub fn linked(&self) -> Option<&[Linked]> {
         self.linked.as_deref()
     }
+    pub fn owner(&self) -> Option<&Owner> {
+        self.owner.as_ref()
+    }
+    pub fn sign_in(&mut self, dir: &Path, owner: Owner) -> Result<()> {
+        let mut next = self.clone();
+        next.owner = Some(owner);
+        self.replace(dir, next)
+    }
     pub fn link(&mut self, dir: &Path, devices: Vec<Linked>) -> Result<()> {
         let mut next = self.clone();
         next.linked = Some(devices);
@@ -155,7 +172,7 @@ impl Book {
         self.replace(dir, next)
     }
     fn replace(&mut self, dir: &Path, next: Self) -> Result<()> {
-        if self.devices == next.devices && self.linked == next.linked {
+        if self.devices == next.devices && self.linked == next.linked && self.owner == next.owner {
             return Ok(());
         }
         write(
@@ -243,6 +260,15 @@ mod tests {
         book.link(path, vec![]).unwrap();
         let book = Book::open(path).unwrap();
         assert_eq!(book.linked(), Some(&[][..]));
+        let owner = Owner {
+            key: "cd".repeat(32),
+            topic: "ef".repeat(32),
+        };
+        let mut book = book;
+        assert!(book.owner().is_none());
+        book.sign_in(path, owner.clone()).unwrap();
+        let book = Book::open(path).unwrap();
+        assert_eq!(book.owner(), Some(&owner));
         assert!(book.find(d.room, d.key) == Some(&d));
         let mut different_key = d.key;
         different_key[31] ^= 1;
@@ -253,4 +279,63 @@ mod tests {
         assert!(Config::load(path).is_err());
         assert_eq!(fs::read(&cfg).unwrap(), b"{broken");
     }
+}
+
+const LEFT: &str = "signed-out";
+/// Signed out of a PC that belonged to another device. The files are still in use now,
+/// so the next start removes them and makes a new identity.
+pub fn sign_out(dir: &Path) -> Result<()> {
+    fs::write(dir.join(LEFT), b"")?;
+    Ok(())
+}
+pub fn finish_sign_out(dir: &Path) -> Result<()> {
+    if !dir.join(LEFT).try_exists()? {
+        return Ok(());
+    }
+    // The previous copy may need a moment to close its files.
+    let start = std::time::Instant::now();
+    for name in ["communities", "looks", "vaults", "Previews"] {
+        let folder = dir.join(name);
+        while folder.try_exists()? {
+            match fs::remove_dir_all(&folder) {
+                Ok(()) => {}
+                Err(_) if start.elapsed().as_secs() < 15 => {
+                    std::thread::sleep(std::time::Duration::from_millis(200))
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    crate::room::Config::follow(dir, &[])?;
+    for name in ["sent.json", "identity", LEFT] {
+        match fs::remove_file(dir.join(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+#[cfg(test)]
+#[test]
+fn signing_out_keeps_only_your_own_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let old = Book::open(path).unwrap().identity;
+    finish_sign_out(path).unwrap();
+    assert_eq!(Book::open(path).unwrap().identity, old);
+    for name in ["communities/a", "vaults/b", "Inbox"] {
+        fs::create_dir_all(path.join(name)).unwrap();
+    }
+    fs::write(path.join("Inbox/photo.jpg"), b"x").unwrap();
+    let mut config = crate::room::Config::default();
+    config
+        .add(crate::room::Room::create("Den").unwrap())
+        .unwrap();
+    config.save(path).unwrap();
+    sign_out(path).unwrap();
+    finish_sign_out(path).unwrap();
+    assert!(!path.join("communities").exists() && !path.join("vaults").exists());
+    assert!(path.join("Inbox/photo.jpg").exists() && !path.join(LEFT).exists());
+    assert!(crate::room::Config::load(path).unwrap().rooms.is_empty());
+    assert_ne!(Book::open(path).unwrap().identity, old);
 }

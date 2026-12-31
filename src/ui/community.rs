@@ -74,6 +74,9 @@ impl Room {
         match event {
             Event::Ready(_) => {
                 self.offline = false;
+                if self.apart() {
+                    self.command(self.mesh.view_room(self.tag()), cx);
+                }
                 self.reset_requests();
                 self.retry_posts(cx);
                 if let Some(keys) = &self.config.relays {
@@ -100,15 +103,20 @@ impl Room {
                     .rooms
                     .get(&tag)
                     .is_some_and(|r| r.key.is_some() && r.key != info.key);
-                let active = self.mesh.tag() == Some(tag);
+                let shown = self.tag() == Some(tag);
+                let live = self.mesh.tag() == Some(tag);
                 let open = info.state == "open";
                 let invalid = replaced || !open;
-                if active
+                if shown
                     && (invalid
                         || self
                             .channel
                             .as_ref()
-                            .is_some_and(|(_, id)| !info.channels.iter().any(|c| c.id == *id)))
+                            .is_some_and(|(_, id)| !info.channels.iter().any(|c| c.id == *id))
+                        || self
+                            .vault
+                            .as_ref()
+                            .is_some_and(|v| !info.channels.iter().any(|c| c.id == v.id)))
                 {
                     self.select_text(None, w, cx);
                     self.modal = None;
@@ -122,11 +130,11 @@ impl Room {
                                 .any(|c| c.id == *id && c.kind == "text"))
                 });
                 self.rooms.insert(tag, info);
-                if active {
+                if shown && open && self.channel.is_none() && self.vault.is_none() {
+                    self.first_text(w, cx);
+                }
+                if live {
                     self.relabel();
-                    if open && self.channel.is_none() {
-                        self.first_text(w, cx);
-                    }
                     if self.joined && self.voice_choice().is_none() {
                         self.toggle_voice(w, cx);
                     }
@@ -145,7 +153,23 @@ impl Room {
                 self.sync_positions();
             }
             Event::Linked => {}
-            Event::Pair(p) => self.pair_event(p, cx),
+            Event::Pair(p) => self.pair_event(p, w, cx),
+            Event::Owner(name) => {
+                self.config.name = name.clone();
+                self.mesh.set_name(name);
+                self.save(cx)
+            }
+            Event::Rooms(rooms) => self.follow_rooms(rooms, w, cx),
+            Event::Unlinked => self.signed_out(cx),
+            Event::Online(tag, keys) => {
+                if self.apart() && self.tag() == Some(tag) {
+                    self.here = keys.iter().filter_map(|k| peer_id(k)).collect()
+                }
+            }
+            Event::Look(tag, look) => self.look_event(tag, look, cx),
+            Event::Vault(tag, news) => self.vault_event(tag, news, cx),
+            Event::Job(tag, job) => self.vault_job(tag, job, cx),
+            Event::Sources(tag, files) => self.vault_sources(tag, files),
             // The generation-checked link stream already carries routes and notifications.
             Event::Route(..) | Event::Note(_) => {}
         }
@@ -159,8 +183,53 @@ impl Room {
             true
         }
     }
+    /// The room on screen. A call may be going on in another one, see apart().
+    pub(super) fn tag(&self) -> Option<Tag> {
+        self.config.room().map(NetworkRoom::tag)
+    }
     pub(super) fn community(&self) -> Option<&peer::Community> {
-        self.rooms.get(&self.config.room()?.tag())
+        self.rooms.get(&self.tag()?)
+    }
+    /// The room that has the live links: calls, streams and files run there.
+    pub(super) fn live_room(&self) -> Option<&peer::Community> {
+        self.rooms
+            .get(&self.mesh.tag()?)
+            .filter(|r| r.state == "open")
+    }
+    /// Reading one room while a call goes on in another.
+    pub(super) fn apart(&self) -> bool {
+        let live = self.mesh.tag();
+        live.is_some() && self.config.room().is_some() && live != self.tag()
+    }
+    pub(super) fn busy(&self) -> bool {
+        self.joined || self.live.is_some() || self.watch.is_some() || !self.transfers.is_empty()
+    }
+    /// Back to the room the call is in.
+    pub(super) fn return_to_call(&mut self, w: &mut Window, cx: &mut Cx) {
+        if !self.apart() {
+            return;
+        }
+        let live = self.mesh.tag();
+        let Some(i) = self.config.rooms.iter().position(|r| Some(r.tag()) == live) else {
+            return;
+        };
+        self.config.active = i;
+        self.switch(w, cx)
+    }
+    fn follow_rooms(&mut self, rooms: Vec<NetworkRoom>, w: &mut Window, cx: &mut Cx) {
+        let shown = self.tag();
+        let known = |tag: &Tag| rooms.iter().any(|r| r.tag() == *tag);
+        self.rooms.retain(|tag, _| known(tag));
+        self.feeds.retain(|(tag, _), _| known(tag));
+        let lost = self.mesh.tag().is_some_and(|tag| !known(&tag));
+        self.config.active = rooms
+            .iter()
+            .position(|r| Some(r.tag()) == shown)
+            .unwrap_or(0);
+        self.config.rooms = rooms;
+        if lost || self.tag() != shown {
+            self.switch(w, cx)
+        }
     }
     pub(super) fn open(&self) -> Option<&peer::Community> {
         self.community().filter(|r| r.state == "open")
@@ -169,7 +238,7 @@ impl Room {
         self.open().and_then(|r| r.role.as_deref()).map_or(0, rank)
     }
     pub(super) fn can_post(&self, (tag, id): &(Tag, String)) -> bool {
-        self.mesh.tag() == Some(*tag)
+        self.tag() == Some(*tag)
             && self.level() > 0
             && self.open().is_some_and(|r| {
                 r.channels
@@ -182,7 +251,7 @@ impl Room {
     }
     /// Which of the sender's connections may have this file. Their own phone counts too.
     pub(super) fn holders(&self, line: &Message) -> Vec<PeerId> {
-        let Some(room) = self.community() else {
+        let Some(room) = self.community().filter(|_| !self.apart()) else {
             return vec![];
         };
         let author = room.members.iter().find(|m| m.key == line.data.author);
@@ -203,11 +272,15 @@ impl Room {
         Some((member, &device.name))
     }
     pub(super) fn mine(&self, id: PeerId) -> bool {
-        self.by_id(id)
-            .is_some_and(|m| m.key == peer::hex(&self.mesh.key))
+        self.by_id(id).is_some_and(|m| m.key == self.mesh.person())
     }
     /// This PC and everyone else who has the room open, however many devices they use.
     pub(super) fn online(&self) -> usize {
+        if self.apart() {
+            let me = self.mesh.person();
+            let others = self.open().into_iter().flat_map(|r| &r.members);
+            return 1 + others.filter(|m| m.key != me && self.reachable(m)).count();
+        }
         1 + self.people(self.members.keys().filter(|id| !self.mine(**id)))
     }
     /// How many people these connections belong to.
@@ -237,10 +310,12 @@ impl Room {
     }
     /// A phone next to its person's PC needs no row of its own until it is used for voice.
     pub(super) fn beside_pc(&self, id: PeerId) -> bool {
-        self.other_device(id).is_some_and(|(m, _)| {
-            m.key == peer::hex(&self.mesh.key)
-                || peer_id(&m.key).is_some_and(|id| self.members.contains_key(&id))
-        }) && self.members.get(&id).is_some_and(|m| !m.voice)
+        let quiet = self.members.get(&id).is_some_and(|m| !m.voice);
+        quiet
+            && (self.mine(id)
+                || self.other_device(id).is_some_and(|(m, _)| {
+                    peer_id(&m.key).is_some_and(|id| self.members.contains_key(&id))
+                }))
     }
     /// Names come over the link, but which device it is comes from the log.
     pub(super) fn relabel(&mut self) {
@@ -248,8 +323,12 @@ impl Room {
             .members
             .keys()
             .filter_map(|&id| {
-                let (m, device) = self.other_device(id)?;
-                Some((id, format!("{} ({device})", m.name)))
+                if let Some((m, device)) = self.other_device(id) {
+                    return Some((id, format!("{} ({device})", m.name)));
+                }
+                // On a PC that signed in from a phone, that phone.
+                self.mine(id)
+                    .then(|| (id, format!("{} (phone)", self.config.name)))
             })
             .collect();
         for (id, name) in names {
@@ -278,7 +357,8 @@ impl Room {
             feed.trim();
         }
         self.attachment = None;
-        self.channel = self.config.room().map(NetworkRoom::tag).zip(id);
+        self.vault = None;
+        self.channel = self.tag().zip(id);
         let draft = self.channel.as_ref().and_then(|key| {
             let feed = self.feeds.entry(key.clone()).or_default();
             feed.unread = false;
@@ -299,7 +379,13 @@ impl Room {
             .is_some_and(|v| self.voice_choice().is_some_and(|c| c.id == *v))
     }
     pub(super) fn voice_choice(&self) -> Option<&peer::Channel> {
-        let channels = &self.open()?.channels;
+        let room = if self.joined || self.incoming.is_some() {
+            self.live_room()?
+        } else {
+            self.open()?
+        };
+        let level = room.role.as_deref().map_or(0, rank);
+        let channels = &room.channels;
         let desired = if self.joined {
             self.voice.as_ref()
         } else if let Some((caller, _)) = self.incoming {
@@ -308,9 +394,7 @@ impl Room {
             None
         };
         channels.iter().find(|c| {
-            c.kind == "voice"
-                && desired.is_none_or(|id| c.id == *id)
-                && (!c.locked || self.level() >= 2)
+            c.kind == "voice" && desired.is_none_or(|id| c.id == *id) && (!c.locked || level >= 2)
         })
     }
     pub(super) fn join_voice(&mut self, id: String, w: &mut Window, cx: &mut Cx) {
@@ -320,6 +404,10 @@ impl Room {
                 .any(|c| c.id == id && c.kind == "voice" && (!c.locked || self.level() >= 2))
         }) {
             return;
+        }
+        // Like on any phone: answering somewhere else ends the first call.
+        if self.apart() {
+            self.attach(cx);
         }
         if self.joined && self.voice.as_ref() != Some(&id) {
             self.cancel_calls();

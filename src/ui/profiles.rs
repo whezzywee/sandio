@@ -7,6 +7,9 @@ pub(super) enum Picker {
     Face,
     Cover,
     Page,
+    /// A room's picture and banner.
+    Icon,
+    Banner,
 }
 #[derive(Clone)]
 pub(super) struct Artwork {
@@ -14,7 +17,7 @@ pub(super) struct Artwork {
     motion: Option<Arc<Image>>,
 }
 impl Artwork {
-    fn new(image: Arc<Image>) -> Self {
+    pub(super) fn new(image: Arc<Image>) -> Self {
         if image.format == ImageFormat::Gif
             && let Ok(frame) =
                 image::load_from_memory_with_format(&image.bytes, image::ImageFormat::Gif)
@@ -206,7 +209,13 @@ impl Room {
                 let p = path.clone();
                 thumbnail = Some(
                     cx.background_executor()
-                        .spawn(async move { profile::thumbnail(&p, kind == Picker::Cover) })
+                        .spawn(async move {
+                            if matches!(kind, Picker::Icon | Picker::Banner) {
+                                profile::room_picture(&p, kind == Picker::Banner)
+                            } else {
+                                profile::thumbnail(&p, kind == Picker::Cover)
+                            }
+                        })
                         .await,
                 );
             }
@@ -220,6 +229,11 @@ impl Room {
                     Ok(None) => {}
                     Err(error) => v.notify(error, cx),
                     Ok(Some(path)) if kind == Picker::File => v.stage_file(path, cx),
+                    Ok(Some(_)) if matches!(kind, Picker::Icon | Picker::Banner) => match thumbnail
+                    {
+                        Some(Ok(data)) => v.set_look(kind == Picker::Banner, Some(&data), cx),
+                        _ => v.notify("Try a GIF, H.264 MP4, JPG, PNG or WebP under 150 MB.", cx),
+                    },
                     _ if v.modal != Some(Panel::Preferences) => {}
                     _ => match thumbnail {
                         Some(Ok(data)) => {
@@ -367,7 +381,15 @@ impl Room {
         col()
             .gap_3()
             .child(title("Display name", 14.))
-            .child(entry(&self.name, w, cx))
+            .child(if self.mesh.signed_in() {
+                text(
+                    format!("{}. Change it on your main device.", self.config.name),
+                    14.,
+                    GRAY,
+                )
+            } else {
+                entry(&self.name, w, cx)
+            })
             .child(title("Profile picture", 14.))
             .child(faces.child(div().flex_1()).child(button(
                 "upload-face",
@@ -494,6 +516,56 @@ impl Room {
         }
         bar
     }
+    /// Everything larger or smaller, for screens where it comes out tiny.
+    fn size_setting(&self, cx: &mut Cx) -> Div {
+        let screen = self.window.map(crate::scale::screen);
+        let mut all = vec![0];
+        all.extend(
+            crate::scale::CHOICES
+                .into_iter()
+                .filter(|n| screen.is_none_or(|s| s.fits(*n))),
+        );
+        let names: Vec<_> = all
+            .iter()
+            .map(|n| match n {
+                0 => "Auto".to_owned(),
+                n => format!("{n}%"),
+            })
+            .collect();
+        let labels: Vec<_> = names.iter().map(|n| ("", n.as_str())).collect();
+        let chosen = all
+            .iter()
+            .position(|n| *n == self.config.scale)
+            .unwrap_or(0);
+        col()
+            .px_3()
+            .py(px(10.))
+            .gap_2()
+            .child(
+                row().gap_3().child(badge_icon("size", 34., SAND)).child(
+                    col()
+                        .flex_1()
+                        .child(title("Interface size", 14.5))
+                        .child(text(
+                            screen.map_or(String::new(), |s| {
+                                format!("Auto is {}% on this screen", s.automatic())
+                            }),
+                            12.5,
+                            GRAY,
+                        )),
+                ),
+            )
+            .child(segments(
+                "ui-size",
+                &labels,
+                chosen,
+                cx,
+                move |v, i, _, cx| {
+                    v.config.scale = all[i];
+                    v.save(cx)
+                },
+            ))
+    }
     pub(super) fn settings(&self, cx: &mut Cx) -> Div {
         let head = |s: &'static str| {
             text(s, 12.5, GRAY)
@@ -514,8 +586,8 @@ impl Room {
             .child(choice(
                 "phone",
                 "mobile",
-                "Your phone",
-                "Use Sandio as yourself on Android",
+                "Your devices",
+                "Be yourself on your phone and other PCs",
                 cx,
                 |v, w, cx| v.show(Panel::Phone, w, cx),
             ))
@@ -535,15 +607,47 @@ impl Room {
                     v.save(cx)
                 },
             ))
-            .child(choice(
+            .child(option(
                 "spatial",
                 "radar",
                 "3D sound",
-                "Place each voice around you",
+                "Adds a button to calls that places each voice around you",
+                self.config.spatial_sound,
                 cx,
-                |v, w, cx| v.show(Panel::Spatial, w, cx),
+                |v, _, cx| {
+                    v.config.spatial_sound = !v.config.spatial_sound;
+                    if !v.config.spatial_sound {
+                        v.config.spatial.enabled = false;
+                        v.sync_positions()
+                    }
+                    v.save(cx)
+                },
+            ))
+            .when(self.config.spatial_sound, |d| {
+                d.child(choice(
+                    "spatial-place",
+                    "headphones",
+                    "Place the voices",
+                    "Where you hear each person",
+                    cx,
+                    |v, w, cx| v.show(Panel::Spatial, w, cx),
+                ))
+            })
+            .child(head("Sharing your screen"))
+            .child(option(
+                "share-preview",
+                "eye",
+                "Show what I’m sharing",
+                "A small live picture of your own screen in the call",
+                self.config.share_preview,
+                cx,
+                |v, _, cx| {
+                    v.config.share_preview = !v.config.share_preview;
+                    v.save(cx)
+                },
             ))
             .child(head("App"))
+            .child(self.size_setting(cx))
             .child(option(
                 "motion",
                 "motion",

@@ -68,7 +68,7 @@ impl Room {
     }
 }
 
-fn format_code(secret: &[u8; 10]) -> String {
+pub fn format_code(secret: &[u8; 10]) -> String {
     let mut bits = 0u128;
     for b in secret {
         bits = bits << 8 | u128::from(*b);
@@ -84,7 +84,7 @@ fn format_code(secret: &[u8; 10]) -> String {
     out
 }
 
-fn parse(code: &str) -> Option<[u8; 10]> {
+pub fn parse(code: &str) -> Option<[u8; 10]> {
     let mut bits = 0u128;
     let mut n = 0;
     for c in code.chars() {
@@ -127,6 +127,56 @@ pub fn clean_name(name: &str, fallback: &str) -> String {
     }
 }
 
+/// Where the panels of the window are, see ui/panels.rs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Dock {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Free,
+}
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Place {
+    pub dock: Dock,
+    /// Width at a side, height at the top or bottom.
+    pub width: f32,
+    pub height: f32,
+    /// Left, top, width and height while it floats.
+    pub free: [f32; 4],
+}
+impl Default for Place {
+    fn default() -> Self {
+        Self {
+            dock: Dock::Right,
+            width: 340.,
+            height: 300.,
+            free: [60., 60., 380., 460.],
+        }
+    }
+}
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Panels {
+    pub side: f32,
+    pub chat: Place,
+    pub people: Place,
+}
+impl Default for Panels {
+    fn default() -> Self {
+        Self {
+            side: 256.,
+            chat: Place::default(),
+            people: Place {
+                width: 244.,
+                height: 260.,
+                free: [60., 60., 280., 420.],
+                ..Default::default()
+            },
+        }
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -141,6 +191,13 @@ pub struct Config {
     pub noise_suppression: bool,
     pub lan_updates: bool,
     pub relays: Option<Vec<String>>,
+    /// Whether calls offer 3D sound. Few people use it, so it stays out of the way.
+    pub spatial_sound: bool,
+    /// Shows your own shared screen in the call.
+    pub share_preview: bool,
+    /// Size of the interface in percent. 0 follows the screen.
+    pub scale: u16,
+    pub panels: Panels,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -159,6 +216,10 @@ impl Default for Config {
             noise_suppression: true,
             lan_updates: true,
             relays: None,
+            spatial_sound: false,
+            share_preview: true,
+            scale: 0,
+            panels: Default::default(),
         }
     }
 }
@@ -219,6 +280,14 @@ impl Config {
         } else {
             config.add(room.clone())?;
         }
+        config.store(dir)
+    }
+    /// The rooms of a PC that signed in from another device follow that device.
+    pub(crate) fn follow(dir: &Path, rooms: &[Room]) -> Result<()> {
+        let _guard = SETTINGS.lock().unwrap();
+        let (mut config, _) = Self::read(dir)?;
+        config.rooms = rooms.to_vec();
+        config.active = config.active.min(rooms.len().saturating_sub(1));
         config.store(dir)
     }
     fn store(&self, dir: &Path) -> Result<()> {

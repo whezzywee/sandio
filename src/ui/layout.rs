@@ -2,7 +2,7 @@ use super::*;
 
 impl Room {
     pub(super) fn bar(&self, cx: &mut Cx) -> Div {
-        let busy = self.joined || self.live.is_some();
+        let live = self.mesh.tag().filter(|_| self.joined);
         let mut tabs = row()
             .id("room-tabs")
             .h_full()
@@ -11,7 +11,6 @@ impl Room {
             .overflow_x_scroll();
         for (i, r) in self.config.rooms.iter().enumerate() {
             let on = i == self.config.active;
-            let sure = format!("tab-{i}");
             tabs = tabs.child(
                 row()
                     .id(("tab", i))
@@ -26,28 +25,34 @@ impl Room {
                     .cursor_pointer()
                     .when(on, |d| d.bg(rgb(PANEL)))
                     .hover(|s| s.bg(rgb(PANEL)))
-                    .child(tile(&r.name, r.tag(), 25.))
+                    .child(self.room_tile(&r.name, r.tag(), 25.))
                     .child(
                         text(r.name.clone(), 13., if on { INK } else { GRAY })
                             .font_weight(FontWeight::SEMIBOLD)
                             .min_w_0()
                             .truncate(),
                     )
-                    .on_click(cx.listener(move |v, _, w, cx| {
+                    .when(live == Some(r.tag()), |d| {
+                        d.child(icon("voice", 14., GREEN))
+                    })
+                    .when(on, |d| d.child(icon("chevron", 13., GRAY)))
+                    .tooltip(tip(if on { "Room menu" } else { "Open room" }))
+                    .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
                         if i == v.config.active {
-                            if v.on_stage() {
-                                v.chat(w, cx)
-                            }
-                        } else if busy && v.sure.as_ref() != Some(&sure) {
-                            v.sure = Some(sure.clone());
-                            v.notify("Switching rooms ends your call. Click again to switch.", cx)
+                            v.open_room_menu(e.position(), w, cx)
                         } else {
-                            v.sure = None;
                             v.config.active = i;
                             v.switch(w, cx)
                         }
                         cx.notify()
-                    })),
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                            v.open_tab_menu(i, e.position, w, cx);
+                            cx.stop_propagation()
+                        }),
+                    ),
             );
         }
         let rooms = !self.config.rooms.is_empty();
@@ -136,7 +141,8 @@ impl Room {
         b
     }
     pub(super) fn welcome(&self, w: &Window, cx: &mut Cx) -> Div {
-        let join = self.join_tab;
+        let join = self.start == 0;
+        let signing = self.start == 2 || self.mesh.signed_in();
         let sky = div()
             .relative()
             .w(relative(0.46))
@@ -206,21 +212,6 @@ impl Room {
             .child(profile)
             .child(text("Your name", 13., GRAY))
             .child(entry(&self.name, w, cx))
-            .child(
-                segments(
-                    "welcome-tabs",
-                    &[("right", "Join a room"), ("plus", "Create a room")],
-                    usize::from(!join),
-                    cx,
-                    |v, i, w, cx| {
-                        v.join_tab = i == 0;
-                        let field = if i == 0 { &v.code } else { &v.name };
-                        field.focus_handle(cx).focus(w, cx)
-                    },
-                )
-                .bg(rgb(SIDE))
-                .mt_2(),
-            )
             .when(join, |d| d.child(entry(&self.code, w, cx)))
             .child(text(
                 if join {
@@ -243,13 +234,44 @@ impl Room {
                 .h(px(46.))
                 .mt_1(),
             );
+        let tabs = segments(
+            "welcome-tabs",
+            &[("right", "Join"), ("plus", "Create"), ("mobile", "Sign in")],
+            self.start,
+            cx,
+            |v, i, w, cx| {
+                if v.start == i {
+                    return;
+                }
+                v.start = i;
+                v.stop_linking();
+                match i {
+                    0 => v.code.focus_handle(cx).focus(w, cx),
+                    1 => v.name.focus_handle(cx).focus(w, cx),
+                    _ => {
+                        v.neutral.focus(w, cx);
+                        v.show_sign_in(w, cx)
+                    }
+                }
+            },
+        )
+        .bg(rgb(SIDE));
+        let page = col()
+            .w_full()
+            .max_w(px(400.))
+            .gap_4()
+            .when(!self.mesh.signed_in(), |d| d.child(tabs))
+            .child(self.enter_panel(
+                ("start", if signing { 1usize } else { 0 }),
+                if signing { self.sign_in_form(cx) } else { form },
+            ));
         row()
             .flex_1()
             .min_h_0()
             .p_2()
             .pt_0()
             .child(sky)
-            .child(row().flex_1().justify_center().px_6().child(form))
+            .child(row().flex_1().justify_center().px_6().child(page))
     }
     pub(super) fn show_person(&mut self, id: Option<PeerId>, w: &mut Window, cx: &mut Cx) {
         self.selected = id;
@@ -390,17 +412,31 @@ impl Room {
     /// Everyone in the room, here or not.
     pub(super) fn people_panel(&self, cx: &mut Cx) -> Div {
         let away = self.offline_members();
+        let apart = self.apart();
         let here: Vec<_> = self
             .members
             .iter()
-            .filter(|(id, _)| !self.beside_pc(**id))
+            .filter(|(id, _)| !apart && !self.beside_pc(**id))
             .collect();
+        let head = row()
+            .flex_none()
+            .pr_1()
+            .child(Self::section(format!("Online · {}", self.online())).flex_1())
+            .child(round(
+                "close-people",
+                "close",
+                "Hide people",
+                26.,
+                (SIDE, GRAY),
+                cx,
+                |v, _, _| v.people_open = false,
+            ));
+        let head = self.grip("move-people", Which::People, head, cx);
         let mut list = div()
             .id("people")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .child(Self::section(format!("Online · {}", self.online())))
             .child(
                 row()
                     .id("me-row")
@@ -427,7 +463,10 @@ impl Room {
             list = list
                 .child(self.enter_panel(("new-person", id), div().child(self.person(id, m, cx))))
         }
-        if away.is_empty() && self.members.is_empty() {
+        for (id, m) in if apart { self.others_here() } else { vec![] } {
+            list = list.child(self.quiet_person(("here", id as usize), id, m, true, cx))
+        }
+        if away.is_empty() && self.members.is_empty() && !apart {
             list = list.child(
                 text("Friends you invite show up here.", 13., GRAY)
                     .px_2()
@@ -460,26 +499,9 @@ impl Room {
             );
         }
         for (id, m) in away {
-            list = list.child(
-                row()
-                    .id(("away", id as usize))
-                    .h(px(44.))
-                    .px_2()
-                    .gap(px(10.))
-                    .rounded(px(12.))
-                    .cursor_pointer()
-                    .opacity(0.6)
-                    .hover(|s| s.bg(rgb(PANEL)).opacity(1.))
-                    .child(self.faced(Some(id), &m.name, 34., false, false))
-                    .child(text(m.name.clone(), 14., INK).flex_1().min_w_0().truncate())
-                    .children(self.role_of(id).map(|r| chip(r, GRAY)))
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        v.show_person(Some(id), w, cx);
-                        cx.notify()
-                    })),
-            )
+            list = list.child(self.quiet_person(("away", id as usize), id, m, false, cx))
         }
-        island().w(px(244.)).flex_none().p_2().child(list).child(
+        col().p_2().child(head).child(list).child(
             button(
                 "invite",
                 "invite",
@@ -492,12 +514,39 @@ impl Room {
             .h(px(40.)),
         )
     }
+    /// Someone without a live link here: away, or only seen while a call is somewhere else.
+    fn quiet_person(
+        &self,
+        key: (&'static str, usize),
+        id: PeerId,
+        m: &peer::Member,
+        here: bool,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        row()
+            .id(key)
+            .h(px(44.))
+            .px_2()
+            .gap(px(10.))
+            .rounded(px(12.))
+            .cursor_pointer()
+            .when(!here, |d| d.opacity(0.6))
+            .hover(|s| s.bg(rgb(PANEL)).opacity(1.))
+            .child(self.faced(Some(id), &m.name, 34., false, here))
+            .child(text(m.name.clone(), 14., INK).flex_1().min_w_0().truncate())
+            .children(self.role_of(id).map(|r| chip(r, GRAY)))
+            .on_click(cx.listener(move |v, _, w, cx| {
+                v.show_person(Some(id), w, cx);
+                cx.notify()
+            }))
+    }
     pub(super) fn speaking_self(&self) -> bool {
         self.talking.contains(&None) && !self.muted && !self.deaf
     }
     pub(super) fn sidebar(&self, cx: &mut Cx) -> Div {
         let name = self.config.room().unwrap().name.clone();
         let (status, color, busy) = self.presence();
+        let banner = self.room_look().and_then(|l| l.banner.clone());
         let head = row()
             .id("room-menu")
             .p_2()
@@ -505,8 +554,27 @@ impl Room {
             .rounded(px(12.))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(PANEL)))
+            .when_some(banner, |d, art| {
+                d.relative()
+                    .h(px(128.))
+                    .items_end()
+                    .rounded(px(13.))
+                    .child(self.cover("side-banner", Some(&art), 13.))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(13.))
+                            .bg(linear_gradient(
+                                180.,
+                                linear_color_stop(rgba(0x0c0c1118), 0.25),
+                                linear_color_stop(rgba(0x0c0c11e0), 0.95),
+                            )),
+                    )
+            })
             .child(
                 col()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .gap(px(1.))
@@ -519,9 +587,11 @@ impl Room {
                             .child(text(status, 12.5, color)),
                     ),
             )
-            .child(icon("chevron", 17., GRAY))
-            .on_click(
-                cx.listener(|v, e: &ClickEvent, w, cx| v.open_room_menu(e.position(), w, cx)),
+            .child(div().relative().child(icon("chevron", 17., GRAY)))
+            .on_click(cx.listener(|v, e: &ClickEvent, w, cx| v.open_room_menu(e.position(), w, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|v, e: &MouseDownEvent, w, cx| v.open_room_menu(e.position, w, cx)),
             );
         let muted = self.muted || self.deaf;
         let me = row()
@@ -580,7 +650,7 @@ impl Room {
                 |v, w, cx| v.show(Panel::Settings, w, cx),
             ));
         let mut side = island()
-            .w(px(256.))
+            .w(px(self.config.panels.side()))
             .flex_none()
             .p_2()
             .gap_1()
@@ -621,6 +691,7 @@ impl Room {
                 r.child(icon("lock", 15., GRAY))
             })
             .child(div().flex_1());
+        let apart = self.apart();
         bar.when(!self.joined && self.incoming.is_none(), |d| {
             d.when_some(voice, |d, (_, count)| {
                 d.child(
@@ -641,7 +712,8 @@ impl Room {
             })
         })
         .when(
-            self.outgoing.is_empty()
+            !apart
+                && self.outgoing.is_empty()
                 && self.incoming.is_none()
                 && self.members.values().any(|m| self.callable(m)),
             |d| {
@@ -656,7 +728,7 @@ impl Room {
                 ))
             },
         )
-        .when(self.live.is_none(), |d| {
+        .when(self.live.is_none() && !apart, |d| {
             d.child(round(
                 "share",
                 "screen",

@@ -49,6 +49,7 @@ enum Panel {
     Invite,
     Devices,
     Phone,
+    Look,
     Rooms,
     Preferences,
     Share,
@@ -92,7 +93,8 @@ pub struct Room {
     playing: Option<chat_media::Active>,
     saving: Option<(usize, Arc<crate::attachment::Player>)>,
     preparing: bool,
-    join_tab: bool,
+    /// Join, create or sign in, on the first screen.
+    start: usize,
     incoming: Option<(PeerId, Instant)>,
     outgoing: HashSet<PeerId>,
     ring_start: Option<Instant>,
@@ -108,6 +110,9 @@ pub struct Room {
     code: Entity<TextInput>,
     composer: Entity<TextInput>,
     address: Entity<TextInput>,
+    /// The open vault, instead of a chat channel.
+    vault: Option<vault::View>,
+    jobs: BTreeMap<String, peer::Job>,
     members: BTreeMap<PeerId, Member>,
     talking: HashSet<Option<PeerId>>,
     addresses: Vec<Ipv4Addr>,
@@ -116,6 +121,9 @@ pub struct Room {
     dht: bool,
     relays: Entity<TextInput>,
     rooms: BTreeMap<Tag, peer::Community>,
+    room_looks: BTreeMap<Tag, looks::RoomLook>,
+    /// Who has the room on screen open, while a call in another room holds the live links.
+    here: HashSet<PeerId>,
     channel: Option<(Tag, String)>,
     feeds: BTreeMap<(Tag, String), log::Feed>,
     changes: BTreeMap<u64, (usize, Option<String>)>,
@@ -156,6 +164,12 @@ pub struct Room {
     since: Instant,
     people_open: bool,
     side_chat: bool,
+    /// Where the main area is, for panels that are dragged over it.
+    desk: Rc<Cell<Option<Bounds<Pixels>>>>,
+    drag: Option<panels::Drag>,
+    /// The window's handle, once it is known, and the size already asked for.
+    window: Option<isize>,
+    scaled: Option<u16>,
     /// Scrolled up, away from the newest message.
     away: bool,
     source: Source,
@@ -283,14 +297,18 @@ use log::Message;
 mod floating;
 mod kit;
 mod layout;
+mod looks;
 mod markup;
 mod menus;
+mod panels;
 mod picker;
 mod pictures;
 mod profiles;
 mod shelf;
 mod stage;
+mod vault;
 use crate::profile::Profile;
+use panels::Which;
 use profiles::{Look, Picker};
 fn pretty(n: u64) -> String {
     for (base, unit) in [(1 << 30, "GB"), (1 << 20, "MB"), (1 << 10, "KB")] {
@@ -409,7 +427,7 @@ impl Room {
             playing: None,
             saving: None,
             preparing: false,
-            join_tab: true,
+            start: 0,
             incoming: None,
             outgoing: HashSet::new(),
             ring_start: None,
@@ -428,6 +446,8 @@ impl Room {
             name,
             code,
             composer,
+            vault: None,
+            jobs: Default::default(),
             address: input::new(cx, "Local IP address", ""),
             members: BTreeMap::new(),
             talking: HashSet::new(),
@@ -441,6 +461,8 @@ impl Room {
                 &config.relays.as_deref().unwrap_or_default().join(", "),
             ),
             rooms: Default::default(),
+            room_looks: Default::default(),
+            here: Default::default(),
             channel: None,
             feeds: Default::default(),
             changes: Default::default(),
@@ -479,6 +501,10 @@ impl Room {
             since: Instant::now(),
             people_open: true,
             side_chat: false,
+            desk: Default::default(),
+            drag: None,
+            window: None,
+            scaled: None,
             away: false,
             source: Source::default(),
             live_source: Source::default(),
@@ -529,6 +555,7 @@ impl Room {
         match e {
             Event::Devices => {
                 if self.mesh.pairing().is_some()
+                    && !self.apart()
                     && matches!(self.modal, Some(Panel::Invite | Panel::Help | Panel::Rooms))
                 {
                     self.modal = None;
@@ -536,6 +563,16 @@ impl Room {
             }
             Event::Calling(id, signal) => self.signal(id, signal, cx),
             Event::Profile(id, p) => {
+                // Known faces stay for messages and for people who are away.
+                while self.looks.len() >= 80
+                    && let Some(old) = self
+                        .looks
+                        .keys()
+                        .find(|k| !self.members.contains_key(k))
+                        .copied()
+                {
+                    self.looks.remove(&old);
+                }
                 self.looks
                     .insert(id, Look::load(&p, &self.faces, &self.themes));
             }
@@ -558,7 +595,6 @@ impl Room {
                 self.voices.remove(&id);
                 self.signal(id, CallSignal::Cancel, cx);
                 self.signal(id, CallSignal::Decline, cx);
-                self.looks.remove(&id);
                 self.sync_positions();
                 if self.selected == Some(id) {
                     self.selected = None;
@@ -573,7 +609,8 @@ impl Room {
                 }
             }
             Event::RoomName(s) => {
-                if let Some(r) = self.config.rooms.get_mut(self.config.active) {
+                let live = self.mesh.tag();
+                if let Some(r) = self.config.rooms.iter_mut().find(|r| Some(r.tag()) == live) {
                     r.name = room::clean_name(&s, "Home");
                 }
             }
@@ -823,6 +860,8 @@ impl Room {
             self.neutral.focus(w, cx)
         } else if self.config.room().is_some() {
             self.composer.focus_handle(cx).focus(w, cx)
+        } else if self.start == 2 {
+            self.neutral.focus(w, cx)
         } else {
             self.name.focus_handle(cx).focus(w, cx)
         }
@@ -844,41 +883,71 @@ impl Room {
         self.expanded = false;
         self.rect.set(None);
     }
+    /// Shows the chosen room. A call, stream or transfer in another room goes on.
     fn switch(&mut self, w: &mut Window, cx: &mut Cx) {
-        self.since = Instant::now();
+        let live = self
+            .mesh
+            .tag()
+            .filter(|tag| self.busy() && self.config.rooms.iter().any(|r| r.tag() == *tag));
         self.away = false;
         self.side_chat = false;
         self.clear_stills(cx);
-        self.cancel_calls();
-        self.incoming = None;
-        self.select_text(None, w, cx);
         self.stop_media(cx);
-        if let Some((_, task)) = self.saving.take() {
-            task.cancel();
-        }
-        self.preparing = false;
-        self.mesh.set_room(self.config.room().cloned());
-        self.mesh.set_name(self.config.name.clone());
-        self.members.clear();
-        self.looks.clear();
-        self.attachment = None;
-        self.call_since = None;
-        self.sync_positions();
-        self.voices.clear();
-        self.voice = None;
+        self.since = Instant::now();
         self.unread = 0;
-        self.talking.clear();
-        self.transfers.clear();
-        self.probe = None;
-        self.joined = false;
-        self.live = None;
-        self.clear_view(cx);
+        if live.is_some() {
+            self.collapsed = true;
+            self.viewing = false;
+            self.expanded = false;
+            self.here.clear();
+            if let Some(room) = self.config.room().cloned()
+                && self.mesh.saved_room(room.tag()).is_none()
+            {
+                let sent = self.mesh.add_room(&room);
+                self.command(sent, cx);
+            }
+            let view = self.tag().filter(|tag| live != Some(*tag));
+            let sent = self.mesh.view_room(view);
+            self.command(sent, cx);
+        } else {
+            self.select_text(None, w, cx);
+            if let Some((_, task)) = self.saving.take() {
+                task.cancel();
+            }
+            self.attachment = None;
+            self.attach(cx);
+        }
         self.first_text(w, cx);
         self.refresh_media();
         self.code.update(cx, |i, cx| i.reset(w, cx));
         self.note = None;
         self.close(w, cx);
         self.save(cx);
+    }
+    /// Live links move to the room on screen, and whatever ran in the old one ends.
+    fn attach(&mut self, cx: &mut Cx) {
+        self.cancel_calls();
+        self.incoming = None;
+        self.preparing = false;
+        if self.apart() {
+            let _ = self.mesh.view_room(None);
+        }
+        self.here.clear();
+        self.mesh.set_room(self.config.room().cloned());
+        self.mesh.set_name(self.config.name.clone());
+        self.members.clear();
+        self.call_since = None;
+        self.voices.clear();
+        self.voice = None;
+        self.sync_positions();
+        self.talking.clear();
+        self.transfers.clear();
+        self.probe = None;
+        self.joined = false;
+        self.live = None;
+        self.since = Instant::now();
+        self.clear_view(cx);
+        self.refresh_media();
     }
     fn enter(&mut self, join: bool, w: &mut Window, cx: &mut Cx) {
         if self.config.room().is_none() {
@@ -930,7 +999,9 @@ impl Room {
             self.notify("Shorten the profile or choose a smaller photo.", cx);
             return;
         }
-        self.config.name = room::clean_name(&self.name.read(cx).content, &self.config.name);
+        if !self.mesh.signed_in() {
+            self.config.name = room::clean_name(&self.name.read(cx).content, &self.config.name);
+        }
         self.config.profile = self.draft.clone();
         self.mine = Look::load(&self.config.profile, &self.faces, &self.themes);
         self.mesh.set_profile(self.config.profile.clone());
@@ -970,9 +1041,14 @@ impl Room {
                 field.update(cx, |i, cx| i.newline(w, cx))
             }
             Some(Panel::Preferences) => self.save_name(w, cx),
-            Some(Panel::Rooms) => self.enter(true, w, cx),
+            Some(Panel::Rooms) if !self.mesh.signed_in() => self.enter(true, w, cx),
+            Some(Panel::Phone) => self.link_code(w, cx),
             Some(_) => {}
-            None if self.config.room().is_none() => self.enter(self.join_tab, w, cx),
+            None if self.config.room().is_none() => {
+                if self.start < 2 && !self.mesh.signed_in() {
+                    self.enter(self.start == 0, w, cx)
+                }
+            }
             None if self.viewing && self.viewer.is_focused(w) => {
                 self.remote(Remote::Key(13, false, false))
             }
@@ -984,6 +1060,13 @@ impl Room {
                 let body = self.composer.read(cx).content.trim().to_owned();
                 if body.len() > 8192 || body.contains('\0') {
                     self.notify("Use up to 8192 bytes of text.", cx);
+                    return;
+                }
+                if self.attachment.is_some() && self.apart() {
+                    self.notify(
+                        "Files go out once your call ends. Text and vaults work right away.",
+                        cx,
+                    );
                     return;
                 }
                 if self
@@ -1069,13 +1152,19 @@ impl Room {
             self.mesh.voice_channel(None);
             self.sync_positions();
             self.close(w, cx);
-        } else if let Some(channel) = self.voice_choice() {
+            return;
+        }
+        if self.incoming.is_some() {
+            self.return_to_call(w, cx);
+        }
+        if let Some(channel) = self.voice_choice() {
             self.join_voice(channel.id.clone(), w, cx)
         } else {
             self.notify("No available voice channel.", cx)
         }
     }
     fn start_watch(&mut self, id: PeerId, w: &mut Window, cx: &mut Cx) {
+        self.return_to_call(w, cx);
         if self.watch != Some(id) {
             self.clear_view(cx);
             self.mesh.watch(Some(id));
@@ -1188,7 +1277,9 @@ impl Room {
                     })),
             );
         }
-        if let Some(p) = self.mesh.pairing() {
+        if !self.apart()
+            && let Some(p) = self.mesh.pairing()
+        {
             let check = p.check;
             let mut actions = row().gap_2().child(button(
                 "block-pc",
@@ -1288,6 +1379,7 @@ impl Room {
                 .filter(|m| {
                     m.live.is_some()
                         && self.watch.is_none_or(|id| id == m.id)
+                        && (!self.apart() || self.watch.is_some())
                         && (!self.on_stage() || !self.same_voice(m.id) || self.watch.is_some())
                 })
                 .take(if self.on_stage() { 1 } else { 2 })
@@ -1453,7 +1545,7 @@ impl Room {
                             "Stop the old code working?",
                             cx,
                             |v, _, cx| {
-                                if let Some(tag) = v.mesh.tag() {
+                                if let Some(tag) = v.tag() {
                                     v.command(v.mesh.reset_invite(tag), cx);
                                 }
                             },
@@ -1486,6 +1578,14 @@ impl Room {
             Panel::Handover => {
                 body = self.handover(cx);
                 "Transfer ownership?"
+            }
+            Panel::Rooms if self.mesh.signed_in() => {
+                body = body.child(text(
+                    "This PC follows your main device. Join or create rooms there and they show up here by themselves.",
+                    14.,
+                    GRAY,
+                ));
+                "Add a room"
             }
             Panel::Rooms => {
                 body = body
@@ -1586,8 +1686,12 @@ impl Room {
                 "Saved devices"
             }
             Panel::Phone => {
-                body = self.phone_panel(cx);
-                "Your phone"
+                body = self.phone_panel(w, cx);
+                "Your devices"
+            }
+            Panel::Look => {
+                body = self.look_panel(cx);
+                "Room picture and banner"
             }
             Panel::Settings => {
                 body = self.settings(cx);
@@ -1680,6 +1784,7 @@ impl Room {
                         | Panel::Person
                         | Panel::Settings
                         | Panel::Rooms
+                        | Panel::Phone
                         | Panel::Help
                 ) {
                     div()
@@ -1818,6 +1923,10 @@ impl Room {
 }
 impl Render for Room {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        self.fit_scale(w, cx);
+        if self.apart() && !self.busy() {
+            self.attach(cx);
+        }
         if self.modal != Some(Panel::Share) {
             self.close_picker(cx);
         }
@@ -1841,7 +1950,7 @@ impl Render for Room {
             let open = self.open().is_some();
             if open && self.on_stage() && !self.viewing {
                 area = area.child(self.stage_header(cx));
-            } else if open && !self.viewing {
+            } else if open && !self.viewing && self.vault.is_none() {
                 area = area.child(self.header(cx));
             }
             if open && self.presence().2 {
@@ -1862,6 +1971,8 @@ impl Render for Room {
                 area = area.child(self.video(cx));
             } else if self.on_stage() {
                 area = area.child(self.call_stage(cx));
+            } else if self.vault.is_some() {
+                area = area.child(self.vault_page(w, cx).flex_1().min_h_0());
             } else {
                 area = area
                     .child(self.messages(cx))
@@ -1876,67 +1987,61 @@ impl Render for Room {
                 let name = self
                     .text_channel()
                     .map_or(String::new(), |c| c.name.clone());
-                Some(
-                    self.enter_panel(
-                        "side-chat",
-                        island()
-                            .w(px(340.))
-                            .h_full()
-                            .flex_none()
-                            .child(
-                                row()
-                                    .h(px(58.))
-                                    .flex_none()
-                                    .gap_2()
-                                    .pl_4()
-                                    .pr_3()
-                                    .child(icon("hash", 18., GRAY))
-                                    .child(title(name, 15.).flex_1().min_w_0().truncate())
-                                    .child(round(
-                                        "close-side",
-                                        "close",
-                                        "Hide chat",
-                                        34.,
-                                        (SIDE, GRAY),
-                                        cx,
-                                        |v, _, _| v.side_chat = false,
-                                    )),
-                            )
-                            .child(self.messages(cx))
-                            .child(self.transfers(cx))
-                            .child(self.compose(w, cx)),
-                    ),
-                )
+                let head = row()
+                    .h(px(58.))
+                    .flex_none()
+                    .gap_2()
+                    .pl_4()
+                    .pr_3()
+                    .child(icon("hash", 18., GRAY))
+                    .child(title(name, 15.).flex_1().min_w_0().truncate())
+                    .child(round(
+                        "close-side",
+                        "close",
+                        "Hide chat",
+                        34.,
+                        (SIDE, GRAY),
+                        cx,
+                        |v, _, _| v.side_chat = false,
+                    ));
+                Some((
+                    Which::Chat,
+                    col()
+                        .child(self.grip("move-chat", Which::Chat, head, cx))
+                        .child(self.messages(cx))
+                        .child(self.transfers(cx))
+                        .child(self.compose(w, cx)),
+                ))
             } else if !self.on_stage() && self.people_open && wide {
-                Some(self.enter_panel("people-panel", self.people_panel(cx).h_full()))
+                Some((Which::People, self.people_panel(cx)))
             } else {
                 None
             };
+            let area = div().child(self.enter_panel(
+                (
+                    "area",
+                    if self.viewing {
+                        2usize
+                    } else if self.on_stage() {
+                        1
+                    } else {
+                        0
+                    },
+                ),
+                area.size_full(),
+            ));
+            let sidebar = !self.expanded && !(squeezed && self.side_chat && self.on_stage());
             div()
                 .flex()
                 .flex_1()
                 .min_h_0()
-                .gap_2()
                 .p_2()
                 .pt_0()
-                .when(
-                    !self.expanded && !(squeezed && self.side_chat && self.on_stage()),
-                    |d| d.child(self.sidebar(cx).h_full()),
-                )
-                .child(div().flex_1().min_w_0().h_full().child(self.enter_panel(
-                    (
-                        "area",
-                        if self.viewing {
-                            2usize
-                        } else if self.on_stage() {
-                            1
-                        } else {
-                            0
-                        },
-                    ),
-                    area.size_full(),
-                )))
-                .children(side)
+                .when(sidebar, |d| {
+                    d.child(self.sidebar(cx).h_full())
+                        .child(self.side_handle(cx))
+                })
+                .child(self.desk(area, side, cx))
         };
         col()
             .size_full()
@@ -1961,7 +2066,7 @@ impl Render for Room {
                     cx.stop_propagation();
                 }
                 if e.keystroke.key == "tab"
-                    && v.join_tab
+                    && v.start == 0
                     && v.config.room().is_none()
                     && v.modal.is_none()
                 {
@@ -2004,7 +2109,12 @@ impl Render for Room {
                         v.notify("Drop one .html profile here.", cx);
                     }
                 } else if v.writable() && v.modal.is_none() && (!v.on_stage() || v.side_chat) {
-                    if let [one] = paths.paths() {
+                    if v.apart() {
+                        v.notify(
+                            "Files go out once your call ends. Text and vaults work right away.",
+                            cx,
+                        )
+                    } else if let [one] = paths.paths() {
                         v.stage_file(one.clone(), cx)
                     } else {
                         v.notify("Drop one file at a time.", cx)
@@ -2016,6 +2126,7 @@ impl Render for Room {
             .when(self.playing.as_ref().is_some_and(|p| p.wide), |d| {
                 d.child(self.lightbox(cx))
             })
+            .children(self.drag_cover(cx))
             .children(self.call_notice(cx))
             .when_some(self.modal, |d, p| d.child(self.popup(p, w, cx)))
             .when_some(self.menu.as_ref(), |d, m| d.child(self.dropdown(m, w, cx)))
@@ -2076,4 +2187,31 @@ fn key_event(key: &Keystroke) -> Option<Remote> {
         _ => return None,
     };
     Some(Remote::Key(vk, m.control, m.shift))
+}
+
+impl Room {
+    /// Keeps the interface at the size that was chosen, also on another monitor.
+    fn fit_scale(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(hwnd) = self.window.or_else(crate::scale::find) else {
+            return;
+        };
+        self.window = Some(hwnd);
+        let dpi = crate::scale::screen(hwnd).dpi(self.config.scale);
+        let now = w.scale_factor();
+        if (now - f32::from(dpi) / 96.).abs() < 0.005 {
+            self.scaled = None;
+            return;
+        }
+        if self.scaled.replace(dpi) == Some(dpi) {
+            return;
+        }
+        // Outside of any update: Windows calls back into the window right away.
+        cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1))
+                .await;
+            crate::scale::apply(hwnd, dpi, now)
+        })
+        .detach()
+    }
 }

@@ -165,6 +165,7 @@ impl Room {
                     )
                     .child(icon("expand", 16., GRAY))
                     .on_click(cx.listener(|v, _, w, cx| {
+                        v.return_to_call(w, cx);
                         v.collapsed = false;
                         v.neutral.focus(w, cx);
                         cx.notify()
@@ -273,7 +274,7 @@ impl Room {
                 |v, w, cx| v.show(Panel::Share, w, cx),
             ))
         };
-        if self.joined {
+        if self.joined && self.config.spatial_sound {
             dock = dock.child(control(
                 "spatial",
                 "radar",
@@ -356,7 +357,15 @@ impl Room {
             spread_radius: px(spread),
             inset: false,
         };
-        let portrait = self.avatar(id, &name, face, false);
+        // The picture moves while they talk. The waves around it say the rest.
+        let portrait = match self.look(id) {
+            Some(look) => Self::portrait(
+                look.face.frame(active && !self.config.reduce_motion),
+                face,
+                false,
+            ),
+            None => self.avatar(id, &name, face, false),
+        };
         let tile = col()
             .id(("caller", key))
             .size_full()
@@ -946,6 +955,7 @@ impl Room {
             ))
     }
     pub(super) fn finish_drag(&mut self, cx: &mut Cx) {
+        self.drop_panel(cx);
         let save = self.slider.take().is_some() | self.dragging.take().is_some();
         if save {
             self.save(cx);
@@ -1055,7 +1065,7 @@ impl Room {
         let place = self
             .voices
             .get(&id)
-            .and_then(|v| self.open()?.channels.iter().find(|c| c.id == *v));
+            .and_then(|v| self.live_room()?.channels.iter().find(|c| c.id == *v));
         let place = place.map_or("Voice".into(), |c| c.name.clone());
         let portrait = self.avatar(Some(id), &name, 84., false);
         let card = col()

@@ -37,7 +37,7 @@ impl Room {
     }
     /// Starts loading what is on screen, two pictures at a time.
     pub(super) fn load_stills(&mut self, cx: &mut Cx) {
-        let Some(tag) = self.mesh.tag() else { return };
+        let Some(tag) = self.tag() else { return };
         let lines = self.lines();
         let (top, end) = (self.scroll.top_item(), lines.len());
         let first = top.min(end.saturating_sub(20)).saturating_sub(4);

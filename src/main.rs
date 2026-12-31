@@ -10,8 +10,10 @@ mod mesh;
 pub mod peer;
 pub use mesh::Mesh;
 mod profile;
+mod qr;
 mod room;
 mod rubylight;
+mod scale;
 mod screen;
 mod sources;
 mod spatial;
@@ -69,6 +71,9 @@ fn main() {
         });
     }));
     let args = args();
+    if let Err(e) = trust::finish_sign_out(&args.home) {
+        trust::startup_error(e)
+    }
     let bench = args.bench;
     gpui_platform::application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| {

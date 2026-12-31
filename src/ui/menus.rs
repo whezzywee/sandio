@@ -3,11 +3,15 @@ use crate::voice::{self, Endpoint};
 
 pub(super) enum Items {
     Room,
+    /// Another room's tab.
+    Tab(usize),
+    Message(usize),
+    File(String),
     Audio(Vec<Endpoint>, Vec<Endpoint>),
 }
 pub(super) struct Menu {
     at: Point<Pixels>,
-    items: Option<Items>,
+    pub(super) items: Option<Items>,
 }
 impl Room {
     pub(super) fn open_room_menu(&mut self, at: Point<Pixels>, w: &mut Window, cx: &mut Cx) {
@@ -17,6 +21,148 @@ impl Room {
             items: Some(Items::Room),
         });
         cx.notify()
+    }
+    pub(super) fn open_items(
+        &mut self,
+        items: Items,
+        at: Point<Pixels>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        self.neutral.focus(w, cx);
+        self.sure = None;
+        self.menu = Some(Menu {
+            at,
+            items: Some(items),
+        });
+        cx.notify()
+    }
+    pub(super) fn open_tab_menu(
+        &mut self,
+        i: usize,
+        at: Point<Pixels>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if i == self.config.active {
+            self.open_room_menu(at, w, cx)
+        } else {
+            self.open_items(Items::Tab(i), at, w, cx)
+        }
+    }
+    /// One line of a menu. It closes the menu before it does anything.
+    pub(super) fn menu_line(
+        &self,
+        id: &'static str,
+        sym: &str,
+        label: impl Into<SharedString>,
+        color: u32,
+        cx: &mut Cx,
+        f: impl Fn(&mut Room, &mut Window, &mut Cx) + 'static,
+    ) -> Stateful<Div> {
+        row()
+            .id(id)
+            .h(px(38.))
+            .px_3()
+            .gap_3()
+            .rounded(px(11.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(RAISED)))
+            .child(icon(sym, 17., if color == INK { SAND } else { color }))
+            .child(
+                text(label, 14., color)
+                    .font_weight(FontWeight::MEDIUM)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate(),
+            )
+            .on_click(cx.listener(move |v, _, w, cx| {
+                v.dismiss_menu(w, cx);
+                f(v, w, cx);
+                cx.stop_propagation();
+                cx.notify()
+            }))
+    }
+    /// Like menu_line, but asks once more in place.
+    pub(super) fn menu_careful(
+        &self,
+        id: &'static str,
+        sym: &str,
+        label: &'static str,
+        ask: &'static str,
+        cx: &mut Cx,
+        f: impl Fn(&mut Room, &mut Window, &mut Cx) + 'static,
+    ) -> Stateful<Div> {
+        if self.sure.as_deref() == Some(id) {
+            return self
+                .menu_line(id, sym, ask, 0xffffff, cx, move |v, w, cx| {
+                    v.sure = None;
+                    f(v, w, cx)
+                })
+                .bg(rgb(RED))
+                .hover(|s| s.bg(rgb(RED).opacity(0.85)));
+        }
+        row()
+            .id(id)
+            .h(px(38.))
+            .px_3()
+            .gap_3()
+            .rounded(px(11.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(RAISED)))
+            .child(icon(sym, 17., ROSE))
+            .child(text(label, 14., ROSE).font_weight(FontWeight::MEDIUM))
+            .on_click(cx.listener(move |v, _, _, cx| {
+                v.sure = Some(id.into());
+                cx.stop_propagation();
+                cx.notify()
+            }))
+    }
+    pub(super) fn rule() -> Div {
+        div().h(px(1.)).mx_2().my_1().flex_none().bg(rgb(LINE))
+    }
+    fn tab_menu(&self, i: usize, card: Div, cx: &mut Cx) -> Div {
+        let Some(r) = self.config.rooms.get(i) else {
+            return card;
+        };
+        let open = move |v: &mut Room, w: &mut Window, cx: &mut Cx| {
+            if i < v.config.rooms.len() {
+                v.config.active = i;
+                v.switch(w, cx)
+            }
+        };
+        card.child(
+            row()
+                .px_2()
+                .pb_1()
+                .gap_2()
+                .child(self.room_tile(&r.name, r.tag(), 26.))
+                .child(title(r.name.clone(), 14.).truncate()),
+        )
+        .child(self.menu_line("tab-open", "right", "Open room", INK, cx, open))
+        .child(self.menu_line(
+            "tab-invite",
+            "invite",
+            "Invite people",
+            INK,
+            cx,
+            move |v, w, cx| {
+                open(v, w, cx);
+                v.show(Panel::Invite, w, cx)
+            },
+        ))
+        .child(Self::rule())
+        .child(self.menu_line(
+            "tab-leave",
+            "leave",
+            "Leave this room",
+            ROSE,
+            cx,
+            move |v, w, cx| {
+                open(v, w, cx);
+                v.show(Panel::Leave, w, cx)
+            },
+        ))
     }
     /// Microphones and speakers. Asking Windows for them can take a moment.
     pub(super) fn open_menu(&mut self, at: Point<Pixels>, w: &mut Window, cx: &mut Cx) {
@@ -42,40 +188,73 @@ impl Room {
     }
     fn room_menu(&self, mut card: Div, cx: &mut Cx) -> Div {
         let level = self.level();
-        let mut add = |sym: &str, label: &'static str, f: fn(&mut Room, &mut Window, &mut Cx)| {
-            card = std::mem::replace(&mut card, div()).child(
-                choice(label, sym, label, "", cx, move |v, w, cx| {
-                    v.menu = None;
-                    f(v, w, cx)
-                })
-                .py(px(6.)),
-            );
-        };
+        if self.on_stage() {
+            card = card.child(self.menu_line(
+                "menu-chat",
+                "chat",
+                "Go to the chat",
+                INK,
+                cx,
+                |v, w, cx| v.chat(w, cx),
+            ));
+        }
         if level > 0 {
-            add("invite", "Invite people", |v, w, cx| {
-                v.show(Panel::Invite, w, cx)
-            });
+            card = card.child(self.menu_line(
+                "menu-invite",
+                "invite",
+                "Invite people",
+                INK,
+                cx,
+                |v, w, cx| v.show(Panel::Invite, w, cx),
+            ));
         }
         if level >= 3 {
-            add("pencil", "Rename room", |v, w, cx| {
-                if let Some(room) = v.config.room() {
-                    v.field = input::new(cx, "Room name", &room.name);
-                    v.show(Panel::Rename, w, cx)
-                }
-            });
-            add("plus", "Add a channel", |v, w, cx| {
-                v.channel_form = Default::default();
-                v.field = input::new(cx, "Channel name", "");
-                v.show(Panel::Channel, w, cx)
-            });
+            card = card
+                .child(self.menu_line(
+                    "menu-rename",
+                    "pencil",
+                    "Rename room",
+                    INK,
+                    cx,
+                    |v, w, cx| {
+                        if let Some(room) = v.config.room() {
+                            v.field = input::new(cx, "Room name", &room.name);
+                            v.show(Panel::Rename, w, cx)
+                        }
+                    },
+                ))
+                .child(self.menu_line(
+                    "menu-look",
+                    "image",
+                    "Picture and banner",
+                    INK,
+                    cx,
+                    |v, w, cx| v.show(Panel::Look, w, cx),
+                ))
+                .child(self.menu_line(
+                    "menu-channel",
+                    "plus",
+                    "Add a channel or vault",
+                    INK,
+                    cx,
+                    |v, w, cx| {
+                        v.channel_form = Default::default();
+                        v.field = input::new(cx, "Channel name", "");
+                        v.show(Panel::Channel, w, cx)
+                    },
+                ));
         }
-        add("wifi", "Connection help", |v, w, cx| {
-            v.show(Panel::Help, w, cx)
-        });
-        add("leave", "Leave this room", |v, w, cx| {
-            v.show(Panel::Leave, w, cx)
-        });
-        card
+        if level > 0 {
+            card = card.child(Self::rule());
+        }
+        card.child(self.menu_line(
+            "menu-leave",
+            "leave",
+            "Leave this room",
+            ROSE,
+            cx,
+            |v, w, cx| v.show(Panel::Leave, w, cx),
+        ))
     }
     fn endpoint_list(&self, input: bool, options: &[Endpoint], cx: &mut Cx) -> Div {
         let chosen = if input {
@@ -128,13 +307,13 @@ impl Room {
             .child(list)
     }
     pub(super) fn dropdown(&self, menu: &Menu, w: &Window, cx: &mut Cx) -> Stateful<Div> {
-        let width = if matches!(menu.items, Some(Items::Room)) {
-            270.
-        } else {
-            365.
+        let width = match menu.items {
+            Some(Items::Audio(..)) | None => 365.,
+            _ => 256.,
         };
         let viewport = w.viewport_size();
-        let left = (f32::from(menu.at.x) - width * 0.65)
+        let short = width < 300.;
+        let left = (f32::from(menu.at.x) - if short { 20. } else { width * 0.65 })
             .clamp(10., (f32::from(viewport.width) - width - 10.).max(10.));
         let y = f32::from(menu.at.y);
         let height = f32::from(viewport.height);
@@ -149,7 +328,14 @@ impl Room {
             .shadow_xl()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let anchor = div().absolute().left(px(left));
-        let anchor = if y > height * 0.6 {
+        let anchor = if short {
+            // Right at the pointer, and above it near the bottom.
+            if y > height * 0.62 {
+                anchor.bottom(px((height - y + 6.).max(8.)))
+            } else {
+                anchor.top(px(y + 8.))
+            }
+        } else if y > height * 0.6 {
             anchor.bottom(px((height - y + 34.).min((height - 430.).max(8.))))
         } else {
             anchor.top(px((y + 26.).min((height - 430.).max(8.))))
@@ -172,6 +358,9 @@ impl Room {
                         ),
                 ),
             Some(Items::Room) => self.room_menu(card.p_2().gap_0(), cx),
+            Some(Items::Tab(i)) => self.tab_menu(*i, card.p_2().gap_0(), cx),
+            Some(Items::Message(seq)) => self.message_menu(*seq, card.p_2().gap_0(), cx),
+            Some(Items::File(id)) => self.file_menu(id, card.p_2().gap_0(), cx),
         };
         div()
             .id("menu-layer")
@@ -182,11 +371,17 @@ impl Room {
                 MouseButton::Left,
                 cx.listener(|v, _, w, cx| v.dismiss_menu(w, cx)),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|v, _, w, cx| v.dismiss_menu(w, cx)),
+            )
             .child(anchor.child(self.enter_panel("picker-card", card)))
     }
     pub(super) fn dismiss_menu(&mut self, w: &mut Window, cx: &mut Cx) {
         self.menu = None;
-        if self.modal.is_none() {
+        self.sure = None;
+        // A code on the first screen stays valid.
+        if self.modal.is_none() && self.linking.is_none() {
             self.close(w, cx);
         }
         cx.notify();

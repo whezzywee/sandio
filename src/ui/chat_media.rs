@@ -348,6 +348,33 @@ impl Room {
             move |v, _, cx| v.open_media(seq, true, cx),
         ))
     }
+    /// What a message's menu offers for its picture or clip.
+    pub(super) fn media_lines(&self, line: &Message, cx: &mut Cx) -> Vec<Stateful<Div>> {
+        let mut lines = vec![];
+        let Some(card) = &line.media else {
+            return lines;
+        };
+        let seq = line.seq;
+        let there = card.post.local.is_some() || !self.holders(line).is_empty();
+        if there || self.still(&line.data.id).is_some() {
+            lines.push(
+                self.menu_line("open-media", "expand", "Open", INK, cx, move |v, _, cx| {
+                    v.enlarge(seq, cx)
+                }),
+            );
+        }
+        if there && card.post.local.is_none() {
+            lines.push(self.menu_line(
+                "keep-media",
+                "download",
+                "Save",
+                INK,
+                cx,
+                move |v, _, cx| v.open_media(seq, true, cx),
+            ));
+        }
+        lines
+    }
     /// The best picture there is right now: the open one, the sharp one, or the small preview.
     fn art(&self, line: &Message, card: &Card, r: f32, wide: bool) -> Option<AnyElement> {
         let fit = if wide {
@@ -579,6 +606,7 @@ impl Room {
                         } else {
                             v.open_media(seq, false, cx)
                         }
+                        cx.stop_propagation();
                         cx.notify()
                     }));
             }

@@ -11,13 +11,17 @@ fn label(role: &str) -> &'static str {
 
 impl Room {
     pub(super) fn by_id(&self, id: PeerId) -> Option<&peer::Member> {
+        let live = self.mesh.tag().and_then(|tag| self.rooms.get(&tag));
+        live.into_iter()
+            .chain(self.community())
+            .flat_map(|r| &r.members)
+            .find(|m| m.keys().any(|k| peer_id(k) == Some(id)))
+    }
+    pub(super) fn role_of(&self, id: PeerId) -> Option<&'static str> {
         self.community()?
             .members
             .iter()
             .find(|m| m.keys().any(|k| peer_id(k) == Some(id)))
-    }
-    pub(super) fn role_of(&self, id: PeerId) -> Option<&'static str> {
-        self.by_id(id)
             .map(|m| label(&m.role))
             .filter(|r| *r != "Member")
     }
@@ -26,7 +30,7 @@ impl Room {
         self.open()?.members.iter().find(|m| m.key == *key)
     }
     pub(super) fn offline_members(&self) -> Vec<(PeerId, &peer::Member)> {
-        let me = peer::hex(&self.mesh.key);
+        let me = self.mesh.person();
         self.open().map_or(vec![], |r| {
             r.members
                 .iter()
@@ -36,12 +40,26 @@ impl Room {
                 .collect()
         })
     }
-    fn reachable(&self, member: &peer::Member) -> bool {
+    pub(super) fn reachable(&self, member: &peer::Member) -> bool {
         let mut ids = member.keys().filter_map(|k| peer_id(k));
-        ids.any(|id| self.members.contains_key(&id))
+        if self.apart() {
+            ids.any(|id| self.here.contains(&id))
+        } else {
+            ids.any(|id| self.members.contains_key(&id))
+        }
+    }
+    /// People in the room on screen while the live links are somewhere else.
+    pub(super) fn others_here(&self) -> Vec<(PeerId, &peer::Member)> {
+        let me = self.mesh.person();
+        self.open()
+            .into_iter()
+            .flat_map(|r| &r.members)
+            .filter(|m| m.key != me && self.reachable(m))
+            .filter_map(|m| Some((peer_id(&m.key)?, m)))
+            .collect()
     }
     fn act(&mut self, f: impl Fn(&Mesh, Tag, &str) -> anyhow::Result<u64>, cx: &mut Cx) -> bool {
-        let Some((tag, key)) = self.mesh.tag().zip(self.person_key.clone()) else {
+        let Some((tag, key)) = self.tag().zip(self.person_key.clone()) else {
             return false;
         };
         let sent = f(&self.mesh, tag, &key);
@@ -164,7 +182,7 @@ impl Room {
                     .child(text(name, 14., INK).flex_1().min_w_0().truncate())
                     .child(
                         button(("unban", i), "", "Unban", RAISED, cx, move |v, _, cx| {
-                            if let Some(tag) = v.mesh.tag() {
+                            if let Some(tag) = v.tag() {
                                 let sent = v.mesh.unban(tag, &key);
                                 v.command(sent, cx);
                             }
@@ -180,6 +198,13 @@ impl Room {
             .child(list)
     }
     pub(super) fn leave_dialog(&self, cx: &mut Cx) -> Div {
+        if self.mesh.signed_in() {
+            return col().gap_3().child(text(
+                "This PC follows your main device. Leave the room there and it disappears here too.",
+                14.,
+                GRAY,
+            ));
+        }
         let others = self.open().is_some_and(|r| r.members.len() > 1);
         if self.level() == 4 && others {
             return col()
@@ -215,6 +240,7 @@ impl Room {
                     }
                     v.select_text(None, w, cx);
                     v.rooms.remove(&tag);
+                    v.room_looks.remove(&tag);
                     v.shelf.leave(tag);
                     v.feeds.retain(|(t, _), _| *t != tag);
                     v.config.rooms.remove(v.config.active);
@@ -269,9 +295,33 @@ impl Room {
             ),
             _ => ("home", "Opening your room…", "Getting the latest messages.".into()),
         };
-        let busy = self.offline || !matches!(state, "legacy" | "removed" | "failed");
+        // Someone new needs live links, and those are busy with the call.
+        let waits = self.apart() && matches!(state, "joining" | "pending" | "legacy");
+        let (sym, head, body) = if waits {
+            (
+                "headphones",
+                "Waiting for your call to end",
+                "You’re still in a call in another room. This one continues connecting right after.".into(),
+            )
+        } else {
+            (sym, head, body)
+        };
+        let busy = !waits && (self.offline || !matches!(state, "legacy" | "removed" | "failed"));
         let mut actions = row().gap_2().mt_3();
-        if state == "legacy" && !self.offline {
+        if waits {
+            actions = actions.child(button(
+                "status-call",
+                "headphones",
+                "Back to the call",
+                PANEL,
+                cx,
+                |v, w, cx| {
+                    v.return_to_call(w, cx);
+                    v.collapsed = !v.joined;
+                },
+            ));
+        }
+        if state == "legacy" && !self.offline && !waits {
             actions = actions.child(self.careful(
                 "upgrade".into(),
                 "Upgrade room",
@@ -310,7 +360,7 @@ impl Room {
             ));
         }
         let middle = badge_icon(sym, 76., SAND);
-        let steps = matches!(state, "joining" | "pending").then(|| {
+        let steps = (!waits && matches!(state, "joining" | "pending")).then(|| {
             let at = match state {
                 "pending" => 2,
                 _ if network => 1,

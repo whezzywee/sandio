@@ -1,44 +1,72 @@
 use super::*;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(super) enum Kind {
+    #[default]
+    Text,
+    Voice,
+    Vault,
+}
+impl Kind {
+    pub(super) const ALL: [Self; 3] = [Self::Text, Self::Voice, Self::Vault];
+    /// The name the engine uses.
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Voice => "voice",
+            Self::Vault => "vault",
+        }
+    }
+    fn of(id: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|k| k.id() == id)
+            .unwrap_or_default()
+    }
+}
 #[derive(Default)]
 pub(super) struct Form {
     /// None while adding.
     pub id: Option<String>,
-    pub voice: bool,
+    pub kind: Kind,
     pub locked: bool,
 }
 
 impl Room {
     pub(super) fn in_voice(&self, channel: &str) -> usize {
+        // Two rooms can use the same ids.
+        if self.apart() {
+            return 0;
+        }
         self.voices.values().filter(|v| *v == channel).count()
             + usize::from(self.joined && self.voice.as_deref() == Some(channel))
     }
-    fn channel_head(&self, voice: bool, cx: &mut Cx) -> Div {
+    fn channel_head(&self, kind: Kind, cx: &mut Cx) -> Div {
         let room = self.level() >= 3 && self.open().is_some_and(|r| r.channels.len() < 50);
         row()
             .h(px(26.))
             .mt_3()
             .pl_2()
             .child(
-                text(if voice { "Voice" } else { "Chat" }, 12., GRAY)
+                text(["Chat", "Voice", "Vaults"][kind as usize], 12., GRAY)
                     .font_weight(FontWeight::SEMIBOLD)
                     .flex_1(),
             )
             .when(room, |r| {
                 r.child(round(
-                    ("add-channel", usize::from(voice)),
+                    ("add-channel", kind as usize),
                     "plus",
-                    if voice {
-                        "Add a voice channel"
-                    } else {
-                        "Add a chat channel"
-                    },
+                    [
+                        "Add a chat channel",
+                        "Add a voice channel",
+                        "Add a vault, a folder everyone shares",
+                    ][kind as usize],
                     24.,
                     (SIDE, GRAY),
                     cx,
                     move |v, w, cx| {
                         v.channel_form = Form {
-                            voice,
+                            kind,
                             ..Form::default()
                         };
                         v.field = input::new(cx, "Channel name", "");
@@ -66,20 +94,23 @@ impl Room {
         };
         let admin = self.level() >= 3;
         let tag = self.config.room().map(NetworkRoom::tag);
-        for voice in [false, true] {
+        for kind in Kind::ALL {
+            let voice = kind == Kind::Voice;
             let group: Vec<_> = room
                 .channels
                 .iter()
                 .enumerate()
-                .filter(|(_, c)| (c.kind == "voice") == voice)
+                .filter(|(_, c)| c.kind == kind.id())
                 .collect();
             if group.is_empty() && !admin {
                 continue;
             }
-            list = list.child(self.channel_head(voice, cx));
+            list = list.child(self.channel_head(kind, cx));
             for (i, c) in group {
                 let here = if voice {
-                    self.joined && self.voice.as_ref() == Some(&c.id)
+                    self.joined && !self.apart() && self.voice.as_ref() == Some(&c.id)
+                } else if kind == Kind::Vault {
+                    !self.on_stage() && self.vault.as_ref().is_some_and(|v| v.id == c.id)
                 } else {
                     !self.on_stage() && self.channel.as_ref().is_some_and(|(_, id)| *id == c.id)
                 };
@@ -127,7 +158,7 @@ impl Room {
                             ),
                     )
                     .child(icon(
-                        if voice { "voice" } else { "hash" },
+                        ["hash", "voice", "vault"][kind as usize],
                         17.,
                         if here && voice {
                             GREEN
@@ -158,7 +189,7 @@ impl Room {
                                     v.field = input::new(cx, "Channel name", &edit.name);
                                     v.channel_form = Form {
                                         id: Some(edit.id.clone()),
-                                        voice: edit.kind == "voice",
+                                        kind: Kind::of(&edit.kind),
                                         locked: edit.locked,
                                     };
                                     v.show(Panel::Channel, w, cx);
@@ -177,8 +208,12 @@ impl Room {
                             if v.on_stage() {
                                 v.chat(w, cx);
                             }
-                            v.select_text(Some(id.clone()), w, cx);
-                        } else if v.joined && v.voice.as_ref() == Some(&id) {
+                            if kind == Kind::Vault {
+                                v.open_vault(id.clone(), w, cx)
+                            } else {
+                                v.select_text(Some(id.clone()), w, cx)
+                            }
+                        } else if v.joined && !v.apart() && v.voice.as_ref() == Some(&id) {
                             v.collapsed = false;
                             v.neutral.focus(w, cx);
                         } else {
@@ -197,6 +232,9 @@ impl Room {
     /// Who is in a voice channel, right under its name.
     fn voice_people(&self, channel: &str, cx: &mut Cx) -> Div {
         let mut people = vec![];
+        if self.apart() {
+            return col();
+        }
         if self.joined && self.voice.as_deref() == Some(channel) {
             people.push((
                 None,
@@ -265,30 +303,37 @@ impl Room {
         if form.id.is_none() {
             body = body.child(segments(
                 "channel-kind",
-                &[("hash", "Chat"), ("voice", "Voice")],
-                usize::from(form.voice),
+                &[("hash", "Chat"), ("voice", "Voice"), ("vault", "Vault")],
+                form.kind as usize,
                 cx,
-                |v, i, _, _| v.channel_form.voice = i == 1,
+                |v, i, _, _| v.channel_form.kind = Kind::ALL[i],
             ));
+            if form.kind == Kind::Vault {
+                body = body.child(text(
+                    "A folder everyone in the room shares. Pictures and videos play right from the devices that have them, until someone saves a copy. Everyone needs Sandio 0.14 to stay in this room.",
+                    13.5,
+                    GRAY,
+                ));
+            }
         }
         body = body.child(option(
             "lock-channel",
             "lock",
-            if form.voice {
-                "Only moderators can join"
-            } else {
-                "Only moderators can write"
-            },
-            if form.voice {
-                ""
-            } else {
-                "Everyone can still read it."
-            },
+            [
+                "Only moderators can write",
+                "Only moderators can join",
+                "Only moderators can add files",
+            ][form.kind as usize],
+            [
+                "Everyone can still read it.",
+                "",
+                "Everyone can still open and save them.",
+            ][form.kind as usize],
             form.locked,
             cx,
             |v, _, _| v.channel_form.locked = !v.channel_form.locked,
         ));
-        let last = !form.voice
+        let last = form.kind == Kind::Text
             && self
                 .open()
                 .is_some_and(|r| r.channels.iter().filter(|c| c.kind == "text").count() < 2);
@@ -304,8 +349,7 @@ impl Room {
                         "Remove for everyone?",
                         cx,
                         |v, w, cx| {
-                            let Some((tag, id)) = v.mesh.tag().zip(v.channel_form.id.clone())
-                            else {
+                            let Some((tag, id)) = v.tag().zip(v.channel_form.id.clone()) else {
                                 return;
                             };
                             if v.command(v.mesh.remove_channel(tag, &id), cx) {
@@ -330,7 +374,7 @@ impl Room {
             self.notify("Use a name of 1 to 32 characters.", cx);
             return;
         }
-        let Some(tag) = self.mesh.tag() else { return };
+        let Some(tag) = self.tag() else { return };
         let form = &self.channel_form;
         let sent = if self.modal == Some(Panel::Rename) {
             self.mesh.rename_room(tag, &name)
@@ -338,8 +382,8 @@ impl Room {
             self.mesh.edit_channel(tag, id, &name, form.locked)
         } else {
             let Some(id) = log::random_id() else { return };
-            let kind = if form.voice { "voice" } else { "text" };
-            self.mesh.add_channel(tag, &id, &name, kind, form.locked)
+            self.mesh
+                .add_channel(tag, &id, &name, form.kind.id(), form.locked)
         };
         if self.command(sent, cx) {
             self.close(w, cx)
@@ -362,6 +406,7 @@ impl Room {
             if sure { RED } else { RAISED },
             cx,
             move |v, w, cx| {
+                cx.stop_propagation();
                 if v.sure.as_ref() == Some(&id) {
                     v.sure = None;
                     f(v, w, cx)

@@ -146,6 +146,93 @@ pub enum Event {
     Note(String),
     Pair(Pairing),
     Linked,
+    /// This PC signed in from another device of the same person.
+    Owner(String),
+    /// The rooms of that device.
+    Rooms(Vec<Room>),
+    /// It was signed out there, or here.
+    Unlinked,
+    /// Who has another room open while a call holds the live connections.
+    Online(Tag, Vec<String>),
+    Look(Tag, Look),
+    Vault(Tag, Vault),
+    Job(Tag, Job),
+    /// How many people can send a file right now, by its hash.
+    Sources(Tag, Vec<(String, usize)>),
+}
+/// A room's pictures, as files on this PC.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct Look {
+    pub icon: Option<PathBuf>,
+    pub banner: Option<PathBuf>,
+}
+#[derive(Clone, Debug, Deserialize)]
+pub struct Vault {
+    pub vault: String,
+    pub items: u64,
+    pub size: u64,
+}
+/// A file on its way into a vault or onto this PC.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Job {
+    pub id: String,
+    pub vault: String,
+    pub name: String,
+    pub state: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub done: u64,
+    #[serde(default)]
+    pub path: Option<PathBuf>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+/// A file or folder in a vault.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Item {
+    pub id: String,
+    pub vault: String,
+    pub parent: Option<String>,
+    pub kind: String,
+    pub name: String,
+    pub author: String,
+    pub by: String,
+    pub ts: u64,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub hash: String,
+    #[serde(default)]
+    pub thumb: Option<String>,
+    /// Where this PC keeps it, if it does.
+    #[serde(default)]
+    pub path: Option<PathBuf>,
+}
+impl Item {
+    pub fn folder(&self) -> bool {
+        self.kind == "folder"
+    }
+    pub fn media(&self) -> Option<crate::attachment::Kind> {
+        (!self.folder())
+            .then(|| crate::attachment::kind(std::path::Path::new(&self.name)))
+            .flatten()
+    }
+}
+#[derive(Clone, Debug, Deserialize)]
+pub struct Crumb {
+    pub id: String,
+    pub name: String,
+}
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Page {
+    pub items: Vec<Item>,
+    #[serde(default)]
+    pub next: Option<String>,
+    #[serde(default)]
+    pub trail: Vec<Crumb>,
+    #[serde(default)]
+    pub more: bool,
 }
 /// Linking a phone: numbers to compare, then done or ended.
 #[derive(Clone, Debug, Deserialize)]
@@ -236,6 +323,20 @@ impl Client {
             session.command(json!({"c":"dial","addr":addr}))?;
         }
         Ok(())
+    }
+    /// Asks and waits for the answer. Never call this from the interface's own thread.
+    pub fn ask(&self, command: Value) -> Result<Value> {
+        let (tx, rx) = bounded(1);
+        self.state
+            .lock()
+            .unwrap()
+            .session
+            .as_ref()
+            .context("Sandio-Peer is offline")?
+            .request(command, Some(tx))?;
+        rx.recv()
+            .map_err(|_| anyhow::anyhow!("Sandio-Peer is offline"))?
+            .map_err(|e| anyhow::anyhow!(e))
     }
     pub fn forget(&self, tag: Tag) -> Result<()> {
         let mut s = self.state.lock().unwrap();
@@ -444,9 +545,44 @@ impl Mesh {
         let book = self.book.lock().unwrap();
         book.linked().unwrap_or_default().to_vec()
     }
-    pub fn invite_device(&self, code: &[u8; 10]) -> Result<u64> {
+    /// This person's key in every room. A PC signed in from a phone goes by the phone's.
+    pub fn person(&self) -> String {
+        let book = self.book.lock().unwrap();
+        book.owner()
+            .map_or_else(|| hex(&self.key), |o| o.key.clone())
+    }
+    /// True when another device of this person is the main one.
+    pub fn signed_in(&self) -> bool {
+        self.book.lock().unwrap().owner().is_some()
+    }
+    pub fn invite_device(&self, code: &[u8; 10], peer: Option<&str>) -> Result<u64> {
         self.engine
-            .send(json!({"c":"device.invite","code":hex(code)}))
+            .send(json!({"c":"device.invite","code":hex(code),"peer":peer}))
+    }
+    /// Signs this PC in from another device. That device always asks its person first.
+    pub fn join_device(&self, code: &[u8; 10], name: &str, auto: bool) -> Result<u64> {
+        self.engine
+            .send(json!({"c":"device.join","code":hex(code),"name":name,"auto":auto}))
+    }
+    /// Reads another room while a call holds the live connections.
+    pub fn view_room(&self, tag: Option<Tag>) -> Result<u64> {
+        self.engine
+            .send(json!({"c":"room.view","room":tag.map(|t| hex(&t))}))
+    }
+    pub fn set_look(&self, tag: Tag, kind: &str, data: Option<&[u8]>) -> Result<u64> {
+        use base64::prelude::*;
+        let data = data.map(|d| BASE64_STANDARD.encode(d));
+        self.engine
+            .send(json!({"c":"look","room":hex(&tag),"kind":kind,"data":data}))
+    }
+    /// One command to a vault. The answer comes back here, so ask from another thread.
+    pub fn vault(&self, tag: Tag, command: &str, mut args: Value) -> Result<Value> {
+        args["c"] = json!(format!("vault.{command}"));
+        args["room"] = json!(hex(&tag));
+        self.engine.ask(args)
+    }
+    pub fn vault_page(&self, tag: Tag, command: &str, args: Value) -> Result<Page> {
+        Ok(serde_json::from_value(self.vault(tag, command, args)?)?)
     }
     pub fn answer_device(&self, yes: bool) -> Result<u64> {
         self.engine.send(json!({"c":"device.answer","yes":yes}))
@@ -468,8 +604,10 @@ struct Pending {
     room: Option<Tag>,
     channel: Option<String>,
     link: Option<u32>,
+    answer: Option<Answer>,
     deadline: Instant,
 }
+type Answer = Sender<std::result::Result<Value, String>>;
 struct Session {
     output: Sender<Vec<u8>>,
     pending: Mutex<HashMap<u64, Pending>>,
@@ -478,11 +616,16 @@ struct Session {
 impl Session {
     fn expired(&self, now: Instant) -> Option<u64> {
         let mut pending = self.pending.lock().unwrap();
+        // A vault answers late when it is busy. That says nothing about the engine.
+        pending.retain(|_, p| p.answer.is_none() || now < p.deadline);
         let n = *pending.iter().find(|(_, p)| now >= p.deadline)?.0;
         pending.remove(&n);
         Some(n)
     }
-    fn command(&self, mut cmd: Value) -> Result<u64> {
+    fn command(&self, cmd: Value) -> Result<u64> {
+        self.request(cmd, None)
+    }
+    fn request(&self, mut cmd: Value, answer: Option<Answer>) -> Result<u64> {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         cmd["n"] = json!(n);
         let request = Pending {
@@ -494,6 +637,7 @@ impl Session {
                 .transpose()?,
             channel: cmd["channel"].as_str().map(str::to_owned),
             link: cmd["link"].as_u64().map(|n| n as u32),
+            answer,
             deadline: Instant::now() + TIMEOUT,
         };
         let bytes = frame(0, 0, &serde_json::to_vec(&cmd)?)?;
@@ -682,6 +826,14 @@ struct Open {
     route: String,
     initiator: bool,
 }
+#[derive(Deserialize)]
+struct Shared {
+    name: String,
+    secret: String,
+    key: String,
+    enc: String,
+    invite: Option<String>,
+}
 struct Registry<'a> {
     mesh: &'a Arc<Mesh>,
     session: Arc<Session>,
@@ -786,6 +938,39 @@ impl Registry<'_> {
                 }
                 Event::Linked
             }
+            Some("owner") => {
+                let owner = serde_json::from_value(v.clone())?;
+                if mesh.book.lock().unwrap().sign_in(&mesh.dir, owner).is_err() {
+                    mesh.note("Couldn't save the sign-in. Check your Sandio folder.");
+                }
+                let name = crate::room::clean_name(v["name"].as_str().unwrap_or(""), "Player");
+                mesh.engine.state.lock().unwrap().name = name.clone();
+                Event::Owner(name)
+            }
+            Some("rooms") => return self.follow(serde_json::from_value(v["rooms"].clone())?),
+            Some("unlinked") => Event::Unlinked,
+            Some("online") => {
+                let Some(room) = v["room"].as_str() else {
+                    return Ok(());
+                };
+                Event::Online(decode(room)?, serde_json::from_value(v["peers"].clone())?)
+            }
+            Some("look") => {
+                let tag = decode(v["room"].as_str().context("Missing room")?)?;
+                Event::Look(tag, serde_json::from_value(v)?)
+            }
+            Some("vault") => {
+                let tag = decode(v["room"].as_str().context("Missing room")?)?;
+                Event::Vault(tag, serde_json::from_value(v)?)
+            }
+            Some("vault.job") => {
+                let tag = decode(v["room"].as_str().context("Missing room")?)?;
+                Event::Job(tag, serde_json::from_value(v)?)
+            }
+            Some("vault.online") => {
+                let tag = decode(v["room"].as_str().context("Missing room")?)?;
+                Event::Sources(tag, serde_json::from_value(v["files"].clone())?)
+            }
             Some("link.open") => {
                 return self.open(serde_json::from_value(v).context(
                     "Incompatible Sandio-Peer.exe. Install the matching engine version.",
@@ -804,15 +989,57 @@ impl Registry<'_> {
         mesh.engine.emit(event);
         Ok(())
     }
+    /// The main device decides which rooms this PC has.
+    fn follow(&self, list: Vec<Shared>) -> Result<()> {
+        let mesh = self.mesh;
+        let mut rooms = vec![];
+        for r in list {
+            rooms.push(Room {
+                name: r.name,
+                secret: decode(&r.secret)?,
+                key: Some(r.key),
+                enc: Some(r.enc),
+                invite: r.invite.as_deref().map(decode).transpose()?,
+                joining: false,
+            });
+        }
+        let mut news = vec![];
+        {
+            let mut s = mesh.engine.state.lock().unwrap();
+            ensure!(mesh.book.lock().unwrap().owner().is_some(), "Not signed in");
+            for r in &rooms {
+                if !s.rooms.contains_key(&r.tag())
+                    && let Some(c) = s.communities.get(&r.tag())
+                {
+                    news.push(c.clone());
+                }
+            }
+            s.rooms = rooms.iter().map(|r| (r.tag(), r.clone())).collect();
+            let known: HashSet<_> = s.rooms.keys().copied().collect();
+            s.communities.retain(|tag, _| known.contains(tag));
+        }
+        if Config::follow(&mesh.dir, &rooms).is_err() {
+            mesh.note("Couldn't save your rooms. Check your Sandio folder.");
+        }
+        mesh.engine.emit(Event::Rooms(rooms));
+        // The engine opened these before it could say whose they are.
+        for room in news {
+            self.room(&room)?;
+            mesh.engine.emit(Event::Room(room));
+        }
+        Ok(())
+    }
     fn room(&self, event: &Community) -> Result<()> {
         let tag = decode(&event.room)?;
         let mesh = self.mesh;
         {
             let mut s = mesh.engine.state.lock().unwrap();
+            if s.rooms.contains_key(&tag) || mesh.book.lock().unwrap().owner().is_some() {
+                s.communities.insert(tag, event.clone());
+            }
             if !s.rooms.contains_key(&tag) {
                 return Ok(());
             }
-            s.communities.insert(tag, event.clone());
         }
         if event.state == "failed" {
             mesh.note(format!(
@@ -855,6 +1082,15 @@ impl Registry<'_> {
             return Ok(());
         };
         let mesh = self.mesh;
+        if let Some(answer) = p.answer {
+            let result = if v["ok"] == true {
+                Ok(v)
+            } else {
+                Err(v["error"].as_str().unwrap_or("Command failed").to_owned())
+            };
+            let _ = answer.try_send(result);
+            return Ok(());
+        }
         let result = if v["ok"] == true {
             match p.command.as_str() {
                 "init" => ensure!(self.ready, "Sandio-Peer did not report its identity"),
@@ -1079,8 +1315,13 @@ fn run(mesh: &Arc<Mesh>, port: u16) -> Result<()> {
             if let Some(nodes) = &s.bootstrap {
                 init["bootstrap"] = json!(nodes);
             }
-            if let Some(devices) = mesh.book.lock().unwrap().linked() {
-                init["devices"] = json!(devices);
+            {
+                let book = mesh.book.lock().unwrap();
+                if let Some(owner) = book.owner() {
+                    init["owner"] = json!(owner);
+                } else if let Some(devices) = book.linked() {
+                    init["devices"] = json!(devices);
+                }
             }
             session.command(init)?;
             for tag in &s.creating {

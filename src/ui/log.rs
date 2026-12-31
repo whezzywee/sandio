@@ -174,13 +174,15 @@ impl Room {
         self.feed().map_or(&[], |f| &f.lines)
     }
     pub(super) fn refresh_media(&self) {
-        if let Some(room) = self.config.room() {
+        let live = self.mesh.tag();
+        if let Some(room) = self.config.rooms.iter().find(|r| Some(r.tag()) == live) {
             let tag = room.tag();
+            let open = self.rooms.get(&tag).is_some_and(|r| r.state == "open");
             self.mesh.publish_media(
                 room,
                 self.feeds
                     .iter()
-                    .filter(|((t, _), _)| *t == tag && self.open().is_some())
+                    .filter(|((t, _), _)| *t == tag && open)
                     .flat_map(|(_, feed)| feed.published()),
             );
         }
@@ -189,8 +191,8 @@ impl Room {
         let Ok(tag) = peer::decode(&page.room) else {
             return;
         };
-        if self.mesh.tag() != Some(tag)
-            || !self.open().is_some_and(|r| {
+        if (self.mesh.tag() != Some(tag) && self.tag() != Some(tag))
+            || !self.rooms.get(&tag).is_some_and(|r| {
                 r.channels
                     .iter()
                     .any(|c| c.kind == "text" && c.id == page.channel)
@@ -213,7 +215,7 @@ impl Room {
         let count = feed.merge(
             page,
             n.is_some(),
-            &peer::hex(&self.mesh.key),
+            &self.mesh.person(),
             &mut self.seq,
             Some((tag, &mut self.shelf)),
         );
@@ -283,7 +285,7 @@ impl Room {
         });
         let data = peer::Message {
             id,
-            author: peer::hex(&self.mesh.key),
+            author: self.mesh.person(),
             name: self.config.name.clone(),
             body,
             ts: chrono::Local::now().timestamp_millis().max(0) as u64,
