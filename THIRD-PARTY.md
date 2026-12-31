@@ -27,6 +27,7 @@ The phone app contains these besides the engine above:
 
 - [AndroidX and Jetpack Compose](https://developer.android.com/jetpack), Kotlin, kotlinx, JSpecify and Guava's listenablefuture, Apache-2.0.
 - [Bouncy Castle](https://www.bouncycastle.org/) bcprov 1.87, Bouncy Castle Licence (MIT style). Copyright (c) 2000-2026 The Legion of the Bouncy Castle Inc.
+- [ZXing](https://github.com/zxing/zxing) core 3.5.3, reads QR codes. Apache-2.0. Copyright 2007 ZXing authors.
 - libc++ from the Android NDK, as packaged by [fbjni](https://github.com/facebookincubator/fbjni) 0.7.0. libc++ is under Apache-2.0 with LLVM exceptions, fbjni under Apache-2.0.
 
 ## GPUI
