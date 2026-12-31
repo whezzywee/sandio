@@ -12,15 +12,18 @@ pub struct Request {
 }
 impl Request {
     pub fn label(&self) -> String {
-        let [a, b, c, d, e, f] = self.check;
-        let digits = u64::from_be_bytes([0, 0, a, b, c, d, e, f]) % 1_000_000_000_000;
-        format!(
-            "{:04}  {:04}  {:04}",
-            digits / 100000000,
-            (digits / 10000) % 10000,
-            digits % 10000
-        )
+        numbers(self.check)
     }
+}
+/// The twelve digits that two people, or a person and their phone, compare.
+pub fn numbers([a, b, c, d, e, f]: [u8; 6]) -> String {
+    let digits = u64::from_be_bytes([0, 0, a, b, c, d, e, f]) % 1_000_000_000_000;
+    format!(
+        "{:04}  {:04}  {:04}",
+        digits / 100000000,
+        (digits / 10000) % 10000,
+        digits % 10000
+    )
 }
 struct Waiting<'a>(&'a Mesh, [u8; 6], u64);
 impl Drop for Waiting<'_> {
@@ -134,6 +137,10 @@ impl Mesh {
             Ok(saved.is_some_and(|d| !d.ed25519))
         };
         known(link.peer)?;
+        if let Some(owner) = self.engine.owner(tag, &link.peer) {
+            // Blocking a person covers their other devices.
+            known(owner)?;
+        }
         if link.member {
             return Ok(tag);
         }

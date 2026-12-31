@@ -92,10 +92,19 @@ pub struct Device {
     pub address: Option<SocketAddrV4>,
     pub blocked: bool,
 }
+/// Another device of this person, such as a phone. Room keys only ever go to these.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Linked {
+    pub key: String,
+    pub name: String,
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Book {
     pub identity: Key,
     devices: Vec<Device>,
+    /// An empty list means that a device was linked once. The engine still answers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    linked: Option<Vec<Linked>>,
 }
 impl Book {
     pub fn open(dir: &Path) -> Result<Self> {
@@ -114,6 +123,7 @@ impl Book {
         let b = Self {
             identity,
             devices: vec![],
+            linked: None,
         };
         let bytes = protect(&serde_json::to_vec(&b)?, true)?;
         if let Err(err) = write(&path, &bytes, existing.is_none()) {
@@ -130,13 +140,24 @@ impl Book {
     pub fn find(&self, room: Tag, key: Key) -> Option<&Device> {
         self.list(room).find(|d| d.key == key)
     }
+    pub fn linked(&self) -> Option<&[Linked]> {
+        self.linked.as_deref()
+    }
+    pub fn link(&mut self, dir: &Path, devices: Vec<Linked>) -> Result<()> {
+        let mut next = self.clone();
+        next.linked = Some(devices);
+        self.replace(dir, next)
+    }
     fn change(&mut self, dir: &Path, edit: impl FnOnce(&mut Vec<Device>)) -> Result<()> {
         let mut next = self.clone();
         edit(&mut next.devices);
-        if self.devices == next.devices {
+        ensure!(next.devices.len() <= 512, "Too many saved PCs");
+        self.replace(dir, next)
+    }
+    fn replace(&mut self, dir: &Path, next: Self) -> Result<()> {
+        if self.devices == next.devices && self.linked == next.linked {
             return Ok(());
         }
-        ensure!(next.devices.len() <= 512, "Too many saved PCs");
         write(
             &dir.join("identity"),
             &protect(&serde_json::to_vec(&next)?, true)?,
@@ -211,7 +232,17 @@ mod tests {
             blocked: false,
         };
         book.put(path, d.clone()).unwrap();
+        assert!(book.linked().is_none());
+        let phone = Linked {
+            key: "ab".repeat(32),
+            name: "Phone".into(),
+        };
+        book.link(path, vec![phone.clone()]).unwrap();
+        let mut book = Book::open(path).unwrap();
+        assert_eq!(book.linked(), Some(&[phone][..]));
+        book.link(path, vec![]).unwrap();
         let book = Book::open(path).unwrap();
+        assert_eq!(book.linked(), Some(&[][..]));
         assert!(book.find(d.room, d.key) == Some(&d));
         let mut different_key = d.key;
         different_key[31] ^= 1;

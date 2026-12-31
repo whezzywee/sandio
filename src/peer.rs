@@ -65,6 +65,14 @@ pub struct Member {
     pub key: String,
     pub name: String,
     pub role: String,
+    #[serde(default)]
+    pub devices: Vec<crate::trust::Linked>,
+}
+impl Member {
+    /// Their PC first, then every device they linked. Each one has its own connection.
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.key).chain(self.devices.iter().map(|d| &d.key))
+    }
 }
 #[derive(Clone, Debug, Deserialize)]
 pub struct Channel {
@@ -136,6 +144,17 @@ pub enum Event {
     Voice(PeerId, Option<String>, bool),
     Route(PeerId, String),
     Note(String),
+    Pair(Pairing),
+    Linked,
+}
+/// Linking a phone: numbers to compare, then done or ended.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Pairing {
+    pub state: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub check: String,
 }
 
 #[derive(Default)]
@@ -222,8 +241,7 @@ impl Client {
         let mut s = self.state.lock().unwrap();
         let community = s.communities.get(&tag);
         ensure!(
-            !community
-                .is_some_and(|r| r.role.as_deref() == Some("owner") && r.members.len() > 1),
+            !community.is_some_and(|r| r.role.as_deref() == Some("owner") && r.members.len() > 1),
             "Make someone else the owner first"
         );
         if let Some(session) = &s.session {
@@ -240,6 +258,16 @@ impl Client {
         s.communities.remove(&tag);
         s.creating.remove(&tag);
         Ok(())
+    }
+    /// The member a connection belongs to, when it comes from one of their other devices.
+    pub fn owner(&self, tag: Tag, device: &Key) -> Option<Key> {
+        let s = self.state.lock().unwrap();
+        let device = hex(device);
+        let members = &s.communities.get(&tag)?.members;
+        let member = members
+            .iter()
+            .find(|m| m.devices.iter().any(|d| d.key == device))?;
+        decode(&member.key).ok()
     }
     pub fn channel(&self, id: &str) -> bool {
         let s = self.state.lock().unwrap();
@@ -411,6 +439,23 @@ impl Mesh {
     pub fn remove_member(&self, tag: Tag, key: &str, ban: bool) -> Result<u64> {
         self.engine
             .send(json!({"c":"remove","room":hex(&tag),"key":key,"ban":ban}))
+    }
+    pub fn linked(&self) -> Vec<crate::trust::Linked> {
+        let book = self.book.lock().unwrap();
+        book.linked().unwrap_or_default().to_vec()
+    }
+    pub fn invite_device(&self, code: &[u8; 10]) -> Result<u64> {
+        self.engine
+            .send(json!({"c":"device.invite","code":hex(code)}))
+    }
+    pub fn answer_device(&self, yes: bool) -> Result<u64> {
+        self.engine.send(json!({"c":"device.answer","yes":yes}))
+    }
+    pub fn cancel_device(&self) -> Result<u64> {
+        self.engine.send(json!({"c":"device.cancel"}))
+    }
+    pub fn unlink_device(&self, key: &str) -> Result<u64> {
+        self.engine.send(json!({"c":"device.unlink","key":key}))
     }
     pub fn unban(&self, tag: Tag, key: &str) -> Result<u64> {
         self.engine
@@ -667,10 +712,7 @@ impl Registry<'_> {
             64 => decode::<32>(&open.hash)?.to_vec(),
             _ => bail!("Invalid Noise hash"),
         };
-        ensure!(matches!(
-            open.route.as_str(),
-            "direct" | "relay" | "lan"
-        ));
+        ensure!(matches!(open.route.as_str(), "direct" | "relay" | "lan"));
         ensure!(open.link > 0 && !self.links.contains_key(&open.link));
         let (endpoint, rx) = Endpoint::new(open.link, self.session.clone());
         if mesh.tag() != Some(decode(&open.room)?) || peer == mesh.key || self.links.len() >= 272 {
@@ -736,6 +778,14 @@ impl Registry<'_> {
                 Event::Room(room)
             }
             Some("messages") => Event::Messages(serde_json::from_value(v)?),
+            Some("pair") => Event::Pair(serde_json::from_value(v)?),
+            Some("devices") => {
+                let list = serde_json::from_value(v["devices"].clone())?;
+                if mesh.book.lock().unwrap().link(&mesh.dir, list).is_err() {
+                    mesh.note("Couldn't save your linked devices. Check your Sandio folder.");
+                }
+                Event::Linked
+            }
             Some("link.open") => {
                 return self.open(serde_json::from_value(v).context(
                     "Incompatible Sandio-Peer.exe. Install the matching engine version.",
@@ -1028,6 +1078,9 @@ fn run(mesh: &Arc<Mesh>, port: u16) -> Result<()> {
                 "name":s.name,"port":port,"lan":s.lan,"relays":s.relays,"rooms":rooms,"active":active});
             if let Some(nodes) = &s.bootstrap {
                 init["bootstrap"] = json!(nodes);
+            }
+            if let Some(devices) = mesh.book.lock().unwrap().linked() {
+                init["devices"] = json!(devices);
             }
             session.command(init)?;
             for tag in &s.creating {

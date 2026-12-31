@@ -237,6 +237,11 @@ impl Room {
         // Nobody is visible until this PC is a member itself.
         let open = self.open().is_some();
         let away = self.offline_members();
+        let here: Vec<_> = self
+            .members
+            .iter()
+            .filter(|(id, _)| !self.beside_pc(**id))
+            .collect();
         let mut people = div()
             .id("people")
             .flex_1()
@@ -251,7 +256,7 @@ impl Room {
                     .child(
                         text(
                             if open {
-                                format!("PEOPLE   {}", self.members.len() + 1)
+                                format!("PEOPLE   {}", self.online())
                             } else {
                                 "CONNECTION".into()
                             },
@@ -264,11 +269,12 @@ impl Room {
                     .child(icon("wifi", 15., if self.offline { RED } else { GREEN }))
                     .child(text(format!(" {}", self.connection()), 12., GRAY)),
             );
-        for (&id, m) in &self.members {
+        let alone = here.is_empty();
+        for (&id, m) in here {
             people = people
                 .child(self.enter_panel(("new-person", id), div().child(self.person(id, m, cx))))
         }
-        if open && self.members.is_empty() {
+        if open && alone {
             people = people.child(
                 text("Nobody else is here right now", 13., GRAY)
                     .px_2()
@@ -481,7 +487,7 @@ impl Room {
                 })
                 .when(!self.members.is_empty(), |r| {
                     r.child(row().gap_1().ml_2().child(dot(GREEN)).child(text(
-                        format!("{} online", self.members.len() + 1),
+                        format!("{} online", self.online()),
                         12.,
                         GRAY,
                     )))
@@ -519,7 +525,7 @@ impl Room {
         if self.outgoing.is_empty()
             && self.incoming.is_none()
             && voice.is_some()
-            && self.members.values().any(|m| !m.voice)
+            && self.members.values().any(|m| self.callable(m))
         {
             bar = bar.child(button(
                 "call-room",

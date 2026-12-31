@@ -81,6 +81,7 @@ impl Room {
                 }
             }
             Event::Offline(_) => {
+                self.linking = None;
                 self.offline = true;
                 self.dht = false;
             }
@@ -122,6 +123,7 @@ impl Room {
                 });
                 self.rooms.insert(tag, info);
                 if active {
+                    self.relabel();
                     if open && self.channel.is_none() {
                         self.first_text(w, cx);
                     }
@@ -142,6 +144,8 @@ impl Room {
                 }
                 self.sync_positions();
             }
+            Event::Linked => {}
+            Event::Pair(p) => self.pair_event(p, cx),
             // The generation-checked link stream already carries routes and notifications.
             Event::Route(..) | Event::Note(_) => {}
         }
@@ -175,6 +179,83 @@ impl Room {
     }
     pub(super) fn writable(&self) -> bool {
         self.channel.as_ref().is_some_and(|key| self.can_post(key))
+    }
+    /// Which of the sender's connections may have this file. Their own phone counts too.
+    pub(super) fn holders(&self, line: &Message) -> Vec<PeerId> {
+        let Some(room) = self.community() else {
+            return vec![];
+        };
+        let author = room.members.iter().find(|m| m.key == line.data.author);
+        author
+            .into_iter()
+            .flat_map(|m| m.keys())
+            .filter_map(|k| peer_id(k))
+            .filter(|id| self.members.contains_key(id))
+            .collect()
+    }
+    /// The person and the name of the device, when this is not a person's PC.
+    pub(super) fn other_device(&self, id: PeerId) -> Option<(&peer::Member, &str)> {
+        let member = self.by_id(id)?;
+        let device = member
+            .devices
+            .iter()
+            .find(|d| peer_id(&d.key) == Some(id))?;
+        Some((member, &device.name))
+    }
+    fn mine(&self, id: PeerId) -> bool {
+        self.by_id(id)
+            .is_some_and(|m| m.key == peer::hex(&self.mesh.key))
+    }
+    /// This PC and everyone else who has the room open, however many devices they use.
+    pub(super) fn online(&self) -> usize {
+        1 + self
+            .members
+            .keys()
+            .filter(|id| !self.mine(**id) && !self.beside_pc(**id))
+            .count()
+    }
+    /// The same person's other connections.
+    pub(super) fn siblings(&self, id: PeerId) -> Vec<PeerId> {
+        let keys = self.by_id(id).into_iter().flat_map(|m| m.keys());
+        keys.filter_map(|k| peer_id(k))
+            .filter(|other| *other != id && self.members.contains_key(other))
+            .collect()
+    }
+    /// Nobody rings their own phone, or someone who already answered on another device.
+    pub(super) fn callable(&self, m: &Member) -> bool {
+        !m.voice && !self.mine(m.id) && !self.siblings(m.id).iter().any(|id| self.members[id].voice)
+    }
+    /// One device answered, so the same person's others stop ringing.
+    pub(super) fn answered(&mut self, id: PeerId) {
+        self.outgoing.remove(&id);
+        for other in self.siblings(id) {
+            if self.outgoing.remove(&other) {
+                self.mesh.call_signal(other, CallSignal::Cancel);
+            }
+        }
+    }
+    /// A phone next to its person's PC needs no row of its own until it is used for voice.
+    pub(super) fn beside_pc(&self, id: PeerId) -> bool {
+        self.other_device(id).is_some_and(|(m, _)| {
+            m.key == peer::hex(&self.mesh.key)
+                || peer_id(&m.key).is_some_and(|id| self.members.contains_key(&id))
+        }) && self.members.get(&id).is_some_and(|m| !m.voice)
+    }
+    /// Names come over the link, but which device it is comes from the log.
+    pub(super) fn relabel(&mut self) {
+        let names: Vec<_> = self
+            .members
+            .keys()
+            .filter_map(|&id| {
+                let (m, device) = self.other_device(id)?;
+                Some((id, format!("{} ({device})", m.name)))
+            })
+            .collect();
+        for (id, name) in names {
+            if let Some(m) = self.members.get_mut(&id) {
+                m.name = name;
+            }
+        }
     }
     pub(super) fn text_channel(&self) -> Option<&peer::Channel> {
         let (_, id) = self.channel.as_ref()?;

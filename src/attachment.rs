@@ -194,7 +194,8 @@ impl Player {
 }
 pub struct Source {
     mesh: Arc<Mesh>,
-    peer: Option<u64>,
+    /// The sender's connections. The file is on the PC or phone it was sent from.
+    peers: Vec<u64>,
     post: Post,
     session: Arc<Player>,
     generation: u64,
@@ -204,11 +205,11 @@ pub struct Source {
     loop_bytes: Option<Vec<u8>>,
 }
 impl Source {
-    pub fn new(mesh: Arc<Mesh>, peer: Option<u64>, post: Post, session: Arc<Player>) -> Self {
+    pub fn new(mesh: Arc<Mesh>, peers: Vec<u64>, post: Post, session: Arc<Player>) -> Self {
         let generation = mesh.generation();
         Self {
             mesh,
-            peer,
+            peers,
             post,
             session,
             generation,
@@ -254,13 +255,19 @@ impl Read for Source {
         }
         if self.offset < self.base || self.offset >= self.base + self.buf.len() as u64 {
             let base = self.offset / PART as u64 * PART as u64;
+            let size = PART.min((self.post.info.size - base) as usize);
             let data = if let Some(file) = &self.post.local {
-                file.read(base).ok()
+                file.read(base).ok().filter(|b| b.len() == size)
             } else {
-                self.peer
-                    .and_then(|id| self.mesh.media_chunk(id, self.post.info.id, base))
+                let found = self.peers.iter().enumerate().find_map(|(i, &id)| {
+                    let data = self.mesh.media_chunk(id, self.post.info.id, base)?;
+                    (data.len() == size).then_some((i, data))
+                });
+                found.map(|(i, data)| {
+                    self.peers.swap(0, i);
+                    data
+                })
             }
-            .filter(|b| b.len() == PART.min((self.post.info.size - base) as usize))
             .ok_or_else(|| io::Error::other("Original unavailable"))?;
             if let Some(bytes) = &mut self.loop_bytes
                 && base == bytes.len() as u64

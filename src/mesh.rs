@@ -28,7 +28,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-mod pairing;
+pub mod pairing;
 pub type PeerId = u64;
 pub type Events = async_channel::Sender<(u64, Event)>;
 const VERSION: u32 = 4;
@@ -177,7 +177,7 @@ struct Peer {
 }
 
 pub struct Mesh {
-    book: Mutex<crate::trust::Book>,
+    pub(crate) book: Mutex<crate::trust::Book>,
     requests: Mutex<Vec<pairing::Request>>,
     pub(crate) engine: peer::Client,
     pub(crate) seed: Key,
@@ -1636,7 +1636,7 @@ mod tests {
                 info: f.info.clone(),
                 local: None,
             };
-            let src = |p| Source::new(b.mesh.clone(), Some(ana), post.clone(), p);
+            let src = |p| Source::new(b.mesh.clone(), vec![77, ana], post.clone(), p);
             let mut reader = src(Arc::default());
             reader.seek(SeekFrom::End(-8)).unwrap();
             let mut tail = vec![];

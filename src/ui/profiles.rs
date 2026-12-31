@@ -573,6 +573,14 @@ impl Room {
                 },
             ))
             .child(button(
+                "phone",
+                "mobile",
+                "Your phone",
+                RAISED,
+                cx,
+                |v, w, cx| v.show(Panel::Phone, w, cx),
+            ))
+            .child(button(
                 "paired",
                 "screen",
                 "Saved devices",

@@ -1,0 +1,109 @@
+package app.sandio
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class WireTest {
+    @Test fun codes() {
+        val bytes = ByteArray(10) { (it * 29 + 7).toByte() }
+        // The same encoding as Room::code() on the PC: five bits a letter, high bits first.
+        val letters = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+        var bits = ""
+        for (b in bytes) bits += (b.toInt() and 255).toString(2).padStart(8, '0')
+        val code = bits.chunked(5).joinToString("") { letters[it.toInt(2)].toString() }
+        assertArrayEquals(bytes, Code.parse(code))
+        assertArrayEquals(bytes, Code.parse(Code.tidy(code.lowercase())))
+        assertNull(Code.parse(code.dropLast(1)))
+        assertNull(Code.parse(code + "0"))
+        assertNull(Code.parse("U".repeat(16)))
+        assertArrayEquals(Code.parse("0".repeat(8) + "1".repeat(8)), Code.parse("OoOo-OoOo-IiLl-IiLl"))
+    }
+
+    @Test fun checkNumbers() {
+        assertEquals("0000  0000  0258", numbers(byteArrayOf(0, 0, 0, 0, 1, 2)))
+        assertEquals((281474976710655 % 1_000_000_000_000).toString().chunked(4).joinToString("  "), numbers(ByteArray(6) { -1 }))
+    }
+
+    @Test fun names() {
+        assertTrue(validName("Sam 🎮"))
+        assertFalse(validName(" Sam"))
+        assertFalse(validName("Sam\u202e"))
+        assertEquals("a".repeat(32), cleanName("a".repeat(50), "x"))
+        for (bad in listOf("CON.txt", "a/b.png", "x:y", "", ".", "a.", "a ", "com1.png", "a\u0000.png")) assertFalse(bad, safeName(bad))
+        assertTrue(safeName("Holiday (1).jpg"))
+        assertEquals("a_b.png", repairName("a:b.png", "x"))
+        assertEquals("x", repairName("CON.txt", "x"))
+        assertTrue(safeName(repairName("ü".repeat(300) + ".jpeg", "x")))
+    }
+
+    @Test fun controls() {
+        val hello = """{"Hello":{"v":4,"instance":18446744073709551615,"media_v3":true,"media_v4":true,"video_feedback":true,"extras":true,"release":null,"name":"Sam","room":"Home","voice":null,"muted":false,"live":"P1080"}}"""
+        assertEquals(Control.Hello("Sam", null, false, true), Control.read(Control.packet(hello)))
+        // Nothing may round a 64 bit file number.
+        assertEquals(Control.Fetch("18446744073709551615", 32768, 18446744073709551614UL),
+            Control.read(Control.packet("""{"Fetch":[18446744073709551615,32768,18446744073709551614]}""")))
+        assertEquals("{\"Fetch\":[18446744073709551615,0,1]}", String(Control.ids("Fetch", "18446744073709551615", 0L, 1UL)).drop(1))
+        assertEquals(Control.Voice("voice", true), Control.read(Control.packet("""{"Voice":["voice",true]}""")))
+        assertEquals("""{"Voice":[null,false]}""", String(Link.voicePacket(null, false)).drop(1))
+        assertEquals("""{"Live":null}""", String(Control.packet("Live", null)).drop(1))
+        assertEquals(Control.Other, Control.read(Control.packet("\"Ping\"")))
+        assertEquals(Control.Offer("3", "say \"hi\" 123456789012345678.txt", 9),
+            Control.read(Control.packet("""{"Offer":[3,"say \"hi\" 123456789012345678.txt",9]}""")))
+        for (bad in listOf("{}", "\"Nope\"", "{\"Voice\":[\"bad channel\",true]}", "{\"Name\":\" x\"}", "{\"Fetch\":[-1,0,0]}",
+            "{\"Watch\":1}", "{\"A\":1,\"B\":2}", "[1]", hello.replace("\"v\":4", "\"v\":3"))) {
+            assertThrows(bad, Exception::class.java) { Control.read(Control.packet(bad)) }
+        }
+    }
+
+    @Test fun pictures() {
+        val a = Assembler(100)
+        assertNull("a tail from before", a.push(byteArrayOf(3, 1, 9)))
+        assertNull(a.push(byteArrayOf(3, 2, 1, 2)))
+        assertArrayEquals(byteArrayOf(1, 2, 3), a.push(byteArrayOf(3, 1, 3)))
+        assertArrayEquals(byteArrayOf(5), a.push(byteArrayOf(3, 3, 5)))
+        assertNull(a.push(byteArrayOf(3, 2, 1)))
+        assertArrayEquals("a new start drops the old one", byteArrayOf(7), a.push(byteArrayOf(3, 3, 7)))
+        assertThrows(IllegalArgumentException::class.java) { a.push(byteArrayOf(3, 2) + ByteArray(101)) }
+        assertThrows(IllegalArgumentException::class.java) { a.push(byteArrayOf(3, 4)) }
+    }
+
+    @Test fun mixing() {
+        val m = Mixer()
+        val out = ShortArray(Mixer.SAMPLES)
+        val f = ShortArray(Mixer.SAMPLES) { 20000 }
+        assertArrayEquals(f, Mixer.decode(Mixer.encode(f)))
+        assertNull(Mixer.decode(ByteArray(640)))
+        m.push("a", f)
+        assertFalse(m.mix(out))
+        m.push("a", f); m.push("b", f); m.push("b", f)
+        assertTrue(m.mix(out))
+        assertEquals(32767, out[0].toInt())
+        repeat(20) { m.push("a", f) }
+        var n = 0
+        while (m.mix(out)) n++
+        assertTrue("$n", n <= 6)
+        assertTrue(Mixer.loud(ShortArray(320) { 3000 }) && !Mixer.loud(ShortArray(320) { 10 }))
+    }
+
+    private fun msg(id: String, sending: Sending? = null) = Message(id, "a", "n", id, 0, false, false, null, sending)
+
+    @Test fun feeds() {
+        fun ids(f: Feed) = f.lines.joinToString("") { it.id }
+        var f = combine(Feed(), listOf("c", "d").associateWith { msg(it) }, listOf("c", "d"), false, true)
+        assertEquals("cd", ids(f))
+        f = combine(f, listOf("a", "b").associateWith { msg(it) }, listOf("a", "b"), true, false)
+        assertEquals("abcd", ids(f))
+        f = f.copy(lines = f.lines + msg("e", Sending.Waiting))
+        f = combine(f, mapOf("e" to msg("e")), listOf("d", "e"), false, true)
+        assertEquals("older lines stay, the sent one is not doubled", "abcde", ids(f))
+        assertTrue(f.lines.all { it.sending == null } && !f.more)
+        f = combine(f, listOf("x", "y").associateWith { msg(it) }, listOf("x", "y"), false, true)
+        assertEquals("a gap is never hidden", "xy", ids(f))
+        assertTrue(f.more)
+    }
+
+    @Test fun oldPairProof() {
+        val a = Link.oldPair(ByteArray(32) { 1 }, true, ByteArray(64) { 2 }, ByteArray(32) { 3 }, ByteArray(32) { 4 })
+        assertEquals("ff114c51c3af00e1fcc4816d5e09e30cb4fac8b62ddca55a2447c9adbc88fa50", a.hex())
+    }
+}

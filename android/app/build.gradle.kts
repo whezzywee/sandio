@@ -39,7 +39,7 @@ android {
         }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -55,6 +55,8 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.12.4")
     implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     testImplementation("junit:junit:4.13.2")
+    // Android's own copy is only a stub outside a phone.
+    testImplementation("org.json:json:20250517")
 }
 
 tasks.named("preBuild") { dependsOn(cxxLibs) }

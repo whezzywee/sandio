@@ -7,7 +7,7 @@ $inputs = (Get-Content -LiteralPath 'target/release/sandio-desktop.d' -Raw).Repl
 if (!$inputs.Contains("$PSScriptRoot\src\main.rs")) {
     throw 'Cargo used a different source tree. Rebuild this package in its own target directory.'
 }
-$stage = Join-Path $PSScriptRoot 'target/Sandio-0.11'
+$stage = Join-Path $PSScriptRoot 'target/Sandio-0.12'
 New-Item -ItemType Directory -Force -Path "$stage/source/assets", "$stage/source/installer", 'dist' | Out-Null
 Copy-Item -LiteralPath 'target/release/sandio-desktop.exe' -Destination "$stage/Sandio.exe" -Force
 $engine = "$stage/Sandio-Peer.exe"
@@ -121,7 +121,7 @@ if ($Installer) {
     & "$PSScriptRoot/installer/compile.ps1"
     return
 }
-New-Item -ItemType Directory -Force -Path 'dist/Sandio-0.11' | Out-Null
-Copy-Item -LiteralPath "$stage/Sandio.exe","$engine","$stage/Sandio.release",$runtime,$runtime2,'Retro.html' -Destination 'dist/Sandio-0.11' -Force
-tar.exe -a -cf dist/Sandio-0.11-Windows-x64.zip -C $stage Sandio.exe Sandio-Peer.exe Sandio.release vcruntime140.dll vcruntime140_1.dll Retro.html 'START HERE.txt' LICENSE THIRD-PARTY.md GPUI-LICENSE.txt DEPENDENCIES.txt source
+New-Item -ItemType Directory -Force -Path 'dist/Sandio-0.12' | Out-Null
+Copy-Item -LiteralPath "$stage/Sandio.exe","$engine","$stage/Sandio.release",$runtime,$runtime2,'Retro.html' -Destination 'dist/Sandio-0.12' -Force
+tar.exe -a -cf dist/Sandio-0.12-Windows-x64.zip -C $stage Sandio.exe Sandio-Peer.exe Sandio.release vcruntime140.dll vcruntime140_1.dll Retro.html 'START HERE.txt' LICENSE THIRD-PARTY.md GPUI-LICENSE.txt DEPENDENCIES.txt source
 if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }

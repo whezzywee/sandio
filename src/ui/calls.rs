@@ -836,7 +836,7 @@ impl Room {
         let people: Vec<_> = self
             .members
             .values()
-            .filter(|m| !m.voice && target.is_none_or(|id| m.id == id))
+            .filter(|m| self.callable(m) && target.is_none_or(|id| m.id == id))
             .map(|m| m.id)
             .collect();
         if !self.joined {
@@ -892,7 +892,9 @@ impl Room {
                 }
             }
             CallSignal::Decline => {
-                if self.outgoing.remove(&id) && self.outgoing.is_empty() {
+                let ringing = self.outgoing.contains(&id);
+                self.answered(id);
+                if ringing && self.outgoing.is_empty() {
                     self.end_unanswered();
                     self.notify("Call declined or disconnected.", cx)
                 }

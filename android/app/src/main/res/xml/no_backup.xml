@@ -1,0 +1,5 @@
+<data-extraction-rules>
+    <!-- A copied identity would be two devices with one key. Nothing leaves this phone. -->
+    <cloud-backup><exclude domain="root" /><exclude domain="file" /><exclude domain="external" /></cloud-backup>
+    <device-transfer><exclude domain="root" /><exclude domain="file" /><exclude domain="external" /></device-transfer>
+</data-extraction-rules>

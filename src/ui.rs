@@ -42,6 +42,7 @@ enum Panel {
     Settings,
     Invite,
     Devices,
+    Phone,
     Rooms,
     Preferences,
     Share,
@@ -118,6 +119,7 @@ pub struct Room {
     editing: Option<usize>,
     channel_form: channels::Form,
     person_key: Option<String>,
+    linking: Option<phone::Linking>,
     /// The action waiting for a second click.
     sure: Option<String>,
     joined: bool,
@@ -258,6 +260,7 @@ mod community;
 mod log;
 mod messages;
 mod moderation;
+mod phone;
 use community::{peer_id, rank, route};
 use log::Message;
 mod floating;
@@ -424,6 +427,7 @@ impl Room {
             editing: None,
             channel_form: Default::default(),
             person_key: None,
+            linking: None,
             sure: None,
             joined: false,
             muted: false,
@@ -508,6 +512,7 @@ impl Room {
             Event::Joined(m) => {
                 self.probe = None;
                 self.members.insert(m.id, m);
+                self.relabel();
                 self.sync_positions();
             }
             Event::Left(id) => {
@@ -546,6 +551,7 @@ impl Room {
                 if let Some(m) = self.members.get_mut(&id) {
                     m.name = s
                 }
+                self.relabel();
             }
             Event::Addresses(ips) => {
                 self.port_busy = false;
@@ -555,7 +561,7 @@ impl Room {
             Event::Note(s) => self.notify(s, cx),
             Event::Voice(id, on, mute) => {
                 if on {
-                    self.outgoing.remove(&id);
+                    self.answered(id);
                     self.auto_leave = false;
                 } else if self.incoming.is_some_and(|(p, _)| p == id) {
                     self.incoming = None
@@ -735,6 +741,7 @@ impl Room {
         }
     }
     fn show(&mut self, p: Panel, w: &mut Window, cx: &mut Cx) {
+        self.stop_linking();
         self.menu = None;
         if p == Panel::Share {
             self.source = if self.live.is_some() {
@@ -774,6 +781,7 @@ impl Room {
         focus.focus(w, cx);
     }
     fn close(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.stop_linking();
         self.menu = None;
         self.modal = None;
         self.sure = None;
@@ -1624,6 +1632,10 @@ impl Room {
                 }
                 body = body.child(list);
                 "Saved devices"
+            }
+            Panel::Phone => {
+                body = self.phone_panel(cx);
+                "Your phone"
             }
             Panel::Settings => {
                 body = self.settings(cx);

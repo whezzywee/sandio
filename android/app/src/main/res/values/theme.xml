@@ -1,0 +1,6 @@
+<resources>
+    <color name="base">#15161c</color>
+    <style name="Sandio" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/base</item>
+    </style>
+</resources>

@@ -89,7 +89,7 @@ impl Room {
         let session = Arc::new(Player::default());
         let src = Source::new(
             self.mesh.clone(),
-            line.author,
+            self.holders(line),
             card.post.clone(),
             session.clone(),
         );
@@ -240,9 +240,8 @@ impl Room {
             .playing
             .as_ref()
             .filter(|p| p.seq == seq && p.wide == wide);
-        // The log keeps the thumbnail. The file itself stays on the author's PC.
-        let online = card.post.local.is_some()
-            || line.author.is_some_and(|id| self.members.contains_key(&id));
+        // The log keeps the thumbnail. The file itself stays where it was sent from.
+        let online = card.post.local.is_some() || !self.holders(line).is_empty();
         let saving = self.saving.as_ref().is_some_and(|(s, _)| *s == seq);
         let mut bar = row()
             .gap_2()
@@ -327,7 +326,7 @@ impl Room {
                 .h(px(29.)),
             );
         }
-        if line.author.is_some() && (online || saving) {
+        if card.post.local.is_none() && (online || saving) {
             bar = bar.child(
                 button(
                     ("save-media", seq),

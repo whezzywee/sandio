@@ -2,6 +2,7 @@ use gpui::{prelude::*, *};
 
 fn path(name: &str) -> &'static str {
     match name {
+        "mobile" => "M8 3H16Q18 3 18 5V19Q18 21 16 21H8Q6 21 6 19V5Q6 3 8 3ZM11 18H13",
         "phone" => {
             "M5 3H8L10 8L7.5 10Q9.5 14.5 14 16.5L16 14L21 16V19Q21 21 18 21Q5 19 3 6Q3 3 5 3Z"
         }

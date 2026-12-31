@@ -14,7 +14,7 @@ impl Room {
         self.community()?
             .members
             .iter()
-            .find(|m| peer_id(&m.key) == Some(id))
+            .find(|m| m.keys().any(|k| peer_id(k) == Some(id)))
     }
     pub(super) fn role_of(&self, id: PeerId) -> Option<&'static str> {
         self.by_id(id)
@@ -31,10 +31,14 @@ impl Room {
             r.members
                 .iter()
                 .filter(|m| m.key != me)
+                .filter(|m| !self.reachable(m))
                 .filter_map(|m| Some((peer_id(&m.key)?, m)))
-                .filter(|(id, _)| !self.members.contains_key(id))
                 .collect()
         })
+    }
+    fn reachable(&self, member: &peer::Member) -> bool {
+        let mut ids = member.keys().filter_map(|k| peer_id(k));
+        ids.any(|id| self.members.contains_key(&id))
     }
     fn act(&mut self, f: impl Fn(&Mesh, Tag, &str) -> anyhow::Result<u64>, cx: &mut Cx) -> bool {
         let Some((tag, key)) = self.mesh.tag().zip(self.person_key.clone()) else {
@@ -54,13 +58,9 @@ impl Room {
                 .gap_2()
                 .child(icon("users", 18., LILAC))
                 .child(title(label(&member.role), 14.).flex_1())
-                .when(
-                    !self
-                        .members
-                        .keys()
-                        .any(|id| peer_id(&member.key) == Some(*id)),
-                    |r| r.child(text("Offline", 13., GRAY)),
-                ),
+                .when(!self.reachable(member), |r| {
+                    r.child(text("Offline", 13., GRAY))
+                }),
         );
         if mine >= 3 && mine > theirs {
             let mut roles = row().p_1().gap_1().bg(rgb(SIDE)).rounded_lg();
