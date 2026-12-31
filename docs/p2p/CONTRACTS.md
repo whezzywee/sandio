@@ -29,6 +29,34 @@ Sandio.exe (Rust, GPUI)                 Sandio-Peer.exe (Bare, peer/)
   key is the Hyperswarm key, the community member key, and `Key` in Rust.
 - `PeerId` = first 8 bytes of the public key, little endian u64 (unchanged rule).
 
+### Linked devices (0.12)
+
+A person may use up to four more devices, such as a phone. A device is never a copy of the PC:
+two programs must not share a Hyperswarm key or write the same feed. Each device has its own
+random seed and its own writer, and the log attaches that writer to the person.
+
+- `members[].devices = [{key, writer, name}]`. An operation from any of a person's writers counts as
+  that person: same author, role and name. `key` of the member stays the PC's key.
+- Devices are never indexers. Removing or banning a person removes every device at once.
+- 0.11 ignores `device.*`, so its view would differ from 0.12. **Everyone in a room needs 0.12.**
+- The PC keeps its own list of trusted devices (in `identity`, DPAPI protected), and the device keeps
+  its owner's key. Room keys are only ever sent to a device on that list. The shared log is not
+  enough: its indexers belong to other people.
+
+Linking, on Protomux protocol `sandio/link/1`:
+
+1. The PC shows a one-time code (10 random bytes, same letters as a room code). Both sides meet on
+   `blake2b("sandio/link-topic/v1", code)`, prove `blake2b("sandio/link-psk/v1", code)` and derive check
+   numbers with the same commit and reveal as joining a room.
+2. The person compares the numbers and confirms on both screens. Refusing ends the code.
+3. The PC saves the device and sends `welcome {topic, name}`. `topic = blake2b(key=PC secret, "sandio/devices/v1")`
+   is where the two meet from then on. The code stops working.
+
+Own devices keep protocol `sandio/devices/1` open on every connection. The PC sends its room list. For each room
+the device does not have, it answers with a writer and `sig = sign(device, "sandio/device/v1" || context || writer || memberKey)`,
+the PC appends `device.add`, and the device opens the room. Rooms added on the PC later arrive the same way.
+A room missing from the list is removed from the device. `unlinked` ends the link from either side.
+
 ## 3. Rooms are communities
 
 A Rust `Room` keeps `name` and `secret` (10 bytes, 16 character Crockford code) and gains
@@ -62,7 +90,8 @@ Topics, 32 bytes, keyed BLAKE2b through `hypercore-crypto`/sodium:
    "Numbers match" approval over that link. `check` = first 6 bytes of
    `blake2b(key=handshakeHash, "sandio/check/v1" || initiatorNonce || responderNonce)`. It must never come from
    the handshake hash alone: whoever holds the code could search for two handshakes with equal numbers.
-3. Only a member whose role may admit (moderator or higher) is offered candidates.
+3. Only a member whose role may admit (moderator or higher) and who has the room open offers to
+   admit, because a candidate accepts one offer at a time.
    Other members answer `cannot-admit` and the candidate keeps looking.
 4. When both people approve, Rust sends `admit`. The engine appends the member record,
    then sends `welcome { key, enc, name }` on the join channel. The candidate sent its
@@ -108,8 +137,10 @@ Operations (`t`):
 | `member.role` | key, role | owner: any; giving `owner` away makes the giver an admin in the same step. admin: moderator, member |
 | `member.remove` | key, ban | moderator+, only on a lower role |
 | `member.unban` | key | moderator+ |
-| `member.leave` | | self, not the owner. An owner who is alone just forgets the room; otherwise ownership is handed over first |
+| `member.leave` | | self, from the PC, not the owner. An owner who is alone just forgets the room; otherwise ownership is handed over first |
 | `member.name` | name | self |
+| `device.add` | key, writer, name, sig | self, from the PC only; at most 4; refused for banned or known keys |
+| `device.remove` | key | self, from the PC or from that device |
 | `room.name` | name | admin+ |
 | `room.invite` | invite (hex 10) | admin+ |
 | `channel.add` | id, name, kind (`text`/`voice`), locked | admin+ |
@@ -144,20 +175,24 @@ drained, Rust when the packet has been consumed. Kind 2 uses no credit and is dr
 
 Commands carry `n`; the engine answers `{"e":"reply","n":n,"ok":true,...}` or `{"ok":false,"error":"text"}`.
 
-Commands (`c`): `init {v:1,home,seed,name,port,lan,bootstrap?,relays?,rooms,active}`,
+Commands (`c`): `init {v:1,home,seed,name,port,lan,bootstrap?,relays?,rooms,active,devices?:[{key,name}],owner?:{key,topic}}`,
 `room.add {room}`, `room.upgrade {room,name}`, `room.create {room,name}`, `room.leave {room}`, `room.active {room|null}`,
 `name {name}`, `dial {addr}`, `history {room,channel,before?,limit}`, `post {room,channel,id,body,media?}`,
 `edit {room,id,body}`, `delete {room,id}`, `channel.add|edit|remove`, `role {room,key,role}`,
 `remove {room,key,ban}`, `unban {room,key}`, `room.name {room,name}`, `invite.reset {room}`,
-`admit {link}` (sent by both sides, each when its own person approved), `link.close {link}`, `network {relays?,lan?}`, `quit`.
+`admit {link}` (sent by both sides, each when its own person approved), `link.close {link}`, `network {relays?,lan?}`, `quit`,
+`device.invite {code}` (PC), `device.join {code,name}` (device), `device.answer {yes}`, `device.cancel`, `device.unlink {key?}`.
 
 Events (`e`): `ready {key}`,
 `net {dht, lan:[ip], firewalled, port_busy}`,
-`room {room, state, key, enc, name, invite, role, members:[{key,name,role}], bans, channels, conflict, dropped, error?}`
+`room {room, state, key, enc, name, invite, role, me, members:[{key,name,role,devices:[{key,name}]}], bans, channels, conflict, dropped, error?}`
 where `state` is `legacy|joining|pending|open|removed|failed`. `conflict` is only a warning, since any peer with the code can claim it. `dropped` is also only a warning: a member refused our link on protomux channel `sandio/removed/1` because their log no longer lists us. It clears when any member accepts a link. A `failed` room keeps its saved settings and never stops other rooms from opening,
 `messages {room, channel, order:[id], items:[message], more}` (tail diff: `items` holds only new or changed messages),
 `link.open {link, room, peer, member, check, hash, route:"lan"|"direct"|"relay", initiator}`,
-`link.close {link}`, `reply`, `note {text}`.
+`link.close {link}`, `reply`, `note {text}`,
+`devices {devices:[{key,name}]}` (PC: save this list), `owner {key,topic,name}` (device: save this),
+`rooms {rooms:[{id,name,secret,key,enc,invite}]}` (device: save this list), `unlinked` (device: erase everything),
+`pair {state:"check"|"done"|"ended", name?, check?}`.
 
 Message: `{id, author, name, body, ts, edited, deleted, media?}`.
 

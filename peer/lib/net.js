@@ -168,7 +168,7 @@ class Net {
     try {
       for (const m of room.hooks.members?.() || []) {
         members.add(hex(key(m.key ?? m)))
-        if (members.size > 256) throw new Error('Too many members')
+        if (members.size > 256 * 5) throw new Error('Too many members')
       }
     } catch {
       members.clear()
@@ -178,13 +178,15 @@ class Net {
     for (const session of this.sessions.values()) this.sync(session)
   }
 
-  leave(id) {
+  // keep: sessions that other rooms may still use outlive this one.
+  leave(id, keep = false) {
     const room = this.rooms.get(id)
     if (!room) return
     this.rooms.delete(id)
     for (const d of room.discoveries) d.destroy().catch(() => {})
     for (const s of this.sessions.values()) {
-      if (s.authorized.has(room) || s.joining.has(room)) this.drop(s)
+      const joining = s.joining.delete(room)
+      if (s.authorized.has(room) || (joining && !(keep && s.authorized.size))) this.drop(s)
     }
     this.beacons()
   }
@@ -220,6 +222,7 @@ class Net {
     conn.once('close', () => this.disconnected(s))
     if (path === 'relay') conn.rawStream.once('remote-changed', () => { s.route = 'direct' })
     this.links.attach(s, () => this.current(s), topic => this.refuse(s, topic))
+    mux.pair({ protocol: 'sandio/devices/1' }, topic => topic && this.refuse(s, topic))
     mux.pair({ protocol: gone }, topic => {
       for (const room of s.authorized) {
         if (topic && b4a.equals(room.member, topic)) room.hooks.dismissed?.()
@@ -262,7 +265,11 @@ class Net {
           s.joining.add(room)
           // Only the join protocol can call open after verifying the role-bound proof.
           const open = check => this.candidate(s, room, check)
-          const task = hooks.join({ conn: s.conn, mux: s.mux, peer: s.peer, open })
+          const hold = ms => {
+            clearTimeout(s.timeout)
+            if (!s.authorized.size) s.timeout = setTimeout(() => this.drop(s), ms)
+          }
+          const task = hooks.join({ conn: s.conn, mux: s.mux, peer: s.peer, open, hold })
           if (task?.then) task.catch(() => this.drop(s))
         }
       }

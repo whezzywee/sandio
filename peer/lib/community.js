@@ -1,7 +1,8 @@
 const crypto = require('hypercore-crypto')
-const { hex, key, name, secret, rank } = require('./rules')
+const { hex, key, name, secret, rank, devices, person, writerOf } = require('./rules')
 const { read, open, append, page, bans, tails } = require('./rooms')
 const { listen, topics, replicate } = require('./join')
+const Devices = require('./devices')
 
 function code(value) {
   if (secret(value)) return value
@@ -57,11 +58,14 @@ class Room {
     const { key, enc, invite, meta, me } = this
     state ||= key ? (me ? 'open' : meta ? 'removed' : 'failed') : (this.legacy ? 'legacy' : 'joining')
     const event = { e: 'room', state, key, enc, name: meta?.name ?? this.name, invite,
-      role: me?.role ?? null, members: meta?.members.map(({ key, name, role }) => ({ key, name, role })) || [],
+      role: me?.role ?? null, me: me?.key ?? null,
+      members: meta?.members.map(({ key, name, role, devices = [] }) =>
+        ({ key, name, role, devices: devices.map(({ key, name }) => ({ key, name })) })) || [],
       bans: [...this.banned], channels: meta?.channels || [], conflict: !!this.conflict, dropped: !!this.dropped }
     const json = JSON.stringify(event)
     if (this.last !== json) this.emit(event)
     this.last = json
+    this.app.devices?.changed()
   }
 
   failure(base) {
@@ -78,10 +82,9 @@ class Room {
     for (const join of this.joins.values()) join.close()
     this.app.net.join(this.id, {
       memberTopic: topic.memberTopic, inviteTopic: topic.inviteTopic,
-      members: () => this.meta?.members || [],
+      members: () => this.meta?.members.flatMap(devices) || [],
       replicate: (conn, mux, peer) => {
-        const member = this.meta.members.find(m => m.key === peer)
-        return replicate(this.base, conn, mux, member.writer)
+        return replicate(this.base, conn, mux, writerOf(this.meta, peer))
       },
       join: session => listen(this, session),
       removed: peer => this.banned.has(peer) || this.gone.has(peer),
@@ -101,10 +104,10 @@ class Room {
     if (this.closed) return
     const prev = this.me
     // The log keeps bans. Remember plain removals for as long as the app runs.
-    for (const m of this.meta?.members || []) this.gone.add(m.key)
-    for (const m of meta?.members || []) this.gone.delete(m.key)
+    for (const d of this.meta?.members.flatMap(devices) || []) this.gone.add(d.key)
+    for (const d of meta?.members.flatMap(devices) || []) this.gone.delete(d.key)
     this.meta = meta
-    this.me = meta?.members.find(m => m.key === this.app.net.key)
+    this.me = person(meta, this.app.net.key)
     const invite = meta?.invite ?? null
     if (this.me && (!prev || this.invite !== invite)) {
       this.invite = invite
@@ -192,10 +195,15 @@ class Room {
     try {
       if (!join.current()) return
       const { conn, peer } = join
+      const thisKey = this.app.net.key
+      const vouched = meta => {
+        const host = person(meta, peer)
+        return !!host && (rank(host.role) >= 1 || host === person(meta, thisKey))
+      }
       // Only the approved Noise peer may seed a new store. Do not replace an
       // upgraded room or expose live links until the log validates both ends.
       const previous = await read(base.view, 'meta')
-      if (!join.current() || (previous && !previous.members.some(m => m.key === peer && rank(m.role) >= 1))) {
+      if (!join.current() || (previous && !vouched(previous))) {
         return join.close()
       }
       const meta = await new Promise((resolve, reject) => {
@@ -210,14 +218,13 @@ class Room {
         async function check() {
           try {
             const meta = await read(base.view, 'meta')
-            if (meta?.members.some(m => m.key === peer && rank(m.role) >= 1) &&
-                meta.members.some(m => m.key === thisKey && m.writer === hex(base.local.key))) done(meta)
+            if (vouched(meta) && person(meta, thisKey) &&
+                writerOf(meta, thisKey) === hex(base.local.key)) done(meta)
           } catch (err) {
             reject(err)
             cancel()
           }
         }
-        const thisKey = this.app.net.key
         this.cancel = cancel
         conn.once('close', cancel)
         base.on('update', check)
@@ -244,7 +251,8 @@ class Room {
   async leave() {
     this.leaving = true
     try {
-      await append(this.base, { t: 'member.leave' })
+      const own = this.app.net.key
+      await append(this.base, this.me?.key === own ? { t: 'member.leave' } : { t: 'device.remove', key: own })
       const local = this.base.local
       await local.core.replicator.push(local.length - 1)
     } finally {
@@ -274,12 +282,15 @@ class Community {
     this.name = opts.name ?? 'Member'
     if (!name(this.name)) throw new Error('Invalid name')
     this.rooms = new Map()
+    // Every saved room, also one that could not be opened.
+    this.known = new Set(opts.rooms.map(idOf))
   }
 
   async add(saved, legacy, createName) {
     const r = new Room(this, saved, legacy)
     if (this.rooms.has(r.id)) throw new Error('Room already exists')
     this.rooms.set(r.id, r)
+    this.known.add(r.id)
     try {
       await r.load(saved, createName)
     } catch (err) {
@@ -289,8 +300,41 @@ class Community {
     }
   }
 
+  // A room on a linked device, seeded by its owner's PC.
+  async attach(saved, source) {
+    await this.forget(saved.id)
+    const r = new Room(this, saved, false)
+    this.rooms.set(r.id, r)
+    try {
+      r.loading = r.bootstrap(source, saved)
+      await r.loading
+    } catch {
+      // Reported by the missing membership below.
+    } finally {
+      r.loading = null
+      if (!r.me) await this.forget(r.id)
+    }
+    this.share()
+  }
+
+  async forget(id) {
+    const r = this.rooms.get(id)
+    if (!r) return
+    this.rooms.delete(id)
+    await r.close()
+    this.share()
+  }
+
+  // The app of a linked device saves this list.
+  share() {
+    if (!this.devices.owner || this.devices.erased) return
+    this.net.io.event({ e: 'rooms', rooms: [...this.rooms.values()].filter(r => r.me)
+      .map(({ id, secret, key, enc, invite, meta }) => ({ id, name: meta.name, secret, key, enc, invite })) })
+  }
+
   async command(cmd) {
     const { c, room } = cmd
+    if (c.startsWith('device.')) return this.devices.command(cmd)
     const id = idOf(room)
     const r = this.rooms.get(id)
     if (c === 'admit' || c === 'link.close') {
@@ -320,6 +364,9 @@ class Community {
       if (r.me) await r.publish()
       return
     }
+    if (this.devices.owner && ['room.add', 'room.create', 'room.upgrade', 'room.leave'].includes(c)) {
+      throw new Error('Add and leave rooms on your PC')
+    }
     const saved = typeof room === 'string' ? { ...cmd, id } : room
     if (c === 'room.add') return this.add(saved, false)
     if (c === 'room.create' || c === 'room.upgrade') {
@@ -333,6 +380,9 @@ class Community {
       if (r.me?.role === 'owner' && !alone) throw new Error('Make someone else the owner first')
       if (r.me && !alone) await r.leave()
       this.rooms.delete(id)
+      this.known.delete(id)
+      // Closing the room also closes connections, so tell linked devices first.
+      await this.devices.changed()
       await r.close()
       return
     }
@@ -346,6 +396,7 @@ class Community {
   }
 
   async close() {
+    this.devices?.close()
     await Promise.all([...this.rooms.values()].map(r => r.close()))
     this.rooms.clear()
   }
@@ -363,5 +414,6 @@ module.exports = async function createCommunity(net, opts) {
         members: [], bans: [], channels: [], error: err.message })
     }
   }
+  app.devices = new Devices(app, opts)
   return app
 }

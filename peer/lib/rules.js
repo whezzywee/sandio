@@ -17,10 +17,21 @@ function binding(context, writer) {
   return b4a.concat([b4a.from('sandio/writer/v1'), bytes(context), bytes(writer)])
 }
 
-function signed(context, identity, writer, sig) {
-  return key(identity) && key(writer) && typeof sig === 'string' && /^[0-9a-f]{128}$/.test(sig) &&
-    crypto.verify(binding(context, writer), bytes(sig), bytes(identity))
+// A device also signs whose device it is, so nobody can attach it to themselves.
+function deviceBinding(context, writer, owner) {
+  return b4a.concat([b4a.from('sandio/device/v1'), bytes(context), bytes(writer), bytes(owner)])
 }
+
+function signed(context, identity, writer, sig, owner) {
+  return key(identity) && key(writer) && typeof sig === 'string' && /^[0-9a-f]{128}$/.test(sig) &&
+    crypto.verify(owner ? deviceBinding(context, writer, owner) : binding(context, writer),
+      bytes(sig), bytes(identity))
+}
+
+// Everything a person can write from: their PC first, then their linked devices.
+const devices = member => [member, ...(member.devices || [])]
+const person = (meta, id) => meta?.members.find(m => devices(m).some(d => d.key === id))
+const writerOf = (meta, id) => devices(person(meta, id)).find(d => d.key === id).writer
 
 function validMedia(m) {
   if (!m || typeof m !== 'object' || Array.isArray(m) ||
@@ -113,13 +124,14 @@ function decide(op, state) {
   if (!op || typeof op !== 'object' || Array.isArray(op) || 'author' in op) return
   const { meta, context, writer, length, banned, bound, used } = state
   if (!meta) return init(op, context, writer, length)
-  const me = meta.members.find(m => m.writer === writer)
+  const me = meta.members.find(m => devices(m).some(d => d.writer === writer))
   if (!me) return
+  const main = me.writer === writer
   const level = rank(me.role)
   const target = meta.members.find(m => m.key === op.key)
   switch (op.t) {
     case 'member.add': {
-      if (level < 1 || target || banned || meta.members.length >= 256 || !name(op.name) ||
+      if (level < 1 || person(meta, op.key) || banned || meta.members.length >= 256 || !name(op.name) ||
           (bound && bound !== op.key) || !signed(context, op.key, op.writer, op.sig)) return
       const member = { key: op.key, name: op.name, role: 'member', writer: op.writer }
       return { changes: memberChange(meta, member), writer: member.writer, indexer: false }
@@ -141,16 +153,35 @@ function decide(op, state) {
     case 'member.remove':
     case 'member.leave': {
       const leave = op.t === 'member.leave'
-      if (leave ? level === 3 : !target || level < 1 || level <= rank(target.role) ||
+      if (leave ? level === 3 || !main : !target || level < 1 || level <= rank(target.role) ||
           typeof op.ban !== 'boolean') return
       const member = leave ? me : target
       const changes = memberChange({ ...meta, left: leave ? me.key : null }, member, true)
-      if (!leave && op.ban) changes.push(['ban!' + member.key, true])
-      return { changes, remove: member.writer }
+      if (!leave && op.ban) {
+        // A device's ban names its person, so that both are lifted together.
+        const linked = devices(member).slice(1).map(d => d.key)
+        changes.push(['ban!' + member.key, { devices: linked }], ...linked.map(k => ['ban!' + k, member.key]))
+      }
+      return { changes, remove: devices(member).map(d => d.writer) }
     }
     case 'member.unban':
-      if (level >= 1 && key(op.key) && banned) return { changes: [['ban!' + op.key, null]] }
-      return
+      if (level < 1 || !key(op.key) || !banned || typeof banned === 'string') return
+      return { changes: [op.key, ...(banned.devices || [])].map(k => ['ban!' + k, null]) }
+    case 'device.add': {
+      const list = me.devices || []
+      if (!main || list.length >= 4 || person(meta, op.key) || banned || !name(op.name) ||
+          (bound && bound !== op.key) || !signed(context, op.key, op.writer, op.sig, me.key)) return
+      const device = { key: op.key, name: op.name, writer: op.writer }
+      const changes = memberChange(meta, { ...me, devices: [...list, device] })
+      return { changes: [...changes, ['writer!' + op.writer, op.key]], writer: op.writer, indexer: false }
+    }
+    case 'device.remove': {
+      const device = me.devices?.find(d => d.key === op.key)
+      if (!device || (!main && device.writer !== writer)) return
+      const left = main ? null : device.key
+      const changes = memberChange({ ...meta, left }, { ...me, devices: me.devices.filter(d => d !== device) })
+      return { changes, remove: [device.writer] }
+    }
     case 'member.name':
       if (name(op.name)) return { changes: memberChange(meta, { ...me, name: op.name }) }
       return
@@ -172,4 +203,5 @@ function decide(op, state) {
   }
 }
 
-module.exports = { hex, bytes, name, key, secret, messageId, channelId, rank, binding, signed, decide }
+module.exports = { hex, bytes, name, key, secret, messageId, channelId, rank, binding, deviceBinding, signed,
+  devices, person, writerOf, decide }

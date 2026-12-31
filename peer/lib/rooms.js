@@ -6,14 +6,8 @@ const Hypercore = require('hypercore')
 const b4a = require('b4a')
 const path = globalThis.Bare ? require('bare-path') : process.getBuiltinModule('path')
 const crypto = require('hypercore-crypto')
-const sodium = require('sodium-universal')
-const { hex, bytes, key, binding, messageId, channelId, decide } = require('./rules')
-
-function hash(secret, ...parts) {
-  const out = b4a.alloc(32)
-  sodium.crypto_generichash_batch(out, parts.map(p => typeof p === 'string' ? b4a.from(p) : p), secret)
-  return out
-}
+const { hex, bytes, key, binding, deviceBinding, person, messageId, channelId, decide } = require('./rules')
+const { hash } = require('./proof')
 
 // A candidate needs its writer before receiving the encryption key. Use the
 // bootstrap key as the signature context, including after an invite rotation.
@@ -26,6 +20,11 @@ function writer(net, context, owner = false) {
 
 function sign(net, context, id = writer(net, context).id) {
   return { writer: id, sig: hex(crypto.sign(binding(context, id), net.keyPair.secretKey)) }
+}
+
+function signDevice(net, context, owner) {
+  const { id } = writer(net, context)
+  return { writer: id, sig: hex(crypto.sign(deviceBinding(context, id, owner), net.keyPair.secretKey)) }
 }
 
 // A member can sign an entry that Autobase refuses with an assertion, which would end
@@ -49,7 +48,7 @@ async function read(view, k) {
 async function plan(view, op, context, writer, length) {
   if (!op || typeof op.t !== 'string') return
   const state = { context, writer, length, meta: await read(view, 'meta'), seq: view.version }
-  if (op.t === 'member.add' || op.t === 'member.unban') {
+  if (op.t === 'member.add' || op.t === 'member.unban' || op.t === 'device.add') {
     if (key(op.key)) state.banned = await read(view, 'ban!' + op.key)
     if (key(op.writer)) state.bound = await read(view, 'writer!' + op.writer)
   } else if (op.t === 'channel.add' && channelId(op.id)) {
@@ -65,15 +64,16 @@ async function apply(nodes, view, host) {
   for (const node of nodes) {
     const result = await plan(view, node.value, hex(host.key), hex(node.from.key), node.length)
     if (!result) continue
-    if (result.remove || result.indexer === false) {
+    const demoted = result.remove || (result.indexer === false ? [result.writer] : [])
+    for (const id of demoted) {
       // Autobase 7.28 leaves a zero-length indexer pending after demotion.
       // Its first append would otherwise restore indexing privileges.
       const pending = host.system.pendingIndexers
-      const i = pending.findIndex(k => hex(k) === (result.remove || result.writer))
+      const i = pending.findIndex(k => hex(k) === id)
       if (i !== -1) pending.splice(i, 1)
     }
     if (result.writer) await host.addWriter(bytes(result.writer), { indexer: result.indexer })
-    if (result.remove) await host.removeWriter(bytes(result.remove))
+    for (const id of result.remove || []) await host.removeWriter(bytes(id))
     for (const [k, value] of result.changes) {
       if (value === null) await view.del(k)
       else await view.put(k, value)
@@ -103,7 +103,7 @@ async function open(room, bootstrap, enc, createName) {
         const meta = await read(view, 'meta')
         // A voluntary departure's signed block only exists after the local
         // flush. Send it before closing its writer. Revocations never wait.
-        if (room.leaving && meta?.left === net.key && !meta.members.some(m => m.key === net.key)) {
+        if (room.leaving && meta?.left === net.key && !person(meta, net.key)) {
           room.departure = meta
         } else room.refresh(meta)
       }
@@ -138,8 +138,8 @@ async function bans(view) {
   // Leave space in the 1 MiB room event for all members and channels.
   // Authorization always checks ban! directly, even beyond the event limit.
   const list = []
-  for await (const row of view.createReadStream({ gte: 'ban!', lt: 'ban"', limit: 12000 })) {
-    list.push(row.key.slice(4))
+  for await (const { key, value } of view.createReadStream({ gte: 'ban!', lt: 'ban"', limit: 12000 })) {
+    if (typeof value !== 'string') list.push(key.slice(4))
   }
   return list
 }
@@ -183,4 +183,4 @@ async function tails(room, view, channels) {
   }
 }
 
-module.exports = { hash, sign, read, open, append, bans, page, tails }
+module.exports = { hash, sign, signDevice, read, open, append, bans, page, tails }
