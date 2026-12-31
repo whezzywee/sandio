@@ -147,9 +147,11 @@ pub(super) struct Capture {
     ready: crossbeam_channel::Receiver<()>,
     token: i64,
     frame: Option<Direct3D11CaptureFrame>,
+    /// Windows marks the captured window with a coloured outline.
+    pub outlined: bool,
 }
 impl Capture {
-    pub fn open(target: Target, gpu: &ID3D11Device) -> Result<Self> {
+    pub fn open(target: Target, gpu: &ID3D11Device, quiet: bool) -> Result<Self> {
         ensure!(target.available(), "Source closed");
         let interop: IGraphicsCaptureItemInterop = factory::<GraphicsCaptureItem, _>()?;
         let item: GraphicsCaptureItem = unsafe {
@@ -180,6 +182,8 @@ impl Capture {
                 Ok(())
             }))?;
         let session = pool.CreateCaptureSession(&item)?;
+        // Previews go without the outline. A window that is really shared keeps it, as a sign.
+        let outlined = !quiet || session.SetIsBorderRequired(false).is_err();
         session.StartCapture()?;
         Ok(Self {
             session,
@@ -190,6 +194,7 @@ impl Capture {
             ready,
             token,
             frame: None,
+            outlined,
         })
     }
     pub fn release(&mut self) -> Result<()> {

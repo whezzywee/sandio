@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct Animated {
     pub source: Arc<Image>,
     pub poster: Arc<Image>,
+    pub radius: Pixels,
 }
 impl RenderOnce for Animated {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -19,6 +20,7 @@ impl RenderOnce for Animated {
 
 struct Banner {
     still: Arc<Image>,
+    radius: Pixels,
     frames: Vec<(u32, Arc<RenderImage>)>,
     start: Instant,
     scheduled: bool,
@@ -58,6 +60,7 @@ impl Banner {
         .detach();
         Self {
             still: art.poster,
+            radius: art.radius,
             frames: vec![],
             start: Instant::now(),
             scheduled: false,
@@ -69,6 +72,7 @@ impl Render for Banner {
         let Some((period, _)) = self.frames.last() else {
             return img(self.still.clone())
                 .size_full()
+                .rounded(self.radius)
                 .object_fit(ObjectFit::Cover)
                 .into_any_element();
         };
@@ -89,6 +93,7 @@ impl Render for Banner {
         }
         img(image.clone())
             .size_full()
+            .rounded(self.radius)
             .object_fit(ObjectFit::Cover)
             .into_any_element()
     }

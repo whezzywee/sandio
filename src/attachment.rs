@@ -47,11 +47,15 @@ impl Info {
             && (self.poster.is_empty() || self.thumbnail().is_some())
     }
     pub fn thumbnail(&self) -> Option<Vec<u8>> {
+        self.poster_size().map(|(raw, ..)| raw)
+    }
+    /// The small preview and its size.
+    pub fn poster_size(&self) -> Option<(Vec<u8>, u32, u32)> {
         let raw = BASE64_STANDARD.decode(&self.poster).ok()?;
         let (w, h) = image::ImageReader::with_format(Cursor::new(&raw), image::ImageFormat::Jpeg)
             .into_dimensions()
             .ok()?;
-        (w <= 320 && h <= 180).then_some(raw)
+        (w > 0 && h > 0 && w <= 320 && h <= 180).then_some((raw, w, h))
     }
     pub fn kind(&self) -> Kind {
         kind(Path::new(&self.name)).unwrap_or(Kind::Image)
@@ -59,11 +63,12 @@ impl Info {
 }
 pub struct Local {
     pub info: Info,
+    pub path: PathBuf,
     file: Mutex<File>,
     modified: std::time::SystemTime,
 }
 fn read_still(r: impl io::BufRead + Seek) -> Result<image::DynamicImage> {
-    let mut reader = image::ImageReader::new(r).with_guessed_format()?;
+    let reader = image::ImageReader::new(r).with_guessed_format()?;
     ensure!(matches!(
         reader.format(),
         Some(
@@ -77,12 +82,24 @@ fn read_still(r: impl io::BufRead + Seek) -> Result<image::DynamicImage> {
     limits.max_image_width = Some(12288);
     limits.max_image_height = Some(12288);
     limits.max_alloc = Some(128 << 20);
-    reader.limits(limits);
-    Ok(reader.decode()?)
+    use image::ImageDecoder;
+    let mut decoder = reader.into_decoder()?;
+    ensure!(decoder.total_bytes() <= 128 << 20);
+    decoder.set_limits(limits)?;
+    // Phones store photos sideways and say so in the file.
+    let turn = decoder.orientation()?;
+    let mut img = image::DynamicImage::from_decoder(decoder)?;
+    img.apply_orientation(turn);
+    Ok(img)
 }
 fn jpeg(img: image::DynamicImage) -> Result<Vec<u8>> {
     let mut bytes = vec![];
-    for (w, h, q) in [(280, 158, 72), (200, 112, 60), (120, 68, 56)] {
+    for (w, h, q) in [
+        (320, 180, 78),
+        (280, 158, 70),
+        (200, 112, 60),
+        (120, 68, 56),
+    ] {
         bytes.clear();
         let thumb = img.thumbnail(w, h).to_rgb8();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, q).encode_image(&thumb)?;
@@ -140,9 +157,28 @@ impl Local {
         info.poster = BASE64_STANDARD.encode(data);
         Ok(Arc::new(Self {
             info,
+            path,
             file: Mutex::new(file),
             modified,
         }))
+    }
+    /// The same file as before, for a message sent earlier. Fails if it changed.
+    pub fn reopen(info: &Info, path: &Path, stamp: u64) -> Result<Arc<Self>> {
+        let file = File::open(path)?;
+        let meta = file.metadata()?;
+        let local = Self {
+            info: info.clone(),
+            path: path.to_owned(),
+            file: Mutex::new(file),
+            modified: meta.modified()?,
+        };
+        ensure!(meta.is_file() && meta.len() == info.size && local.stamp() == stamp);
+        Ok(Arc::new(local))
+    }
+    pub fn stamp(&self) -> u64 {
+        self.modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |t| t.as_micros() as u64)
     }
     pub fn read(&self, offset: u64) -> Result<Vec<u8>> {
         ensure!(offset < self.info.size);
@@ -218,6 +254,15 @@ impl Source {
             buf: Vec::new(),
             loop_bytes: None,
         }
+    }
+    /// The whole picture, scaled down to what a screen can show.
+    pub fn still(self, w: u32, h: u32) -> Result<image::RgbaImage> {
+        ensure!(self.post.info.kind() == Kind::Image && self.post.info.size <= 64 << 20);
+        let mut img = read_still(BufReader::new(self))?;
+        if img.width() > w || img.height() > h {
+            img = img.thumbnail(w, h);
+        }
+        Ok(img.into_rgba8())
     }
     pub fn save(mut self) -> Result<PathBuf> {
         let mut file = files::Incoming::new(
@@ -331,6 +376,23 @@ fn show(tx: &Frames, mut img: image::RgbaImage, swap: bool) -> bool {
             .resize(1280, 720, image::imageops::FilterType::Nearest)
             .into_rgba8();
     }
+    tx.send_blocking(texture(img, swap)).is_ok()
+}
+/// A picture kept from earlier.
+pub fn load_still(path: &Path) -> Result<image::RgbaImage> {
+    Ok(read_still(BufReader::new(File::open(path)?))?.into_rgba8())
+}
+pub fn save_still(img: &image::RgbaImage, path: &Path) -> Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let mut bytes = vec![];
+    let rgb = image::DynamicImage::from(img.clone()).into_rgb8();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 86).encode_image(&rgb)?;
+    std::fs::write(path, bytes)?;
+    Ok(())
+}
+pub fn texture(mut img: image::RgbaImage, swap: bool) -> Arc<gpui::RenderImage> {
     for p in img.as_mut().as_chunks_mut::<4>().0 {
         if swap {
             p.swap(0, 2);
@@ -338,8 +400,7 @@ fn show(tx: &Frames, mut img: image::RgbaImage, swap: bool) -> bool {
             p[3] = 255;
         }
     }
-    tx.send_blocking(Arc::new(gpui::RenderImage::new([image::Frame::new(img)])))
-        .is_ok()
+    Arc::new(gpui::RenderImage::new([image::Frame::new(img)]))
 }
 extern "C" fn emit(user: *mut c_void, p: *const u8, w: u32, h: u32, ts: i64) -> i32 {
     // The source reader calls this on the playback worker while its buffer is locked.
@@ -425,9 +486,7 @@ impl Source {
                 );
             }
             Kind::Image => {
-                ensure!(self.post.info.size <= 64 << 20);
-                let img = read_still(BufReader::new(self))?;
-                show(&tx, img.into_rgba8(), true);
+                let _ = tx.send_blocking(texture(self.still(2560, 1600)?, true));
             }
             Kind::Gif => {
                 use image::ImageDecoder;

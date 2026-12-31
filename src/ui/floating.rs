@@ -133,10 +133,10 @@ impl Mini {
         let main = self.main;
         row()
             .id(("mini-action", act as usize))
-            .h(px(32.))
-            .gap_1()
-            .px_2()
-            .rounded(px(8.))
+            .h(px(34.))
+            .gap(px(6.))
+            .px_3()
+            .rounded_full()
             .bg(rgb(color))
             .hover(move |s| s.bg(rgb(color).blend(rgba(0xffffff20))))
             .cursor_pointer()
@@ -227,7 +227,7 @@ impl Mini {
                                 name
                             },
                             12.,
-                            LILAC,
+                            SAND,
                         )
                         .truncate()
                         .min_w_0()
@@ -250,17 +250,17 @@ impl Mini {
                             .map(|t| format!("{:.1} ms", t.as_secs_f32() * 1000.))
                             .unwrap_or("—".into()),
                         if latency.is_some_and(|v| v.as_millis() > 60) {
-                            0xffb369
+                            ACCENT
                         } else {
                             INK
                         },
                     ))
-                    .child(metric("Mbps", fmt(|m| format!("{:.2}", m.mbps)), LILAC))
+                    .child(metric("Mbps", fmt(|m| format!("{:.2}", m.mbps)), SAND))
                     .child(metric(
                         "Dropped",
                         fmt(|m| m.dropped.to_string()),
                         if data.is_some_and(|m| m.dropped > 0) {
-                            0xffb369
+                            ACCENT
                         } else {
                             INK
                         },
@@ -342,7 +342,7 @@ impl Render for Mini {
                     Action::Mic,
                     if muted { "mute" } else { "mic" },
                     if muted { "Unmute" } else { "Mute" },
-                    if muted { 0x812e41 } else { RAISED },
+                    if muted { MUTED } else { RAISED },
                 ))
                 .child(self.control(
                     cx,
@@ -357,7 +357,7 @@ impl Render for Mini {
                     },
                     if r.deaf { RED } else { RAISED },
                 ))
-                .child(self.control(cx, Action::Leave, "hangup", "Leave", 0xb7354b));
+                .child(self.control(cx, Action::Leave, "hangup", "Leave", RED));
         }
         if self.pip {
             bottom = bottom
@@ -372,9 +372,9 @@ impl Render for Mini {
                     },
                     RAISED,
                 ))
-                .child(self.control(cx, Action::Stop, "stop", "Stop", 0x552535));
+                .child(self.control(cx, Action::Stop, "stop", "Stop", MUTED));
         } else if r.live.is_some() {
-            bottom = bottom.child(self.control(cx, Action::End, "stop", "Stop sharing", 0x552535));
+            bottom = bottom.child(self.control(cx, Action::End, "stop", "Stop sharing", MUTED));
         }
         col()
             .size_full()
@@ -399,7 +399,7 @@ impl Render for Mini {
                                 if r.paused {
                                     "Sharing paused"
                                 } else {
-                                    "Waiting for video…"
+                                    "Connecting to the picture…"
                                 },
                                 14.,
                                 GRAY,

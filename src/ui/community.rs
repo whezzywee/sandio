@@ -202,7 +202,7 @@ impl Room {
             .find(|d| peer_id(&d.key) == Some(id))?;
         Some((member, &device.name))
     }
-    fn mine(&self, id: PeerId) -> bool {
+    pub(super) fn mine(&self, id: PeerId) -> bool {
         self.by_id(id)
             .is_some_and(|m| m.key == peer::hex(&self.mesh.key))
     }
@@ -287,6 +287,7 @@ impl Room {
         (self.composer, self.attachment) =
             draft.unwrap_or_else(|| (input::new(cx, "Message this channel", ""), None));
         self.scroll = ScrollHandle::new();
+        self.away = false;
         self.scroll.scroll_to_bottom();
         if self.modal.is_none() && !self.on_stage() {
             self.composer.focus_handle(cx).focus(w, cx)
@@ -333,20 +334,6 @@ impl Room {
         self.mesh.voice_channel(self.voice.clone());
         self.sync_positions();
         self.close(w, cx)
-    }
-    pub(super) fn connection(&self) -> &'static str {
-        for kind in ["relay", "direct", "lan"] {
-            if self.members.values().any(|m| m.ip == kind) {
-                return route(kind);
-            }
-        }
-        if self.offline {
-            "Offline"
-        } else if self.dht {
-            "Online"
-        } else {
-            "Finding peers"
-        }
     }
     pub(super) fn save_relays(&mut self, w: &mut Window, cx: &mut Cx) {
         let keys: Vec<_> = self

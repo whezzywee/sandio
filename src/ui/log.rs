@@ -34,7 +34,18 @@ pub(super) fn random_id() -> Option<String> {
 }
 
 impl Feed {
-    fn merge(&mut self, page: peer::Messages, older: bool, me: &str, seq: &mut usize) -> usize {
+    /// The first page is here, even when it is empty.
+    pub fn ready(&self) -> bool {
+        self.loaded
+    }
+    fn merge(
+        &mut self,
+        page: peer::Messages,
+        older: bool,
+        me: &str,
+        seq: &mut usize,
+        mut shelf: Option<(Tag, &mut shelf::Shelf)>,
+    ) -> usize {
         let mut incoming = BTreeMap::new();
         for m in page.items {
             if peer::decode::<16>(&m.id).is_err()
@@ -83,10 +94,20 @@ impl Feed {
                 self.files.remove(id);
             }
             if data.deleted {
+                if let Some((tag, shelf)) = &mut shelf {
+                    shelf.forget(*tag, id)
+                }
                 data.body.clear();
                 data.media = None;
             }
             let media = data.media.take().map(|info| {
+                if own
+                    && !self.files.contains_key(id)
+                    && let Some((tag, shelf)) = &shelf
+                    && let Some(file) = shelf.find(*tag, id, &info)
+                {
+                    self.files.insert(id.clone(), file);
+                }
                 let local = self.files.get(id).filter(|f| f.info.id == info.id).cloned();
                 chat_media::Card::new(info, local)
             });
@@ -179,7 +200,7 @@ impl Room {
         }
         let key = (tag, page.channel.clone());
         let active = self.channel.as_ref() == Some(&key);
-        let stage = self.on_stage();
+        let stage = self.on_stage() && !self.side_chat;
         let feed = self.feeds.entry(key).or_default();
         if n.is_some() && n != feed.loading {
             return;
@@ -189,7 +210,13 @@ impl Room {
         if n.is_some() {
             feed.loading = None;
         }
-        let count = feed.merge(page, n.is_some(), &peer::hex(&self.mesh.key), &mut self.seq);
+        let count = feed.merge(
+            page,
+            n.is_some(),
+            &peer::hex(&self.mesh.key),
+            &mut self.seq,
+            Some((tag, &mut self.shelf)),
+        );
         if !active {
             feed.unread |= count > 0;
             feed.trim();
@@ -246,9 +273,11 @@ impl Room {
             return false;
         };
         let active = self.channel.as_ref() == Some(&key);
+        let tag = key.0;
         let feed = self.feeds.entry(key).or_default();
         self.seq += 1;
         let media = file.map(|file| {
+            self.shelf.remember(tag, &id, &file);
             feed.files.insert(id.clone(), file.clone());
             chat_media::Card::new(file.info.clone(), Some(file))
         });
@@ -423,17 +452,20 @@ mod tests {
     #[test]
     fn tail_updates_and_older_pages_stay_in_order() {
         let (mut feed, mut seq) = (Feed::default(), 0);
-        assert_eq!(feed.merge(all(10..20, true), false, &me(), &mut seq), 0);
-        assert_eq!(feed.merge(all(5..10, true), true, &me(), &mut seq), 0);
+        assert_eq!(
+            feed.merge(all(10..20, true), false, &me(), &mut seq, None),
+            0
+        );
+        assert_eq!(feed.merge(all(5..10, true), true, &me(), &mut seq, None), 0);
         assert!(feed.more);
         // The tail moves on by two and only carries what changed.
         let next = page(12..22, vec![message(20, "new"), message(21, "new")], true);
-        assert_eq!(feed.merge(next, false, &me(), &mut seq), 2);
+        assert_eq!(feed.merge(next, false, &me(), &mut seq, None), 2);
         assert_eq!(times(&feed), (5..22).collect::<Vec<_>>());
         let seqs: HashSet<_> = feed.lines.iter().map(|l| l.seq).collect();
         assert_eq!(seqs.len(), feed.lines.len());
         // Reaching the start turns the button off.
-        feed.merge(all(1..5, false), true, &me(), &mut seq);
+        feed.merge(all(1..5, false), true, &me(), &mut seq, None);
         assert!(!feed.more);
         assert_eq!(times(&feed), (1..22).collect::<Vec<_>>());
         feed.trim();
@@ -444,8 +476,8 @@ mod tests {
     #[test]
     fn a_gap_drops_lines_that_no_longer_touch_the_tail() {
         let (mut feed, mut seq) = (Feed::default(), 0);
-        feed.merge(all(1..5, false), false, &me(), &mut seq);
-        feed.merge(all(50..60, true), false, &me(), &mut seq);
+        feed.merge(all(1..5, false), false, &me(), &mut seq, None);
+        feed.merge(all(50..60, true), false, &me(), &mut seq, None);
         assert_eq!(times(&feed), (50..60).collect::<Vec<_>>());
         assert!(feed.more);
     }
@@ -453,7 +485,7 @@ mod tests {
     #[test]
     fn a_sent_line_becomes_its_log_entry_once() {
         let (mut feed, mut seq) = (Feed::default(), 7);
-        feed.merge(all(1..3, false), false, &me(), &mut seq);
+        feed.merge(all(1..3, false), false, &me(), &mut seq, None);
         let mut mine = message(9, "mine");
         mine.author = me();
         let mut waiting = message(8, "waiting");
@@ -466,14 +498,15 @@ mod tests {
                 page(1..4, vec![message(3, "hi")], false),
                 false,
                 &me(),
-                &mut seq
+                &mut seq,
+                None
             ),
             1
         );
         assert_eq!(times(&feed), [1, 2, 3, 9, 8]);
         let mut done = page(1..4, vec![mine], false);
         done.order.push(format!("{:032x}", 9));
-        assert_eq!(feed.merge(done, false, &me(), &mut seq), 0);
+        assert_eq!(feed.merge(done, false, &me(), &mut seq, None), 0);
         assert_eq!(times(&feed), [1, 2, 3, 9, 8]);
         assert!(feed.lines[3].delivery.is_none() && feed.lines[3].seq == 20);
         assert!(feed.lines[4].delivery.is_some());
@@ -482,13 +515,19 @@ mod tests {
     #[test]
     fn edits_deletions_and_bad_records() {
         let (mut feed, mut seq) = (Feed::default(), 0);
-        feed.merge(all(1..4, false), false, &me(), &mut seq);
+        feed.merge(all(1..4, false), false, &me(), &mut seq, None);
         let mut edit = message(2, "changed");
         edit.edited = true;
         let mut gone = message(3, "must vanish");
         gone.deleted = true;
         assert_eq!(
-            feed.merge(page(1..4, vec![edit, gone], false), false, &me(), &mut seq),
+            feed.merge(
+                page(1..4, vec![edit, gone], false),
+                false,
+                &me(),
+                &mut seq,
+                None
+            ),
             0
         );
         assert_eq!(feed.lines[1].data.body, "changed");
@@ -496,7 +535,13 @@ mod tests {
         let mut bad = message(4, "x");
         bad.author = "nope".into();
         let huge = message(5, &"x".repeat(8193));
-        feed.merge(page(1..6, vec![bad, huge], false), false, &me(), &mut seq);
+        feed.merge(
+            page(1..6, vec![bad, huge], false),
+            false,
+            &me(),
+            &mut seq,
+            None,
+        );
         assert_eq!(times(&feed), [1, 2, 3]);
     }
 }

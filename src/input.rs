@@ -562,7 +562,7 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), rgb(0x9497a9).into())
+            (input.placeholder.clone(), rgb(0x8d8896).into())
         } else {
             (content, style.color)
         };
@@ -618,7 +618,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    rgb(0x6d8dff),
+                    rgb(0xffab6e),
                 )),
             )
         } else {
@@ -634,7 +634,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0x5b7cff66),
+                    rgba(0xffab6e4d),
                 )),
                 None,
             )

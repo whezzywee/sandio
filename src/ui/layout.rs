@@ -1,40 +1,150 @@
 use super::*;
 
 impl Room {
-    pub(super) fn welcome(&self, w: &Window, cx: &mut Cx) -> Div {
-        let join = self.join_tab;
-        let mut tabs = row().w_full().p_1().bg(rgb(SIDE)).rounded_lg().gap_1();
-        for (key, label, on) in [
-            ("join-tab", "Join a room", true),
-            ("create-tab", "Create a room", false),
-        ] {
+    pub(super) fn bar(&self, cx: &mut Cx) -> Div {
+        let busy = self.joined || self.live.is_some();
+        let mut tabs = row()
+            .id("room-tabs")
+            .h_full()
+            .min_w_0()
+            .gap_1()
+            .overflow_x_scroll();
+        for (i, r) in self.config.rooms.iter().enumerate() {
+            let on = i == self.config.active;
+            let sure = format!("tab-{i}");
             tabs = tabs.child(
-                button(
-                    key,
-                    "",
-                    label,
-                    if join == on { RAISED } else { SIDE },
-                    cx,
-                    move |v, w, cx| {
-                        v.join_tab = on;
-                        if on {
-                            v.code.focus_handle(cx).focus(w, cx)
+                row()
+                    .id(("tab", i))
+                    .flex_none()
+                    .relative()
+                    .h(px(36.))
+                    .max_w(px(200.))
+                    .pl(px(6.))
+                    .pr_3()
+                    .gap_2()
+                    .rounded(px(12.))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(rgb(PANEL)))
+                    .hover(|s| s.bg(rgb(PANEL)))
+                    .child(tile(&r.name, 25.))
+                    .child(
+                        text(r.name.clone(), 13., if on { INK } else { GRAY })
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        if i == v.config.active {
+                            if v.on_stage() {
+                                v.chat(w, cx)
+                            }
+                        } else if busy && v.sure.as_ref() != Some(&sure) {
+                            v.sure = Some(sure.clone());
+                            v.notify("Switching rooms ends your call. Click again to switch.", cx)
                         } else {
-                            v.name.focus_handle(cx).focus(w, cx)
+                            v.sure = None;
+                            v.config.active = i;
+                            v.switch(w, cx)
+                        }
+                        cx.notify()
+                    })),
+            );
+        }
+        let rooms = !self.config.rooms.is_empty();
+        let mut b = row()
+            .h(px(48.))
+            .flex_none()
+            .pl_4()
+            .child(
+                row()
+                    .h_full()
+                    .pr_3()
+                    .gap_2()
+                    .flex_none()
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(mark(21.))
+                    .when(!rooms, |d| d.child(title("Sandio", 14.))),
+            )
+            .when(rooms, |d| {
+                d.child(tabs).child(
+                    round(
+                        "add-room",
+                        "plus",
+                        "Add a room",
+                        32.,
+                        (BASE, GRAY),
+                        cx,
+                        |v, w, cx| v.show(Panel::Rooms, w, cx),
+                    )
+                    .ml_1(),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(70.))
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag),
+            );
+        if self.config.lan_updates
+            && let Some(version) = self.mesh.updates.available()
+        {
+            b = b.child(
+                button(
+                    "restart-update",
+                    "download",
+                    &format!("Restart for {version}"),
+                    ACCENT,
+                    cx,
+                    |v, _, cx| {
+                        if v.joined
+                            || v.live.is_some()
+                            || v.watch.is_some()
+                            || v.playing.is_some()
+                            || v.saving.is_some()
+                            || v.preparing
+                            || !v.transfers.is_empty()
+                        {
+                            v.notify("Finish calls, streams and transfers before restarting.", cx);
+                        } else if v.mesh.updates.restart().is_ok() {
+                            cx.quit();
+                        } else {
+                            v.notify("Update failed. Close Sandio and run the installer.", cx);
                         }
                     },
                 )
-                .flex_1(),
+                .h(px(30.))
+                .mr_2(),
             );
         }
+        for id in ["min", "max", "close"] {
+            b = b.child(
+                row()
+                    .id(id)
+                    .h_full()
+                    .w(px(46.))
+                    .justify_center()
+                    .hover(move |s| s.bg(rgb(if id == "close" { RED } else { PANEL })))
+                    .child(icon(id, 16., GRAY))
+                    .on_click(move |_, w, cx| match id {
+                        "min" => w.minimize_window(),
+                        "max" => w.zoom_window(),
+                        _ => cx.quit(),
+                    }),
+            )
+        }
+        b
+    }
+    pub(super) fn welcome(&self, w: &Window, cx: &mut Cx) -> Div {
+        let join = self.join_tab;
         let sky = div()
             .relative()
-            .w(relative(0.44))
+            .w(relative(0.46))
             .h_full()
-            .overflow_hidden()
             .child(
                 img(self.art.clone())
                     .size_full()
+                    .rounded(px(20.))
                     .object_fit(ObjectFit::Cover),
             )
             .child(
@@ -42,28 +152,29 @@ impl Room {
                     .absolute()
                     .inset_0()
                     .p_8()
-                    .child(row().gap_2().child(mark(38.)).child(title("Sandio", 32.)))
-                    .child(title("Your room.", 37.).mt_8().line_height(px(43.)))
-                    .child(title("Your people.", 37.).line_height(px(43.)))
+                    .child(row().gap_2().child(mark(34.)).child(title("Sandio", 27.)))
                     .child(div().flex_1())
-                    .child(row().gap_2().child(icon("wifi", 18., LILAC)).child(text(
-                        "Online or at home · No account needed",
-                        14.,
-                        INK,
-                    ))),
+                    .child(title("Your room.", 42.).line_height(px(48.)))
+                    .child(title("Your people.", 42.).line_height(px(48.)))
+                    .child(
+                        text(
+                            "Talk, share screens and send files straight between your devices. No account, no server.",
+                            15.,
+                            INK,
+                        )
+                        .mt_3()
+                        .max_w(px(340.)),
+                    ),
             );
         let profile = div()
             .relative()
-            .h(px(129.))
+            .h(px(134.))
             .flex_none()
-            .child(
-                div()
-                    .relative()
-                    .rounded(px(14.))
-                    .overflow_hidden()
-                    .h(px(94.))
-                    .child(self.cover("welcome-cover", Some(&self.mine.cover))),
-            )
+            .child(div().relative().h(px(98.)).child(self.cover(
+                "welcome-cover",
+                Some(&self.mine.cover),
+                16.,
+            )))
             .child(
                 row()
                     .absolute()
@@ -77,7 +188,7 @@ impl Room {
             .child(
                 button(
                     "welcome-avatar",
-                    "gear",
+                    "pencil",
                     "Edit profile",
                     SIDE,
                     cx,
@@ -90,44 +201,55 @@ impl Room {
             );
         let form = col()
             .w_full()
-            .max_w(px(418.))
+            .max_w(px(400.))
             .gap_3()
             .child(profile)
-            .child(title("Display name", 14.))
+            .child(text("Your name", 13., GRAY))
             .child(entry(&self.name, w, cx))
-            .child(tabs.mt_1())
-            .when(join, |d| {
-                d.child(title("Room code", 14.))
-                    .child(entry(&self.code, w, cx))
-            })
+            .child(
+                segments(
+                    "welcome-tabs",
+                    &[("right", "Join a room"), ("plus", "Create a room")],
+                    usize::from(!join),
+                    cx,
+                    |v, i, w, cx| {
+                        v.join_tab = i == 0;
+                        let field = if i == 0 { &v.code } else { &v.name };
+                        field.focus_handle(cx).focus(w, cx)
+                    },
+                )
+                .bg(rgb(SIDE))
+                .mt_2(),
+            )
+            .when(join, |d| d.child(entry(&self.code, w, cx)))
             .child(text(
                 if join {
-                    "Get the code from Invite people on the other PC."
+                    "Your friend finds the code under Invite people."
                 } else {
-                    "We’ll give you a private code to share with your friends."
+                    "You’ll get a private code to share with your friends."
                 },
-                14.,
+                13.5,
                 GRAY,
             ))
             .child(
                 button(
                     "continue",
-                    if join { "right" } else { "plus" },
+                    "",
                     if join { "Join room" } else { "Create room" },
-                    BLUE,
+                    ACCENT,
                     cx,
                     move |v, w, cx| v.enter(join, w, cx),
                 )
                 .h(px(46.))
                 .mt_1(),
             );
-        row().flex_1().min_h_0().child(sky).child(
-            row()
-                .flex_1()
-                .justify_center()
-                .px_6()
-                .child(self.enter_panel(("form", self.join_tab as usize), form)),
-        )
+        row()
+            .flex_1()
+            .min_h_0()
+            .p_2()
+            .pt_0()
+            .child(sky)
+            .child(row().flex_1().justify_center().px_6().child(form))
     }
     pub(super) fn show_person(&mut self, id: Option<PeerId>, w: &mut Window, cx: &mut Cx) {
         self.selected = id;
@@ -142,520 +264,556 @@ impl Room {
             cx,
         );
     }
+    /// What the connection is doing, in words. The flag says it is still busy.
+    pub(super) fn presence(&self) -> (String, u32, bool) {
+        let state = self.community().map_or("", |r| r.state.as_str());
+        let friends = self.open().is_some_and(|r| r.members.len() > 1);
+        let online = self.online();
+        if self.offline {
+            return ("Reconnecting…".into(), SAND, true);
+        }
+        match state {
+            "open" => {}
+            "pending" => return ("Waiting for approval…".into(), SAND, true),
+            "legacy" => return ("Needs an upgrade".into(), GRAY, false),
+            "removed" | "failed" => return ("Not connected".into(), GRAY, false),
+            _ => return ("Connecting…".into(), SAND, true),
+        }
+        if online < 2 && !self.dht && self.addresses.is_empty() {
+            ("No network".into(), ROSE, false)
+        } else if online < 2 && friends && self.searching() {
+            ("Finding your friends…".into(), SAND, true)
+        } else if online < 2 {
+            ("Only you online".into(), GRAY, false)
+        } else {
+            (format!("{online} online"), GREEN, false)
+        }
+    }
+    /// Finding people takes a few seconds. After that, nobody is likely to be there.
+    pub(super) fn searching(&self) -> bool {
+        self.since.elapsed() < Duration::from_secs(25)
+    }
     fn person(&self, id: PeerId, m: &Member, cx: &mut Cx) -> impl IntoElement {
         let speaking = self.talking.contains(&Some(id)) && m.voice && !m.muted;
-        let elsewhere = (m.voice && !self.same_voice(id))
+        let channel = m
+            .voice
             .then(|| self.voices.get(&id))
             .flatten()
             .and_then(|v| self.open()?.channels.iter().find(|c| c.id == *v))
-            .map(|c| format!("In {}", c.name));
-        let state: SharedString = if let Some(channel) = elsewhere {
-            channel.into()
+            .map(|c| c.name.clone());
+        let (state, color) = if m.live.is_some() {
+            ("Sharing a screen".to_owned(), SAND)
         } else if m.voice && self.config.spatial.volume(id) == 0 {
-            "Muted for you".into()
-        } else if !m.voice {
-            self.role_of(id)
-                .map_or("Online".into(), |r| format!("Online · {r}").into())
-        } else if m.muted {
-            "Muted".into()
+            ("Muted for you".into(), GRAY)
         } else if speaking {
-            "Speaking".into()
+            ("Speaking".into(), GREEN)
+        } else if let Some(channel) = channel {
+            (format!("In {channel}"), GRAY)
         } else {
-            "In voice".into()
+            ("Online".into(), GRAY)
         };
-        let main = row()
-            .id(("member", id as usize))
-            .flex_1()
-            .min_w_0()
-            .gap_2()
+        row()
+            .id(("person", id as usize))
+            .h(px(50.))
+            .px_2()
+            .gap(px(10.))
+            .rounded(px(12.))
             .cursor_pointer()
-            .child(self.avatar(Some(id), &m.name, 41., speaking))
+            .hover(|s| s.bg(rgb(PANEL)))
+            .child(self.faced(Some(id), &m.name, 36., speaking, true))
             .child(
                 col()
                     .flex_1()
                     .min_w_0()
-                    .child(title(m.name.clone(), 14.).truncate())
                     .child(
                         row()
-                            .gap_1()
-                            .child(dot(if m.muted && m.voice { GRAY } else { GREEN }))
-                            .child(text(state, 12., if speaking { GREEN } else { GRAY })),
-                    ),
+                            .gap(px(6.))
+                            .child(title(m.name.clone(), 14.).min_w_0().truncate())
+                            .children(self.role_of(id).map(|r| chip(r, SAND))),
+                    )
+                    .child(text(state, 12., color).truncate()),
             )
-            .on_click(cx.listener(move |v, _, w, cx| {
-                v.show_person(Some(id), w, cx);
-                cx.notify()
-            }));
-        row()
-            .id(("person", id as usize))
-            .h(px(54.))
-            .px_1()
-            .rounded_lg()
-            .when(speaking, |d| {
-                d.bg(linear_gradient(
-                    90.,
-                    linear_color_stop(rgb(0x19322e), 0.),
-                    linear_color_stop(rgb(0x141e23), 1.),
-                ))
-            })
-            .hover(|s| s.bg(rgb(PANEL)))
-            .child(main)
-            .when(self.viewing && self.watch == Some(id), |r| {
-                r.child(text("Watching", 12., GREEN).px_2())
-            })
             .when(m.live.is_some() && self.watch != Some(id), |r| {
                 r.child(
                     button(
                         ("watch", id as usize),
                         "",
                         "Watch",
-                        BLUE,
+                        ACCENT,
                         cx,
-                        move |v, w, cx| v.start_watch(id, w, cx),
+                        move |v, w, cx| {
+                            v.start_watch(id, w, cx);
+                            cx.stop_propagation()
+                        },
                     )
                     .h(px(28.))
-                    .px_2(),
+                    .px(px(10.)),
                 )
             })
-            .when(
-                speaking && m.live.is_none() && !self.config.reduce_motion,
-                |r| r.child(equalizer(id as usize)),
-            )
-            .when(
-                m.voice && m.live.is_none() && (!speaking || self.config.reduce_motion),
-                |r| {
-                    r.child(icon(
-                        if m.muted { "mute" } else { "mic" },
-                        16.,
-                        if speaking { GREEN } else { GRAY },
-                    ))
-                },
+            .on_click(cx.listener(move |v, _, w, cx| {
+                v.show_person(Some(id), w, cx);
+                cx.notify()
+            }))
+    }
+    /// An avatar with a dot that says whether they are here.
+    pub(super) fn faced(
+        &self,
+        id: Option<PeerId>,
+        name: &str,
+        n: f32,
+        speaking: bool,
+        here: bool,
+    ) -> Div {
+        div()
+            .relative()
+            .flex_none()
+            .child(self.avatar(id, name, n, speaking))
+            .child(
+                div()
+                    .absolute()
+                    .right(px(-1.))
+                    .bottom(px(-1.))
+                    .size(px(12.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(rgb(SIDE))
+                    .bg(rgb(if here { GREEN } else { 0x5b5766 })),
             )
     }
-    pub(super) fn sidebar(&self, cx: &mut Cx) -> Div {
-        let name = self.config.room().unwrap().name.clone();
-        // Nobody is visible until this PC is a member itself.
-        let open = self.open().is_some();
+    fn section(label: String) -> Div {
+        text(label, 12., GRAY)
+            .font_weight(FontWeight::SEMIBOLD)
+            .px_2()
+            .mt_3()
+            .mb_1()
+    }
+    /// Everyone in the room, here or not.
+    pub(super) fn people_panel(&self, cx: &mut Cx) -> Div {
         let away = self.offline_members();
         let here: Vec<_> = self
             .members
             .iter()
             .filter(|(id, _)| !self.beside_pc(**id))
             .collect();
-        let mut people = div()
+        let mut list = div()
             .id("people")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .child(self.channel_list(cx))
+            .child(Self::section(format!("Online · {}", self.online())))
             .child(
                 row()
-                    .mt_4()
-                    .mb_1()
+                    .id("me-row")
+                    .h(px(50.))
                     .px_2()
+                    .gap(px(10.))
+                    .rounded(px(12.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(PANEL)))
+                    .child(self.faced(None, "", 36., self.speaking_self(), true))
                     .child(
-                        text(
-                            if open {
-                                format!("PEOPLE   {}", self.online())
-                            } else {
-                                "CONNECTION".into()
-                            },
-                            12.,
-                            GRAY,
-                        )
-                        .font_weight(FontWeight::BOLD),
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(title(self.config.name.clone(), 14.).truncate())
+                            .child(text("You", 12., GRAY)),
                     )
-                    .child(div().flex_1())
-                    .child(icon("wifi", 15., if self.offline { RED } else { GREEN }))
-                    .child(text(format!(" {}", self.connection()), 12., GRAY)),
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        v.show_person(None, w, cx);
+                        cx.notify()
+                    })),
             );
-        let alone = here.is_empty();
         for (&id, m) in here {
-            people = people
+            list = list
                 .child(self.enter_panel(("new-person", id), div().child(self.person(id, m, cx))))
         }
-        if open && alone {
-            people = people.child(
-                text("Nobody else is here right now", 13., GRAY)
+        if away.is_empty() && self.members.is_empty() {
+            list = list.child(
+                text("Friends you invite show up here.", 13., GRAY)
                     .px_2()
                     .mt_2(),
-            )
+            );
         }
         if !away.is_empty() {
-            people = people.child(
-                text(format!("OFFLINE   {}", away.len()), 12., GRAY)
-                    .font_weight(FontWeight::BOLD)
-                    .px_2()
-                    .mt_3()
-                    .mb_1(),
+            let (label, _, busy) = self.presence();
+            list = list.child(
+                row()
+                    .gap_2()
+                    .child(Self::section(format!("Offline · {}", away.len())))
+                    .when(busy, |d| {
+                        d.child(
+                            row()
+                                .mt_2()
+                                .gap(px(5.))
+                                .child(spinner("people-busy", 13., SAND))
+                                .child(text(
+                                    if label.starts_with("Finding") {
+                                        "Looking…"
+                                    } else {
+                                        "Connecting…"
+                                    },
+                                    12.,
+                                    SAND,
+                                )),
+                        )
+                    }),
             );
         }
         for (id, m) in away {
-            people = people.child(
+            list = list.child(
                 row()
                     .id(("away", id as usize))
                     .h(px(44.))
-                    .px_1()
-                    .gap_2()
-                    .rounded_lg()
+                    .px_2()
+                    .gap(px(10.))
+                    .rounded(px(12.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(PANEL)))
-                    .child(
-                        div()
-                            .opacity(0.5)
-                            .child(self.avatar(Some(id), &m.name, 34., false)),
-                    )
-                    .child(
-                        text(m.name.clone(), 14., GRAY)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .children(self.role_of(id).map(|r| text(r, 12., GRAY)))
+                    .opacity(0.6)
+                    .hover(|s| s.bg(rgb(PANEL)).opacity(1.))
+                    .child(self.faced(Some(id), &m.name, 34., false, false))
+                    .child(text(m.name.clone(), 14., INK).flex_1().min_w_0().truncate())
+                    .children(self.role_of(id).map(|r| chip(r, GRAY)))
                     .on_click(cx.listener(move |v, _, w, cx| {
                         v.show_person(Some(id), w, cx);
                         cx.notify()
                     })),
             )
         }
-        let me = row()
-            .id("my-profile")
+        island().w(px(244.)).flex_none().p_2().child(list).child(
+            button(
+                "invite",
+                "invite",
+                "Invite people",
+                PANEL,
+                cx,
+                |v, w, cx| v.show(Panel::Invite, w, cx),
+            )
+            .mt_2()
+            .h(px(40.)),
+        )
+    }
+    pub(super) fn speaking_self(&self) -> bool {
+        self.talking.contains(&None) && !self.muted && !self.deaf
+    }
+    pub(super) fn sidebar(&self, cx: &mut Cx) -> Div {
+        let name = self.config.room().unwrap().name.clone();
+        let (status, color, busy) = self.presence();
+        let head = row()
+            .id("room-menu")
+            .p_2()
+            .gap(px(10.))
+            .rounded(px(12.))
             .cursor_pointer()
-            .gap_2()
-            .flex_1()
-            .min_w_0()
-            .child(self.avatar(
-                None,
-                "",
-                42.,
-                self.talking.contains(&None) && !self.muted && !self.deaf,
+            .hover(|s| s.bg(rgb(PANEL)))
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(1.))
+                    .child(title(name, 17.).truncate())
+                    .child(
+                        row()
+                            .gap(px(6.))
+                            .when(busy, |d| d.child(spinner("side-busy", 13., color)))
+                            .when(!busy, |d| d.child(dot(color).size(px(7.))))
+                            .child(text(status, 12.5, color)),
+                    ),
+            )
+            .child(icon("chevron", 17., GRAY))
+            .on_click(
+                cx.listener(|v, e: &ClickEvent, w, cx| v.open_room_menu(e.position(), w, cx)),
+            );
+        let muted = self.muted || self.deaf;
+        let me = row()
+            .p_2()
+            .gap(px(4.))
+            .rounded(px(14.))
+            .bg(rgb(PANEL))
+            .child(
+                row()
+                    .id("my-profile")
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(9.))
+                    .cursor_pointer()
+                    .tooltip(tip("Edit profile"))
+                    .child(self.avatar(None, "", 36., self.speaking_self()))
+                    .child(title(self.config.name.clone(), 14.).min_w_0().truncate())
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        v.show_person(None, w, cx);
+                        cx.notify()
+                    })),
+            )
+            .child(round(
+                "my-mic",
+                if muted { "mute" } else { "mic" },
+                if muted { "Unmute" } else { "Mute" },
+                32.,
+                if muted { (MUTED, ROSE) } else { (PANEL, INK) },
+                cx,
+                Self::toggle_mic,
             ))
+            .child(round(
+                "my-deaf",
+                if self.deaf { "deaf" } else { "headphones" },
+                if self.deaf {
+                    "Hear others again"
+                } else {
+                    "Stop hearing others"
+                },
+                32.,
+                if self.deaf {
+                    (MUTED, ROSE)
+                } else {
+                    (PANEL, INK)
+                },
+                cx,
+                Self::deafen,
+            ))
+            .child(round(
+                "prefs",
+                "gear",
+                "Settings",
+                32.,
+                (PANEL, INK),
+                cx,
+                |v, w, cx| v.show(Panel::Settings, w, cx),
+            ));
+        let mut side = island()
+            .w(px(256.))
+            .flex_none()
+            .p_2()
+            .gap_1()
+            .child(head)
+            .child(
+                div()
+                    .id("channels")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.channel_list(cx)),
+            );
+        if self.joined && !self.on_stage() {
+            side = side.child(self.enter_panel("voice-dock", self.voice_dock(cx)))
+        }
+        side.child(me)
+    }
+    pub(super) fn header(&self, cx: &mut Cx) -> Div {
+        let channel = self.text_channel();
+        let voice = self
+            .voice_choice()
+            .map(|c| (c.name.clone(), self.in_voice(&c.id)));
+        let bar = row()
+            .h(px(58.))
+            .flex_none()
+            .gap(px(6.))
+            .pl_4()
+            .pr_3()
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .child(icon("hash", 20., GRAY))
+            .child(
+                title(channel.map_or(String::new(), |c| c.name.clone()), 16.)
+                    .min_w_0()
+                    .truncate(),
+            )
+            .when(channel.is_some_and(|c| c.locked), |r| {
+                r.child(icon("lock", 15., GRAY))
+            })
+            .child(div().flex_1());
+        bar.when(!self.joined && self.incoming.is_none(), |d| {
+            d.when_some(voice, |d, (_, count)| {
+                d.child(
+                    button(
+                        "join-call",
+                        "headphones",
+                        &if count > 0 {
+                            format!("Join voice · {count}")
+                        } else {
+                            "Join voice".into()
+                        },
+                        if count > 0 { GREEN } else { PANEL },
+                        cx,
+                        Self::toggle_voice,
+                    )
+                    .rounded_full(),
+                )
+            })
+        })
+        .when(
+            self.outgoing.is_empty()
+                && self.incoming.is_none()
+                && self.members.values().any(|m| self.callable(m)),
+            |d| {
+                d.child(round(
+                    "call-room",
+                    "phone",
+                    "Ring everyone",
+                    36.,
+                    (PANEL, INK),
+                    cx,
+                    |v, w, cx| v.call(None, w, cx),
+                ))
+            },
+        )
+        .when(self.live.is_none(), |d| {
+            d.child(round(
+                "share",
+                "screen",
+                "Share your screen",
+                36.,
+                (PANEL, INK),
+                cx,
+                |v, w, cx| v.show(Panel::Share, w, cx),
+            ))
+        })
+        .child(round(
+            "inbox",
+            "folder",
+            "Received files",
+            36.,
+            (PANEL, INK),
+            cx,
+            Self::inbox,
+        ))
+        .child(round(
+            "people-toggle",
+            "users",
+            if self.people_open {
+                "Hide people"
+            } else {
+                "Show people"
+            },
+            36.,
+            if self.people_open {
+                (RAISED, SAND)
+            } else {
+                (PANEL, INK)
+            },
+            cx,
+            |v, _, _| v.people_open = !v.people_open,
+        ))
+    }
+    fn attached(&self, path: &std::path::Path, cx: &mut Cx) -> Div {
+        let kind = crate::attachment::kind(path);
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let small = path.metadata().is_ok_and(|m| m.len() < 20 << 20);
+        let art = if small && kind == Some(crate::attachment::Kind::Image) {
+            img(path.to_owned())
+                .size(px(58.))
+                .rounded(px(10.))
+                .object_fit(ObjectFit::Cover)
+                .into_any_element()
+        } else {
+            badge_icon(if kind.is_some() { "play" } else { "file" }, 58., SAND).into_any_element()
+        };
+        row()
+            .p_2()
+            .gap_3()
+            .rounded(px(14.))
+            .bg(rgb(SIDE))
+            .child(art)
             .child(
                 col()
                     .min_w_0()
                     .flex_1()
-                    .child(title(self.config.name.clone(), 14.).truncate())
-                    .child(
-                        row()
-                            .gap_1()
-                            .child(dot(if self.port_busy { RED } else { GREEN }))
-                            .child(text("Edit profile", 12., GRAY)),
-                    ),
-            )
-            .on_click(cx.listener(|v, _, w, cx| {
-                v.show_person(None, w, cx);
-                cx.notify()
-            }));
-        let mut side = col()
-            .w(px(254.))
-            .flex_none()
-            .bg(rgb(SIDE))
-            .px_3()
-            .pb_3()
-            .gap_1()
-            .child(
-                row()
-                    .id("rooms")
-                    .my_2()
-                    .h(px(46.))
-                    .px_2()
-                    .gap_2()
-                    .rounded_lg()
-                    .hover(|s| s.bg(rgb(PANEL)))
-                    .cursor_pointer()
-                    .child(
-                        row()
-                            .size(px(32.))
-                            .bg(rgb(0x2b2c51))
-                            .justify_center()
-                            .rounded_lg()
-                            .child(mark(22.)),
-                    )
-                    .child(title(name, 17.).truncate().flex_1())
-                    .child(icon("chevron", 16., GRAY))
-                    .on_click(cx.listener(|v, _, w, cx| {
-                        v.show(Panel::Rooms, w, cx);
-                        cx.notify()
-                    })),
-            )
-            .when(open, |d| {
-                d.child(button(
-                    "invite",
-                    "invite",
-                    "Invite people",
-                    RAISED,
-                    cx,
-                    |v, w, cx| v.show(Panel::Invite, w, cx),
-                ))
-            })
-            .child(people)
-            .child(
-                button("inbox", "folder", "Received files", SIDE, cx, Self::inbox).justify_start(),
-            )
-            .when(!self.on_stage() || !self.joined, |side| {
-                side.child(
-                    button(
-                        "sound-open",
-                        "radar",
-                        "Spatial audio",
-                        if self.config.spatial.enabled {
-                            0x25294b
+                    .child(title(name, 14.).truncate().text_ellipsis_middle())
+                    .child(text(
+                        if kind.is_some() {
+                            "Plays from this PC. Others can save the original."
                         } else {
-                            SIDE
+                            "Offered to everyone who is online now."
                         },
-                        cx,
-                        |v, w, cx| v.show(Panel::Spatial, w, cx),
-                    )
-                    .justify_start(),
-                )
-            });
-        if self.joined && !self.on_stage() {
-            side = side.child(self.enter_panel("voice-dock", self.voice_dock(cx)))
-        }
-        side.child(
-            row()
-                .mt_1()
-                .p_2()
-                .rounded_lg()
-                .bg(rgb(PANEL))
-                .child(me)
-                .child(button("prefs", "gear", "", PANEL, cx, |v, w, cx| {
-                    v.show(Panel::Settings, w, cx)
-                })),
-        )
-    }
-    pub(super) fn header(&self, cx: &mut Cx) -> Div {
-        let voice = self
-            .voice_choice()
-            .map(|c| (c.name.clone(), self.in_voice(&c.id)));
-        let count = voice.as_ref().map_or(0, |v| v.1);
-        let mut bar = row()
-            .h(px(64.))
-            .flex_none()
-            .gap_2()
-            .px_4()
-            .border_b_1()
-            .border_color(rgb(LINE));
-        if self.on_stage() {
-            bar = bar
-                .bg(rgb(SIDE))
-                .child(
-                    row()
-                        .size(px(36.))
-                        .rounded_full()
-                        .justify_center()
-                        .bg(rgb(0x193731))
-                        .child(icon("signal", 19., GREEN)),
-                )
-                .child(
-                    col()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            title(
-                                voice.as_ref().map_or("Room call".into(), |v| v.0.clone()),
-                                17.,
-                            )
-                            .truncate(),
-                        )
-                        .child(text(
-                            format!("{count} in voice   ·   {}", self.voice_time()),
-                            13.,
-                            GREEN,
-                        )),
-                );
-        } else {
-            bar = bar
-                .child(
-                    row()
-                        .size(px(33.))
-                        .justify_center()
-                        .rounded(px(11.))
-                        .bg(rgb(0x2b2c51))
-                        .child(icon("hash", 19., LILAC)),
-                )
-                .child(
-                    title(
-                        self.text_channel()
-                            .map_or(String::new(), |c| c.name.clone()),
-                        17.,
-                    )
-                    .truncate(),
-                )
-                .when(self.text_channel().is_some_and(|c| c.locked), |r| {
-                    r.child(icon("lock", 15., GRAY))
-                })
-                .when(self.online() > 1, |r| {
-                    r.child(row().gap_1().ml_2().child(dot(GREEN)).child(text(
-                        format!("{} online", self.online()),
-                        12.,
+                        12.5,
                         GRAY,
-                    )))
-                })
-                .child(div().flex_1());
-            if self.joined {
-                bar = bar.child(button(
-                    "show-call",
-                    "headphones",
-                    "Back to call",
-                    BLUE,
-                    cx,
-                    |v, w, cx| {
-                        v.collapsed = false;
-                        v.neutral.focus(w, cx);
-                    },
-                ));
-            } else if self.incoming.is_none() && voice.is_some() {
-                let label = if count > 0 {
-                    format!("Join voice ({count})")
-                } else {
-                    "Join voice".into()
-                };
-                bar = bar
-                    .child(
-                        button("join-call", "mic", &label, BLUE, cx, Self::toggle_voice)
-                            .rounded_r_none(),
-                    )
-                    .child(
-                        self.arrow("join-devices", true, false, BLUE, cx)
-                            .ml(px(-8.)),
-                    );
-            }
-        }
-        if self.outgoing.is_empty()
-            && self.incoming.is_none()
-            && voice.is_some()
-            && self.members.values().any(|m| self.callable(m))
-        {
-            bar = bar.child(button(
-                "call-room",
-                "phone",
-                "Call room",
-                RAISED,
+                    )),
+            )
+            .child(round(
+                "clear-file",
+                "close",
+                "Remove",
+                32.,
+                (SIDE, GRAY),
                 cx,
-                |v, w, cx| v.call(None, w, cx),
-            ));
-        }
-        if self.on_stage() {
-            bar.child(button(
-                "game-overlay",
-                "pop",
-                "Overlay",
-                RAISED,
-                cx,
-                Self::pop_out,
+                |v, _, _| v.attachment = None,
             ))
-            .child(self.chat_button(cx))
-        } else {
-            bar.when(self.live.is_none(), |r| {
-                r.child(
-                    button("share", "screen", "Share screen", RAISED, cx, |v, w, cx| {
-                        v.show(Panel::Share, w, cx)
-                    })
-                    .rounded_r_none(),
-                )
-                .child(
-                    self.arrow("chat-sources", false, false, RAISED, cx)
-                        .ml(px(-8.)),
-                )
-            })
-        }
     }
     pub(super) fn compose(&self, w: &Window, cx: &mut Cx) -> Div {
-        if !self.writable() {
-            return row()
-                .mx_5()
-                .mb_5()
-                .mt_2()
-                .p_3()
-                .gap_2()
-                .flex_none()
-                .rounded(px(13.))
-                .bg(rgb(PANEL))
-                .child(icon("lock", 16., GRAY))
-                .child(text("Only moderators and up can write here.", 14., GRAY));
-        }
-        let mut box_ = col()
-            .mx_5()
-            .mb_5()
-            .mt_2()
+        let shell = col()
+            .mx_3()
+            .mb_3()
+            .mt_1()
             .flex_none()
-            .p_2()
-            .gap_2()
-            .bg(rgb(PANEL))
-            .border_1()
-            .border_color(rgb(if self.composer.focus_handle(cx).is_focused(w) {
-                0x555a85
-            } else {
-                LINE
-            }))
-            .rounded(px(13.));
-        if self.preparing {
-            box_ = box_.child(text("Preparing media preview…", 13., LILAC).px_2());
-        }
-        if let Some(path) = &self.attachment {
-            let name = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            box_ = box_.child(
-                self.enter_panel(
-                    "attached",
-                    row()
-                        .bg(rgb(SIDE))
-                        .rounded_lg()
-                        .gap_3()
-                        .p_2()
-                        .child(icon("file", 22., LILAC))
-                        .child(
-                            col()
-                                .min_w_0()
-                                .flex_1()
-                                .child(title(name, 14.).truncate().text_ellipsis_middle())
-                                .child(text(
-                                    if crate::attachment::kind(path).is_some() {
-                                        "Streams from this PC. Others can save the original."
-                                    } else {
-                                        "Send will offer this file to everyone online now."
-                                    },
-                                    12.,
-                                    GRAY,
-                                )),
-                        )
-                        .child(button(
-                            "clear-file",
-                            "close",
-                            "Remove",
-                            RAISED,
-                            cx,
-                            |v, _, _| v.attachment = None,
-                        )),
-                ),
+            .rounded(px(18.))
+            .bg(rgb(PANEL));
+        if !self.writable() {
+            return shell.child(
+                row()
+                    .p_4()
+                    .gap_2()
+                    .child(icon("lock", 16., GRAY))
+                    .child(text("Only moderators and up can write here.", 14., GRAY)),
             );
         }
-        box_.child(
-            row()
-                .gap_3()
-                .child(
-                    button(
+        let ready = !self.composer.read(cx).content.trim().is_empty() || self.attachment.is_some();
+        shell
+            .p(px(6.))
+            .gap(px(6.))
+            .border_1()
+            .border_color(if self.composer.focus_handle(cx).is_focused(w) {
+                rgb(ACCENT).opacity(0.45)
+            } else {
+                rgb(LINE)
+            })
+            .when(self.preparing, |d| {
+                d.child(
+                    row()
+                        .gap_2()
+                        .px_2()
+                        .pt_1()
+                        .child(spinner("preparing", 15., SAND))
+                        .child(text("Preparing your picture…", 13., SAND)),
+                )
+            })
+            .when_some(self.attachment.as_ref(), |d, path| {
+                d.child(self.enter_panel("attached", self.attached(path, cx)))
+            })
+            .child(
+                row()
+                    .gap_2()
+                    .child(round(
                         "file",
-                        "attach",
-                        if self.picking { "Opening…" } else { "File" },
-                        RAISED,
+                        "plus",
+                        if self.picking {
+                            "Opening…"
+                        } else {
+                            "Add a picture or file"
+                        },
+                        38.,
+                        (RAISED, INK),
                         cx,
                         Self::pick_file,
+                    ))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .overflow_hidden()
+                            .child(self.composer.clone()),
                     )
-                    .px(px(10.)),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .overflow_hidden()
-                        .child(self.composer.clone()),
-                )
-                .child(button("send", "send", "Send", BLUE, cx, Self::submit)),
-        )
+                    .child(round(
+                        "send",
+                        "send",
+                        "Send",
+                        38.,
+                        if ready { (ACCENT, DARK) } else { (PANEL, GRAY) },
+                        cx,
+                        Self::submit,
+                    )),
+            )
     }
 }

@@ -1,43 +1,35 @@
 use super::*;
-use crate::{
-    sources::{self, Source},
-    voice::{self, Endpoint},
-};
+use crate::voice::{self, Endpoint};
 
 pub(super) enum Items {
+    Room,
     Audio(Vec<Endpoint>, Vec<Endpoint>),
-    Sources(Vec<Source>),
 }
 pub(super) struct Menu {
     at: Point<Pixels>,
     items: Option<Items>,
-    focus: Option<usize>,
-    audio: bool,
 }
 impl Room {
-    fn open_menu(&mut self, at: Point<Pixels>, audio: bool, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn open_room_menu(&mut self, at: Point<Pixels>, w: &mut Window, cx: &mut Cx) {
         self.neutral.focus(w, cx);
         self.menu = Some(Menu {
             at,
-            items: None,
-            focus: None,
-            audio,
+            items: Some(Items::Room),
         });
+        cx.notify()
+    }
+    /// Microphones and speakers. Asking Windows for them can take a moment.
+    pub(super) fn open_menu(&mut self, at: Point<Pixels>, w: &mut Window, cx: &mut Cx) {
+        self.neutral.focus(w, cx);
+        self.menu = Some(Menu { at, items: None });
         self.note = None;
         cx.spawn(async move |this, cx| {
             let items = cx
                 .background_executor()
-                .spawn(async move {
-                    if audio {
-                        Items::Audio(voice::endpoints(true), voice::endpoints(false))
-                    } else {
-                        Items::Sources(sources::list())
-                    }
-                })
+                .spawn(async move { Items::Audio(voice::endpoints(true), voice::endpoints(false)) })
                 .await;
             let _ = this.update(cx, |v, cx| {
                 if let Some(menu) = &mut v.menu
-                    && menu.audio == audio
                     && menu.items.is_none()
                 {
                     menu.items = Some(items);
@@ -48,30 +40,42 @@ impl Room {
         .detach();
         cx.notify();
     }
-    pub(super) fn arrow(
-        &self,
-        id: &'static str,
-        audio: bool,
-        tall: bool,
-        bg: u32,
-        cx: &mut Cx,
-    ) -> Stateful<Div> {
-        row()
-            .id(id)
-            .flex_none()
-            .w(px(if tall { 26. } else { 24. }))
-            .h(px(if tall { 58. } else { 36. }))
-            .rounded_r(px(if tall { 13. } else { 8. }))
-            .cursor_pointer()
-            .justify_center()
-            .bg(rgb(bg).blend(rgba(0x00000019)))
-            .hover(move |s| s.bg(rgb(bg).blend(rgba(0xffffff28))))
-            .child(icon("chevron", 16., INK))
-            .on_click(
-                cx.listener(move |v, e: &ClickEvent, w, cx| {
-                    v.open_menu(e.position(), audio, w, cx)
-                }),
-            )
+    fn room_menu(&self, mut card: Div, cx: &mut Cx) -> Div {
+        let level = self.level();
+        let mut add = |sym: &str, label: &'static str, f: fn(&mut Room, &mut Window, &mut Cx)| {
+            card = std::mem::replace(&mut card, div()).child(
+                choice(label, sym, label, "", cx, move |v, w, cx| {
+                    v.menu = None;
+                    f(v, w, cx)
+                })
+                .py(px(6.)),
+            );
+        };
+        if level > 0 {
+            add("invite", "Invite people", |v, w, cx| {
+                v.show(Panel::Invite, w, cx)
+            });
+        }
+        if level >= 3 {
+            add("pencil", "Rename room", |v, w, cx| {
+                if let Some(room) = v.config.room() {
+                    v.field = input::new(cx, "Room name", &room.name);
+                    v.show(Panel::Rename, w, cx)
+                }
+            });
+            add("plus", "Add a channel", |v, w, cx| {
+                v.channel_form = Default::default();
+                v.field = input::new(cx, "Channel name", "");
+                v.show(Panel::Channel, w, cx)
+            });
+        }
+        add("wifi", "Connection help", |v, w, cx| {
+            v.show(Panel::Help, w, cx)
+        });
+        add("leave", "Leave this room", |v, w, cx| {
+            v.show(Panel::Leave, w, cx)
+        });
+        card
     }
     fn endpoint_list(&self, input: bool, options: &[Endpoint], cx: &mut Cx) -> Div {
         let chosen = if input {
@@ -119,12 +123,16 @@ impl Room {
                 },
             ))
             .when(missing, |d| {
-                d.child(text("Saved device unavailable. Choose another.", 12., 0xffb0b8).px_2())
+                d.child(text("Saved device unavailable. Choose another.", 12., ROSE).px_2())
             })
             .child(list)
     }
     pub(super) fn dropdown(&self, menu: &Menu, w: &Window, cx: &mut Cx) -> Stateful<Div> {
-        let width = if menu.audio { 365. } else { 666. };
+        let width = if matches!(menu.items, Some(Items::Room)) {
+            270.
+        } else {
+            365.
+        };
         let viewport = w.viewport_size();
         let left = (f32::from(menu.at.x) - width * 0.65)
             .clamp(10., (f32::from(viewport.width) - width - 10.).max(10.));
@@ -134,9 +142,9 @@ impl Room {
             .w(px(width))
             .p_3()
             .gap_2()
-            .rounded(px(14.))
+            .rounded(px(18.))
             .border_1()
-            .border_color(rgb(0x414554))
+            .border_color(rgb(LINE))
             .bg(rgb(PANEL))
             .shadow_xl()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
@@ -147,15 +155,7 @@ impl Room {
             anchor.top(px((y + 26.).min((height - 430.).max(8.))))
         };
         card = match &menu.items {
-            None => card.child(text(
-                if menu.audio {
-                    "Looking for devices…"
-                } else {
-                    "Finding screens and windows…"
-                },
-                14.,
-                GRAY,
-            )),
+            None => card.child(text("Looking for devices…", 14., GRAY)),
             Some(Items::Audio(inputs, outputs)) => card
                 .child(self.endpoint_list(true, inputs, cx))
                 .child(div().h(px(1.)).bg(rgb(LINE)))
@@ -165,100 +165,13 @@ impl Room {
                         .px_1()
                         .child(text("Saved on this PC", 12., GRAY).flex_1())
                         .child(
-                            button("done-devices", "check", "Done", BLUE, cx, |v, w, cx| {
+                            button("done-devices", "check", "Done", ACCENT, cx, |v, w, cx| {
                                 v.dismiss_menu(w, cx)
                             })
                             .h(px(30.)),
                         ),
                 ),
-            Some(Items::Sources(sources)) => {
-                let selected = if self.modal == Some(Panel::Share) {
-                    self.source.target
-                } else if self.live.is_some() {
-                    self.live_source.target
-                } else {
-                    sources::Target::Primary
-                };
-                let mut choices = col().flex_1().min_w_0().gap_2();
-                for app in [false, true] {
-                    let mut list = div()
-                        .id(if app { "share-apps" } else { "monitors" })
-                        .max_h(px(if app { 239. } else { 105. }))
-                        .overflow_y_scroll();
-                    let mut count = 0;
-                    for (i, s) in sources
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, s)| s.target.process().is_some() == app)
-                    {
-                        count += 1;
-                        let name = if app {
-                            s.title.clone()
-                        } else {
-                            format!("{}   ·   {} × {}", s.title, s.size.0, s.size.1)
-                        };
-                        let source = s.clone();
-                        list = list.child(
-                            menu_item(("source", i), name, selected == s.target)
-                                .on_hover(cx.listener(move |v, hovered: &bool, _, cx| {
-                                    if *hovered
-                                        && let Some(m) = &mut v.menu
-                                        && m.focus != Some(i)
-                                    {
-                                        m.focus = Some(i);
-                                        cx.notify()
-                                    }
-                                }))
-                                .on_click(cx.listener(move |v, _, w, cx| {
-                                    if !source.target.available() {
-                                        v.dismiss_menu(w, cx);
-                                        v.notify(
-                                            "Source closed. Select another screen or window.",
-                                            cx,
-                                        );
-                                        return;
-                                    }
-                                    if v.modal != Some(Panel::Share) {
-                                        v.show(Panel::Share, w, cx);
-                                    }
-                                    v.menu = None;
-                                    v.source = source.clone();
-                                    cx.notify();
-                                })),
-                        );
-                    }
-                    if count == 0 {
-                        list =
-                            list.child(text("Open an app window to share it.", 13., GRAY).px_2());
-                    }
-                    choices = choices
-                        .child(section(
-                            if app { "pop" } else { "screen" },
-                            if app { "App windows" } else { "Entire screens" },
-                        ))
-                        .child(list);
-                }
-                let current = menu
-                    .focus
-                    .and_then(|i| sources.get(i))
-                    .or_else(|| sources.iter().find(|s| s.target == selected))
-                    .unwrap_or(&sources[0]);
-                let preview = col()
-                    .w(px(292.))
-                    .gap_2()
-                    .child(section("screen", "Preview"))
-                    .child(self.source_preview(current.target, 292.))
-                    .child(title(current.title.clone(), 14.).truncate())
-                    .child(text("Hover to preview. Click to choose.", 12., GRAY));
-                card.child(
-                    div()
-                        .flex()
-                        .gap_3()
-                        .child(choices)
-                        .child(div().w(px(1.)).bg(rgb(LINE)))
-                        .child(preview),
-                )
-            }
+            Some(Items::Room) => self.room_menu(card.p_2().gap_0(), cx),
         };
         div()
             .id("menu-layer")
@@ -284,7 +197,7 @@ fn section(symbol: &str, label: &'static str) -> Div {
         .gap_2()
         .px_2()
         .h(px(24.))
-        .child(icon(symbol, 16., LILAC))
+        .child(icon(symbol, 16., SAND))
         .child(title(label, 14.))
 }
 fn menu_item(id: (&'static str, usize), label: String, selected: bool) -> Stateful<Div> {
@@ -296,13 +209,8 @@ fn menu_item(id: (&'static str, usize), label: String, selected: bool) -> Statef
         .gap_2()
         .cursor_pointer()
         .rounded(px(7.))
-        .bg(rgb(if selected { 0x313653 } else { PANEL }))
-        .hover(|s| s.bg(rgb(0x3b4051)))
-        .child(
-            text(label, 13., if selected { INK } else { 0xced0de })
-                .flex_1()
-                .min_w_0()
-                .truncate(),
-        )
-        .when(selected, |r| r.child(icon("check", 16., LILAC)))
+        .bg(rgb(if selected { RAISED } else { PANEL }))
+        .hover(|s| s.bg(rgb(RAISED)))
+        .child(text(label, 13., INK).flex_1().min_w_0().truncate())
+        .when(selected, |r| r.child(icon("check", 16., SAND)))
 }

@@ -4,15 +4,19 @@ use crate::attachment::{Info, Kind, Local, Player, Post, Source};
 pub(super) struct Card {
     pub post: Post,
     poster: Option<Arc<Image>>,
+    /// Width by height, known before the picture itself is here.
+    ratio: f32,
 }
 impl Card {
     pub fn new(info: Info, local: Option<Arc<Local>>) -> Self {
-        let poster = info
-            .thumbnail()
-            .map(|b| Arc::new(Image::from_bytes(ImageFormat::Jpeg, b)));
+        let small = info.poster_size();
+        let ratio = small
+            .as_ref()
+            .map_or(1.6, |(_, w, h)| *w as f32 / *h as f32);
         Self {
             post: Post { info, local },
-            poster,
+            poster: small.map(|(b, ..)| Arc::new(Image::from_bytes(ImageFormat::Jpeg, b))),
+            ratio,
         }
     }
 }
@@ -81,6 +85,54 @@ impl Room {
             }
         }
     }
+    /// Opens a picture or clip over the whole window.
+    fn enlarge(&mut self, seq: usize, cx: &mut Cx) {
+        if self.playing.as_ref().is_none_or(|p| p.seq != seq) {
+            self.open_media(seq, false, cx);
+        }
+        if let Some(p) = &mut self.playing {
+            p.wide = true;
+            p.view.update(cx, |v, _| v.radius = px(0.))
+        }
+        cx.notify()
+    }
+    pub(super) fn close_lightbox(&mut self, cx: &mut Cx) {
+        let still = self
+            .lines()
+            .iter()
+            .find(|l| l.seq == self.playing.as_ref().map_or(0, |p| p.seq))
+            .and_then(|l| l.media.as_ref())
+            .is_none_or(|c| c.post.info.kind() == Kind::Image);
+        if still {
+            self.stop_media(cx)
+        } else if let Some(p) = &mut self.playing {
+            p.wide = false;
+            p.view.update(cx, |v, _| v.radius = px(16.))
+        }
+        cx.notify()
+    }
+    /// The next or previous picture in this channel.
+    pub(super) fn step_media(&mut self, forward: bool, cx: &mut Cx) {
+        if let Some(seq) = self.beside(forward) {
+            self.enlarge(seq, cx)
+        }
+    }
+    fn beside(&self, forward: bool) -> Option<usize> {
+        let seq = self.playing.as_ref().filter(|p| p.wide)?.seq;
+        let lines = self.lines();
+        let at = lines.iter().position(|l| l.seq == seq)?;
+        let open = |l: &&Message| {
+            l.media
+                .as_ref()
+                .is_some_and(|c| c.post.local.is_some() || !self.holders(l).is_empty())
+        };
+        if forward {
+            lines[at + 1..].iter().find(open)
+        } else {
+            lines[..at].iter().rev().find(open)
+        }
+        .map(|l| l.seq)
+    }
     fn open_media(&mut self, seq: usize, save: bool, cx: &mut Cx) {
         let Some(line) = self.lines().iter().find(|l| l.seq == seq) else {
             return;
@@ -137,12 +189,11 @@ impl Room {
             .as_ref()
             .is_some_and(|p| p.seq == seq && p.wide);
         self.stop_media(cx);
-        if seq == self.seq {
-            self.scroll.scroll_to_bottom();
-        } else if let Some(i) = self.lines().iter().position(|l| l.seq == seq) {
-            self.scroll.scroll_to_item(i);
-        }
-        let view = cx.new(|_| stage::Playback::default());
+        let view = cx.new(|_| {
+            let mut view = stage::Playback::default();
+            view.radius = px(16.);
+            view
+        });
         self.playing = Some(Active {
             seq,
             wide,
@@ -208,233 +259,394 @@ impl Room {
         })
         .detach();
     }
-    pub(super) fn lightbox(&self, cx: &mut Cx) -> Div {
-        let mut frame = div()
-            .occlude()
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_center()
-            .items_center()
-            .p_6()
-            .bg(rgba(0x06070bef));
-        if let Some(active) = self.playing.as_ref()
-            && let Some(line) = self.lines().iter().find(|l| l.seq == active.seq)
-            && let Some(card) = &line.media
-        {
-            frame =
-                frame.child(self.enter_panel("lightbox", self.media_card(line, card, true, cx)));
+    fn media_controls(&self, seq: usize, kind: Kind, wide: bool, cx: &mut Cx) -> Div {
+        let mut bar = row().gap(px(6.));
+        let Some(p) = self.playing.as_ref().filter(|p| p.seq == seq && p.ready) else {
+            return bar;
+        };
+        let look = (0x15151d, INK);
+        if kind != Kind::Image {
+            let paused = p.session.paused.load(Ordering::Relaxed);
+            let (sym, label) = if p.finished {
+                ("play", "Play again")
+            } else if paused {
+                ("play", "Play")
+            } else {
+                ("pause", "Pause")
+            };
+            bar = bar.child(round(
+                ("play-state", seq),
+                sym,
+                label,
+                36.,
+                look,
+                cx,
+                move |v, _, cx| {
+                    if let Some(a) = &v.playing {
+                        if a.finished {
+                            v.open_media(seq, false, cx)
+                        } else {
+                            a.session.paused.fetch_xor(true, Ordering::AcqRel);
+                        }
+                    }
+                },
+            ));
+            if kind == Kind::Video && !p.finished {
+                let muted = p.session.muted.load(Ordering::Relaxed);
+                bar = bar.child(round(
+                    ("clip-audio", seq),
+                    if muted { "silent" } else { "voice" },
+                    if muted { "Sound on" } else { "Sound off" },
+                    36.,
+                    look,
+                    cx,
+                    move |v, _, _| {
+                        if let Some(a) = &v.playing {
+                            a.session.muted.store(!muted, Ordering::Release);
+                            a.session.sound.mute(!muted);
+                        }
+                    },
+                ));
+            }
         }
-        frame
+        if !wide {
+            bar = bar
+                .child(round(
+                    ("zoom-media", seq),
+                    "expand",
+                    "Full screen",
+                    36.,
+                    look,
+                    cx,
+                    move |v, _, cx| v.enlarge(seq, cx),
+                ))
+                .child(round(
+                    ("close-media", seq),
+                    "close",
+                    "Stop",
+                    36.,
+                    look,
+                    cx,
+                    |v, _, cx| v.stop_media(cx),
+                ));
+        }
+        bar
     }
-    pub(super) fn media_card(&self, line: &Message, card: &Card, wide: bool, cx: &mut Cx) -> Div {
+    fn save_button(&self, line: &Message, card: &Card, cx: &mut Cx) -> Option<Stateful<Div>> {
+        let seq = line.seq;
+        let saving = self.saving.as_ref().is_some_and(|(s, _)| *s == seq);
+        if card.post.local.is_some() || (!saving && self.holders(line).is_empty()) {
+            return None;
+        }
+        Some(round(
+            ("save-media", seq),
+            if saving { "stop" } else { "download" },
+            if saving { "Stop saving" } else { "Save" },
+            36.,
+            (0x15151d, INK),
+            cx,
+            move |v, _, cx| v.open_media(seq, true, cx),
+        ))
+    }
+    /// The best picture there is right now: the open one, the sharp one, or the small preview.
+    fn art(&self, line: &Message, card: &Card, r: f32, wide: bool) -> Option<AnyElement> {
+        let fit = if wide {
+            ObjectFit::Contain
+        } else {
+            ObjectFit::Cover
+        };
+        if let Some(image) = self.still(&line.data.id) {
+            if wide {
+                return Some(stage::whole(image.clone(), px(r)).into_any_element());
+            }
+            return Some(
+                img(image.clone())
+                    .size_full()
+                    .rounded(px(r))
+                    .object_fit(fit)
+                    .into_any_element(),
+            );
+        }
+        let small = card.poster.as_ref()?;
+        Some(
+            img(small.clone())
+                .size_full()
+                .rounded(px(r))
+                .object_fit(fit)
+                .into_any_element(),
+        )
+    }
+    pub(super) fn lightbox(&self, cx: &mut Cx) -> Div {
+        let frame = col().occlude().absolute().inset_0().bg(rgba(0x08080cf5));
+        let Some(active) = self.playing.as_ref() else {
+            return frame;
+        };
+        let Some(line) = self.lines().iter().find(|l| l.seq == active.seq) else {
+            return frame;
+        };
+        let Some(card) = &line.media else {
+            return frame;
+        };
         let seq = line.seq;
         let info = &card.post.info;
         let kind = info.kind();
-        let (tag, action) = match kind {
-            Kind::Video => ("VIDEO", "Play"),
-            Kind::Gif => ("GIF", "Play GIF"),
-            Kind::Image => ("IMAGE", "Open"),
+        let name = self.author(line);
+        let head = row()
+            .h(px(66.))
+            .flex_none()
+            .px_4()
+            .gap_3()
+            .child(self.avatar(line.author, &name, 36., false))
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(title(name, 14.5).truncate())
+                    .child(
+                        text(
+                            format!("{}  ·  {}", info.name, pretty(info.size)),
+                            12.5,
+                            GRAY,
+                        )
+                        .truncate(),
+                    ),
+            )
+            .children(self.save_button(line, card, cx))
+            .child(round(
+                "close-lightbox",
+                "close",
+                "Close",
+                36.,
+                (0x15151d, INK),
+                cx,
+                |v, _, cx| v.close_lightbox(cx),
+            ));
+        let picture = if active.ready {
+            div()
+                .size_full()
+                .child(active.view.clone())
+                .into_any_element()
+        } else {
+            div()
+                .size_full()
+                .relative()
+                .children(self.art(line, card, 0., true))
+                .child(
+                    row().absolute().bottom_4().w_full().justify_center().child(
+                        row()
+                            .gap_2()
+                            .px_4()
+                            .py_2()
+                            .rounded_full()
+                            .bg(rgba(0x101016e0))
+                            .child(spinner("opening", 16., SAND))
+                            .child(text("Getting the full picture…", 13.5, INK)),
+                    ),
+                )
+                .into_any_element()
         };
-        let active = self
-            .playing
-            .as_ref()
-            .filter(|p| p.seq == seq && p.wide == wide);
+        let side = |id: &'static str,
+                    sym: &'static str,
+                    label: &'static str,
+                    forward: bool,
+                    cx: &mut Cx| {
+            let there = self.beside(forward).is_some();
+            row()
+                .w(px(64.))
+                .h_full()
+                .flex_none()
+                .justify_center()
+                .when(there, |d| {
+                    d.child(round(
+                        id,
+                        sym,
+                        label,
+                        44.,
+                        (0x15151d, INK),
+                        cx,
+                        move |v, _, cx| v.step_media(forward, cx),
+                    ))
+                })
+        };
+        let left = side("media-back", "left", "Previous", false, cx);
+        let right = side("media-next", "right", "Next", true, cx);
+        let body =
+            div()
+                .id("lightbox-body")
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .on_click(cx.listener(|v, _, _, cx| v.close_lightbox(cx)))
+                .child(left)
+                .child(
+                    div()
+                        .id("lightbox-picture")
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(div().absolute().inset_0().child(self.enter_panel(
+                            ("lightbox", seq),
+                            div().size_full().child(picture),
+                        ))),
+                )
+                .child(right);
+        frame.child(head).child(body).child(
+            row()
+                .h(px(62.))
+                .flex_none()
+                .justify_center()
+                .child(self.media_controls(seq, kind, true, cx)),
+        )
+    }
+    pub(super) fn media_card(&self, line: &Message, card: &Card, cx: &mut Cx) -> Div {
+        let seq = line.seq;
+        let info = &card.post.info;
+        let kind = info.kind();
+        // Fits the picture's own shape, never a fixed box around it.
+        let ratio = card.ratio.clamp(0.45, 3.2);
+        let (max_w, max_h): (f32, f32) = if kind == Kind::Image {
+            (430., 340.)
+        } else {
+            (430., 300.)
+        };
+        let max_w = if self.on_stage() {
+            max_w.min(240.)
+        } else {
+            max_w
+        };
+        let w = max_w.min(max_h * ratio);
+        let h = w / ratio;
+        let active = self.playing.as_ref().filter(|p| p.seq == seq && !p.wide);
         // The log keeps the thumbnail. The file itself stays where it was sent from.
         let online = card.post.local.is_some() || !self.holders(line).is_empty();
-        let saving = self.saving.as_ref().is_some_and(|(s, _)| *s == seq);
-        let mut bar = row()
-            .gap_2()
-            .px_3()
-            .h(px(47.))
-            .child(text(pretty(info.size), 12., GRAY).flex_1());
-        if let Some(p) = active {
-            if p.ready {
-                bar = bar.child(
-                    button(
-                        ("zoom-media", seq),
-                        "expand",
-                        if wide { "Back to chat" } else { "" },
-                        RAISED,
-                        cx,
-                        |v, _, cx| {
-                            if let Some(active) = v.playing.as_mut() {
-                                active.wide = !active.wide;
-                                if active.seq == v.seq {
-                                    v.scroll.scroll_to_bottom();
-                                }
-                                cx.notify()
-                            }
-                        },
-                    )
-                    .px_2()
-                    .h(px(29.)),
-                );
-            }
-            if kind != Kind::Image && p.ready {
-                let paused = p.session.paused.load(Ordering::Relaxed);
-                bar = bar.child(
-                    button(
-                        ("play-state", seq),
-                        "",
-                        if p.finished {
-                            "Replay"
-                        } else if paused {
-                            "Resume"
-                        } else {
-                            "Pause"
-                        },
-                        RAISED,
-                        cx,
-                        move |v, _, cx| {
-                            if let Some(a) = &v.playing {
-                                if a.finished {
-                                    v.open_media(seq, false, cx)
-                                } else {
-                                    a.session.paused.fetch_xor(true, Ordering::AcqRel);
-                                }
-                            }
-                        },
-                    )
-                    .px_2()
-                    .h(px(29.)),
-                );
-                if kind == Kind::Video && !p.finished {
-                    let muted = p.session.muted.load(Ordering::Relaxed);
-                    bar = bar.child(
-                        button(
-                            ("clip-audio", seq),
-                            if muted { "silent" } else { "voice" },
-                            "",
-                            RAISED,
-                            cx,
-                            move |v, _, _| {
-                                if let Some(a) = &v.playing {
-                                    a.session.muted.store(!muted, Ordering::Release);
-                                    a.session.sound.mute(!muted);
-                                }
-                            },
-                        )
-                        .h(px(29.)),
-                    );
-                }
-            }
-            bar = bar.child(
-                button(("close-media", seq), "close", "", RAISED, cx, |v, _, cx| {
-                    v.stop_media(cx)
-                })
-                .h(px(29.)),
-            );
-        }
-        if card.post.local.is_none() && (online || saving) {
-            bar = bar.child(
-                button(
-                    ("save-media", seq),
-                    if saving { "stop" } else { "download" },
-                    if saving { "Cancel" } else { "Save" },
-                    RAISED,
-                    cx,
-                    move |v, _, cx| v.open_media(seq, true, cx),
-                )
-                .px_2()
-                .h(px(29.)),
-            );
-        }
-        let mut preview = row()
+        let sharp = self.still(&line.data.id).is_some();
+        let loading = matches!(
+            self.stills.get(&line.data.id),
+            Some(pictures::Still::Loading(_))
+        );
+        let opens = online || sharp;
+        let pill = |sym: AnyElement, label: String| {
+            row()
+                .absolute()
+                .bottom_2()
+                .left_2()
+                .gap(px(6.))
+                .px(px(10.))
+                .h(px(28.))
+                .rounded_full()
+                .bg(rgba(0x0c0c11d0))
+                .child(sym)
+                .child(text(label, 12.5, INK).font_weight(FontWeight::SEMIBOLD))
+        };
+        let mut frame = div()
             .id(("media-art", seq))
+            .group("media")
             .relative()
-            .justify_center()
-            .when(wide, |d| d.flex_1().min_h_0())
-            .when(!wide, |d| {
-                d.h(px(if active.is_some() { 190. } else { 158. }))
-            })
-            .overflow_hidden()
-            .bg(rgb(0x0d0f17));
-        if let Some(p) = active {
-            preview = if p.ready {
-                preview.child(
-                    self.enter_panel(("loaded", seq), div().size_full().child(p.view.clone())),
-                )
-            } else {
-                preview.child(
-                    row()
-                        .gap_2()
-                        .when(!self.config.reduce_motion, |d| d.child(equalizer(seq)))
-                        .child(text("Opening…", 14., LILAC)),
-                )
-            };
+            .w(px(w))
+            .max_w_full()
+            .h(px(h))
+            .rounded(px(16.))
+            .bg(rgb(PANEL))
+            .overflow_hidden();
+        if let Some(p) = active.filter(|p| p.ready) {
+            frame = frame.child(
+                div()
+                    .size_full()
+                    .rounded(px(16.))
+                    .bg(rgb(0x000000))
+                    .child(p.view.clone()),
+            );
         } else {
-            if let Some(thumb) = &card.poster {
-                preview = preview.child(
-                    img(thumb.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
-                );
-            }
-            if online {
-                preview = preview
+            frame = frame.child(self.art(line, card, 16., false).unwrap_or_else(|| {
+                col()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .px_4()
+                    .child(icon(if kind == Kind::Image { "image" } else { "live" }, 30., GRAY))
+                    .child(text(info.name.clone(), 13., GRAY).max_w_full().truncate())
+                    .into_any_element()
+            }));
+            if opens {
+                frame = frame
                     .cursor_pointer()
                     .on_click(cx.listener(move |v, _, _, cx| {
-                        v.open_media(seq, false, cx);
-                        cx.notify()
-                    }))
-            }
-            preview = preview.child(
-                row()
-                    .absolute()
-                    .bg(rgba(0x121423e0))
-                    .rounded_full()
-                    .px_4()
-                    .py_2()
-                    .gap_2()
-                    .child(icon(
                         if kind == Kind::Image {
-                            "expand"
+                            v.enlarge(seq, cx)
                         } else {
-                            "play"
-                        },
-                        16.,
-                        INK,
-                    ))
-                    .child(title(
-                        if online {
-                            action
-                        } else if line.author.is_none() {
-                            "No longer shared"
-                        } else {
-                            "Sender offline"
-                        },
-                        14.,
-                    )),
-            );
-        }
-        col()
-            .w_full()
-            .when(wide, |d| d.h_full().max_w(px(1400.)))
-            .when(!wide, |d| {
-                d.max_w(px(if active.is_some() { 430. } else { 344. }))
-            })
-            .rounded(px(14.))
-            .overflow_hidden()
-            .border_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(PANEL))
-            .child(
-                row()
-                    .px_3()
-                    .h(px(34.))
-                    .gap_2()
-                    .child(text(tag, 11., LILAC).font_weight(FontWeight::BOLD))
-                    .child(title(info.name.clone(), 13.).flex_1().min_w_0().truncate()),
-            )
-            .child(
+                            v.open_media(seq, false, cx)
+                        }
+                        cx.notify()
+                    }));
+            }
+            frame = frame.child(
                 div()
-                    .id(("post", seq))
-                    .flex()
-                    .flex_col()
-                    .when(wide, |d| d.flex_1().min_h_0())
-                    .child(preview)
-                    .child(bar.flex_none()),
-            )
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(16.))
+                    .border_1()
+                    .border_color(rgba(0xffffff14))
+                    .group_hover("media", |s| s.bg(rgba(0xffffff0d))),
+            );
+            if active.is_some() {
+                frame = frame.child(pill(
+                    spinner(("opening-clip", seq), 15., SAND).into_any_element(),
+                    "Opening…".into(),
+                ));
+            } else if !opens {
+                frame = frame.child(pill(
+                    icon("wifi", 14., GRAY).into_any_element(),
+                    if line.author.is_none() {
+                        "Small preview. No longer shared"
+                    } else {
+                        "Small preview. Sender is offline"
+                    }
+                    .into(),
+                ));
+            } else if kind != Kind::Image {
+                frame = frame
+                    .child(
+                        row().absolute().inset_0().justify_center().child(
+                            row()
+                                .size(px(60.))
+                                .rounded_full()
+                                .justify_center()
+                                .bg(rgba(0x0c0c11c8))
+                                .border_1()
+                                .border_color(rgba(0xffffff30))
+                                .child(icon("play", 26., INK)),
+                        ),
+                    )
+                    .child(pill(
+                        icon(if kind == Kind::Gif { "motion" } else { "live" }, 14., SAND)
+                            .into_any_element(),
+                        format!(
+                            "{}  ·  {}",
+                            if kind == Kind::Gif { "GIF" } else { "Video" },
+                            pretty(info.size)
+                        ),
+                    ));
+            } else if loading {
+                frame = frame.child(pill(
+                    spinner(("sharpening", seq), 14., SAND).into_any_element(),
+                    pretty(info.size),
+                ));
+            }
+        }
+        let tools = row()
+            .absolute()
+            .top_2()
+            .right_2()
+            .gap(px(6.))
+            .when(active.is_none(), |d| {
+                d.invisible().group_hover("media", |s| s.visible())
+            })
+            .child(self.media_controls(seq, kind, false, cx))
+            .when(active.is_none(), |d| {
+                d.children(self.save_button(line, card, cx))
+            });
+        div().mt(px(5.)).mb(px(3.)).child(frame.child(tools))
     }
 }

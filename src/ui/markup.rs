@@ -397,13 +397,11 @@ impl Room {
                 false,
             )
         };
-        page.child(
-            div()
-                .relative()
-                .h(px(113.))
-                .flex_none()
-                .child(self.cover("profile-cover", Some(&look.cover))),
-        )
+        page.child(div().relative().h(px(113.)).flex_none().child(self.cover(
+            "profile-cover",
+            Some(&look.cover),
+            0.,
+        )))
         .child(
             col()
                 .px_4()
@@ -434,7 +432,7 @@ impl Room {
                     id,
                     "",
                     label,
-                    if self.styling == code { BLUE } else { RAISED },
+                    if self.styling == code { ACCENT } else { RAISED },
                     cx,
                     move |v, w, cx| {
                         v.styling = code;
@@ -496,7 +494,7 @@ impl Room {
                 .child(text(
                     "Drop an .html file here or choose a theme below.",
                     13.,
-                    LILAC,
+                    SAND,
                 ))
                 .child(
                     row()
@@ -556,7 +554,7 @@ impl Room {
                                 } else {
                                     "Preview avatar"
                                 },
-                                if self.try_motion { BLUE } else { RAISED },
+                                if self.try_motion { ACCENT } else { RAISED },
                                 cx,
                                 |v, _, _| v.try_motion = !v.try_motion,
                             )
@@ -578,7 +576,7 @@ impl Room {
                         "save-profile",
                         "check",
                         "Save profile",
-                        BLUE,
+                        ACCENT,
                         cx,
                         Self::save_name,
                     )),

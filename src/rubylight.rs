@@ -85,6 +85,16 @@ impl Duplication {
         bail!("No active primary display")
     }
     pub fn open(target: crate::sources::Target) -> Result<Self> {
+        Self::start(target, false)
+    }
+    /// Like `open`, for a glance at a window nobody is sharing.
+    pub fn peek(target: crate::sources::Target) -> Result<Self> {
+        Self::start(target, true)
+    }
+    pub fn outlined(&self) -> bool {
+        self.capture.as_ref().is_some_and(|c| c.outlined)
+    }
+    fn start(target: crate::sources::Target, quiet: bool) -> Result<Self> {
         if target == crate::sources::Target::Primary {
             return Self::new();
         }
@@ -106,7 +116,7 @@ impl Duplication {
             device: device.context("D3D11 device missing")?,
             context: context.context("D3D11 context missing")?,
         };
-        let capture = Some(crate::sources::Capture::open(target, &gpu.device)?);
+        let capture = Some(crate::sources::Capture::open(target, &gpu.device, quiet)?);
         Ok(Self {
             gpu,
             duplicate: None,

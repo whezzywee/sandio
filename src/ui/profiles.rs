@@ -71,6 +71,17 @@ impl Look {
         }
     }
 }
+/// A ring with a soft light around whoever is speaking.
+fn glow() -> Vec<BoxShadow> {
+    let ring = |spread: f32, blur: f32, alpha: f32| BoxShadow {
+        color: rgb(GREEN).opacity(alpha).into(),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    vec![ring(2., 0., 1.), ring(4., 10., 0.45)]
+}
 fn vector(svg: String) -> Arc<Image> {
     Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
 }
@@ -234,9 +245,7 @@ impl Room {
             .size(px(n))
             .flex_none()
             .rounded_full()
-            .border_2()
-            .border_color(rgb(if speaking { GREEN } else { PANEL }))
-            .overflow_hidden()
+            .when(speaking, |d| d.shadow(glow()))
             .child(
                 img(image.clone())
                     .id(if image.format == ImageFormat::Gif {
@@ -268,25 +277,30 @@ impl Room {
             .flex_none()
             .rounded_full()
             .justify_center()
-            .border_2()
-            .border_color(rgb(if speaking { GREEN } else { PANEL }))
-            .bg(rgb(BLUE))
+            .when(speaking, |d| d.shadow(glow()))
+            .bg(rgb(0x8a5a78))
             .child(title(
                 name.chars().take(1).collect::<String>().to_uppercase(),
-                n * 0.4,
+                n * 0.42,
             ))
     }
-    pub(super) fn cover(&self, id: impl Into<ElementId>, art: Option<&Artwork>) -> Div {
+    pub(super) fn cover(&self, id: impl Into<ElementId>, art: Option<&Artwork>, r: f32) -> Div {
         let poster = art
             .map(|a| a.still.clone())
             .unwrap_or_else(|| self.themes[0].clone());
         let layer = if !self.config.reduce_motion
             && let Some(source) = art.and_then(|a| a.motion.clone())
         {
-            super::banner::Animated { source, poster }.into_any_element()
+            super::banner::Animated {
+                source,
+                poster,
+                radius: px(r),
+            }
+            .into_any_element()
         } else {
             img(poster)
                 .size_full()
+                .rounded(px(r))
                 .object_fit(ObjectFit::Cover)
                 .into_any_element()
         };
@@ -307,7 +321,7 @@ impl Room {
                     .cursor_pointer()
                     .border_color(rgb(
                         if self.draft.avatar.is_empty() && self.draft.face as usize == i {
-                            LILAC
+                            SAND
                         } else {
                             PANEL
                         },
@@ -335,7 +349,7 @@ impl Room {
                     .border_2()
                     .border_color(rgb(
                         if self.draft.banner.is_empty() && self.draft.theme as usize == i {
-                            LILAC
+                            SAND
                         } else {
                             PANEL
                         },
@@ -411,7 +425,7 @@ impl Room {
                                 "ring-person",
                                 "phone",
                                 "Call in room",
-                                BLUE,
+                                ACCENT,
                                 cx,
                                 move |v, w, cx| {
                                     v.close(w, cx);
@@ -427,7 +441,7 @@ impl Room {
                                 "person-watch",
                                 "screen",
                                 "Watch",
-                                BLUE,
+                                ACCENT,
                                 cx,
                                 move |v, w, cx| {
                                     v.close(w, cx);
@@ -443,11 +457,7 @@ impl Room {
         let mut bar = row()
             .gap_1()
             .py_2()
-            .child(icon(
-                if level == 0 { "silent" } else { "voice" },
-                18.,
-                LILAC,
-            ))
+            .child(icon(if level == 0 { "silent" } else { "voice" }, 18., SAND))
             .child(text(format!("Voice   {level}%"), 14., INK).flex_1());
         for (i, (label, value)) in [
             (
@@ -466,7 +476,7 @@ impl Room {
                     ("volume", i),
                     "",
                     label,
-                    if level == 0 && i == 0 { BLUE } else { RAISED },
+                    if level == 0 && i == 0 { ACCENT } else { RAISED },
                     cx,
                     move |v, _, cx| {
                         if value == 100 {
@@ -485,86 +495,61 @@ impl Room {
         bar
     }
     pub(super) fn settings(&self, cx: &mut Cx) -> Div {
+        let head = |s: &'static str| {
+            text(s, 12.5, GRAY)
+                .font_weight(FontWeight::SEMIBOLD)
+                .px_3()
+                .mt_3()
+                .mb_1()
+        };
         col()
-            .gap_3()
-            .child(
-                row()
-                    .gap_2()
-                    .child(icon("mic", 18., LILAC))
-                    .child(title("Noise suppression", 14.).flex_1())
-                    .child(button(
-                        "filter",
-                        "",
-                        if self.config.noise_suppression {
-                            "On"
-                        } else {
-                            "Off"
-                        },
-                        if self.config.noise_suppression {
-                            BLUE
-                        } else {
-                            RAISED
-                        },
-                        cx,
-                        |v, _, cx| {
-                            v.config.noise_suppression = !v.config.noise_suppression;
-                            v.mesh
-                                .suppress
-                                .store(v.config.noise_suppression, Ordering::Relaxed);
-                            v.save(cx)
-                        },
-                    )),
-            )
-            .child(
-                row()
-                    .gap_2()
-                    .child(icon("signal", 18., LILAC))
-                    .child(title("Verified updates from friends", 14.).flex_1())
-                    .child(button(
-                        "local-updates",
-                        "",
-                        if self.config.lan_updates { "On" } else { "Off" },
-                        if self.config.lan_updates {
-                            BLUE
-                        } else {
-                            RAISED
-                        },
-                        cx,
-                        |v, _, cx| {
-                            v.config.lan_updates = !v.config.lan_updates;
-                            v.mesh
-                                .updates
-                                .enabled
-                                .store(v.config.lan_updates, Ordering::Relaxed);
-                            v.save(cx)
-                        },
-                    )),
-            )
-            .child(button(
+            .child(choice(
                 "edit",
-                "gear",
-                "Edit profile",
-                RAISED,
+                "pencil",
+                "Your profile",
+                "Name, picture and banner",
                 cx,
                 |v, w, cx| v.show(Panel::Preferences, w, cx),
             ))
-            .child(button(
+            .child(choice(
+                "phone",
+                "mobile",
+                "Your phone",
+                "Use Sandio as yourself on Android",
+                cx,
+                |v, w, cx| v.show(Panel::Phone, w, cx),
+            ))
+            .child(head("Voice"))
+            .child(option(
+                "filter",
+                "mic",
+                "Noise suppression",
+                "Keeps fans and keyboards out of your voice",
+                self.config.noise_suppression,
+                cx,
+                |v, _, cx| {
+                    v.config.noise_suppression = !v.config.noise_suppression;
+                    v.mesh
+                        .suppress
+                        .store(v.config.noise_suppression, Ordering::Relaxed);
+                    v.save(cx)
+                },
+            ))
+            .child(choice(
                 "spatial",
                 "radar",
-                "Spatial audio",
-                RAISED,
+                "3D sound",
+                "Place each voice around you",
                 cx,
                 |v, w, cx| v.show(Panel::Spatial, w, cx),
             ))
-            .child(button(
+            .child(head("App"))
+            .child(option(
                 "motion",
-                "",
-                if self.config.reduce_motion {
-                    "Turn on animations"
-                } else {
-                    "Reduce motion"
-                },
-                RAISED,
+                "motion",
+                "Animations",
+                "Turn off for a calmer screen",
+                !self.config.reduce_motion,
                 cx,
                 |v, _, cx| {
                     v.config.reduce_motion = !v.config.reduce_motion;
@@ -572,37 +557,38 @@ impl Room {
                     v.save(cx)
                 },
             ))
-            .child(button(
-                "phone",
-                "mobile",
-                "Your phone",
-                RAISED,
+            .child(option(
+                "local-updates",
+                "download",
+                "Updates from friends",
+                "Checks the signature before anything is installed",
+                self.config.lan_updates,
                 cx,
-                |v, w, cx| v.show(Panel::Phone, w, cx),
+                |v, _, cx| {
+                    v.config.lan_updates = !v.config.lan_updates;
+                    v.mesh
+                        .updates
+                        .enabled
+                        .store(v.config.lan_updates, Ordering::Relaxed);
+                    v.save(cx)
+                },
             ))
-            .child(button(
-                "paired",
-                "screen",
-                "Saved devices",
-                RAISED,
-                cx,
-                |v, w, cx| v.show(Panel::Devices, w, cx),
-            ))
-            .child(button(
+            .child(head("Connection"))
+            .child(choice(
                 "network",
                 "wifi",
                 "Connection help",
-                RAISED,
+                "When you and a friend can’t find each other",
                 cx,
                 |v, w, cx| v.show(Panel::Help, w, cx),
             ))
-            .child(button(
-                "forget",
-                "leave",
-                "Leave this room",
-                BASE,
+            .child(choice(
+                "paired",
+                "screen",
+                "Saved devices",
+                "PCs you have met, and blocked ones",
                 cx,
-                |v, w, cx| v.show(Panel::Leave, w, cx),
+                |v, w, cx| v.show(Panel::Devices, w, cx),
             ))
     }
 }

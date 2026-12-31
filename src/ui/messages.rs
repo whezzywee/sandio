@@ -6,7 +6,7 @@ fn when(ts: u64) -> Option<DateTime<Local>> {
 }
 
 impl Room {
-    fn author(&self, line: &Message) -> String {
+    pub(super) fn author(&self, line: &Message) -> String {
         if line.author.is_none() {
             return self.config.name.clone();
         }
@@ -64,6 +64,7 @@ impl Room {
             Err(e) => self.notify(e.to_string(), cx),
         }
     }
+    /// Floats over the message under the pointer.
     fn line_actions(&self, line: &Message, cx: &mut Cx) -> Option<Div> {
         if line.delivery.is_some() || line.data.deleted {
             return None;
@@ -72,141 +73,249 @@ impl Room {
         let own = line.author.is_none();
         let id = format!("delete-{seq}");
         let sure = self.sure.as_ref() == Some(&id);
-        let small = |b: Stateful<Div>| b.h(px(24.)).px_2();
+        let body = line.data.body.clone();
+        let edit = body.clone();
+        let look = (PANEL, GRAY);
         Some(
             row()
-                .gap_1()
+                .absolute()
+                .top(px(-13.))
+                .right_3()
+                .p(px(3.))
+                .gap(px(1.))
+                .rounded(px(12.))
+                .bg(rgb(PANEL))
+                .border_1()
+                .border_color(rgb(LINE))
+                .shadow_md()
                 .when(!sure, |d| {
                     d.invisible().group_hover("message", |s| s.visible())
                 })
+                .when(!body.is_empty(), |r| {
+                    r.child(round(
+                        ("copy-line", seq),
+                        "copy",
+                        "Copy",
+                        30.,
+                        look,
+                        cx,
+                        move |v, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(body.clone()));
+                            v.notify("Copied.", cx);
+                        },
+                    ))
+                })
                 .when(own, |r| {
-                    let body = line.data.body.clone();
-                    r.child(small(button(
+                    r.child(round(
                         ("edit-line", seq),
-                        "",
+                        "pencil",
                         "Edit",
-                        RAISED,
+                        30.,
+                        look,
                         cx,
                         move |v, w, cx| {
                             v.editing = Some(seq);
-                            v.field = input::new(cx, "Message", &body);
+                            v.field = input::new(cx, "Message", &edit);
                             v.show(Panel::EditMessage, w, cx)
                         },
-                    )))
+                    ))
                 })
                 .when(self.may_delete(line), |r| {
-                    r.child(small(self.careful(
-                        id,
-                        "Delete",
-                        "Delete for everyone?",
-                        cx,
-                        move |v, _, cx| v.delete_line(seq, cx),
-                    )))
+                    if sure {
+                        r.child(
+                            self.careful(id, "", "Delete for everyone?", cx, move |v, _, cx| {
+                                v.delete_line(seq, cx)
+                            })
+                            .h(px(30.)),
+                        )
+                    } else {
+                        r.child(round(
+                            ("delete-line", seq),
+                            "trash",
+                            "Delete",
+                            30.,
+                            look,
+                            cx,
+                            move |v, _, _| v.sure = Some(id.clone()),
+                        ))
+                    }
                 }),
         )
     }
     fn empty_channel(&self, cx: &mut Cx) -> Div {
         let alone = self.open().is_some_and(|r| r.members.len() < 2);
         if alone {
-            return self.invitation(cx).child(
-                button(
-                    "join-instead",
-                    "",
-                    "Join a different room",
-                    PANEL,
-                    cx,
-                    |v, w, cx| v.show(Panel::Rooms, w, cx),
-                )
-                .mt_2(),
-            );
+            return self.invitation(cx);
         }
         let name = self.text_channel().map_or("chat", |c| &c.name).to_owned();
         col()
-            .gap_2()
+            .gap_3()
             .items_center()
-            .child(icon("chat", 32., LILAC))
-            .child(title(format!("Welcome to {name}"), 22.))
+            .child(badge_icon("chat", 64., SAND))
+            .child(title(format!("This is {name}"), 23.))
             .child(text(
                 if self.members.is_empty() {
                     "Nobody else is online. Write anyway and they’ll get it when you’re both connected."
                 } else {
-                    "Write a message or join voice to start talking."
+                    "Say hello, or drop a picture anywhere on this page."
                 },
-                14.,
+                14.5,
                 GRAY,
             ))
     }
+    /// Text with links that open in the browser. A few emoji alone are shown large.
+    fn body(&self, line: &Message) -> AnyElement {
+        let body = &line.data.body;
+        let short = body.chars().count() <= 8
+            && body.chars().all(|c| {
+                c.is_whitespace()
+                    || matches!(c as u32, 0x200d | 0x2600..=0x27bf | 0xfe0f | 0x1f000..=0x1faff)
+            });
+        let links = links(body);
+        let color = if line.delivery.is_some() { GRAY } else { INK };
+        let base = div()
+            .text_size(px(if short { 38. } else { 15. }))
+            .text_color(rgb(color))
+            .line_height(px(if short { 48. } else { 22. }))
+            .min_w_0();
+        if links.is_empty() {
+            return base.child(body.clone()).into_any_element();
+        }
+        let style = HighlightStyle {
+            color: Some(rgb(SAND).into()),
+            underline: Some(UnderlineStyle {
+                thickness: px(1.),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let urls: Vec<_> = links.iter().map(|r| body[r.clone()].to_owned()).collect();
+        base.child(
+            InteractiveText::new(
+                ("links", line.seq),
+                StyledText::new(body.clone())
+                    .with_highlights(links.iter().map(|r| (r.clone(), style))),
+            )
+            .on_click(links, move |i, _, cx| cx.open_url(&urls[i])),
+        )
+        .into_any_element()
+    }
+    /// Messages on their way, while a channel opens.
+    fn history_ghost(&self) -> AnyElement {
+        let mut list = col().size_full().justify_end().gap_5().p_5();
+        for i in 0..5usize {
+            let bar = |k: usize, w: f32, h: f32| {
+                ghost(
+                    ("line-ghost", i * 3 + k),
+                    div().w(relative(w)).h(px(h)).rounded_full(),
+                )
+            };
+            list = list.child(
+                row()
+                    .gap_3()
+                    .items_start()
+                    .child(ghost(
+                        ("face-ghost", i),
+                        div().size(px(38.)).flex_none().rounded_full(),
+                    ))
+                    .child(col().flex_1().gap_2().child(bar(0, 0.16, 12.)).child(bar(
+                        1,
+                        0.4 + (i * 7 % 5) as f32 * 0.09,
+                        14.,
+                    ))),
+            );
+        }
+        list.into_any_element()
+    }
     pub(super) fn messages(&self, cx: &mut Cx) -> AnyElement {
         if self.lines().is_empty() {
+            let ready = self.feed().is_some_and(log::Feed::ready);
             return col()
                 .flex_1()
                 .min_h_0()
                 .overflow_hidden()
                 .justify_center()
                 .items_center()
-                .child(self.enter_panel("empty", self.empty_channel(cx)))
+                .child(if ready {
+                    self.enter_panel("empty", self.empty_channel(cx).px_6())
+                } else {
+                    self.history_ghost()
+                })
                 .into_any_element();
         }
         let feed = self.feed();
         let loading = feed.is_some_and(|f| f.loading.is_some());
         let more = feed.is_some_and(|f| f.more);
         let mut history = div()
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .id("chat-log")
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .px_5()
             .py_4()
             .on_scroll(cx.listener(|v, _, _, cx| {
                 if v.scroll.offset().y > px(-120.) {
                     v.older(cx)
                 }
+                let away = v.scroll.max_offset().y + v.scroll.offset().y > px(420.);
+                if away != v.away {
+                    v.away = away;
+                    cx.notify()
+                }
             }));
         let mut day = None;
+        let mut above: Option<&Message> = None;
         for (i, line) in self.lines().iter().enumerate() {
             let at = when(line.data.ts);
             let date = at.map(|t| t.date_naive());
             // One wrapper per line keeps scroll_to_item indexes equal to line indexes.
-            let mut item = col();
+            let mut item = col().px_2();
             if i == 0 && more {
-                item = item.child(
-                    row().justify_center().pb_2().child(
-                        button(
-                            "older",
-                            "",
-                            if loading {
-                                "Loading…"
-                            } else {
-                                "Earlier messages"
-                            },
-                            PANEL,
-                            cx,
-                            |v, _, cx| v.older(cx),
-                        )
-                        .h(px(28.)),
-                    ),
-                );
+                item = item.child(row().justify_center().pb_2().child(if loading {
+                    row()
+                        .h(px(30.))
+                        .gap_2()
+                        .child(spinner("older-busy", 15., SAND))
+                        .child(text("Loading earlier messages…", 13., GRAY))
+                        .into_any_element()
+                } else {
+                    button("older", "", "Earlier messages", PANEL, cx, |v, _, cx| {
+                        v.older(cx)
+                    })
+                    .h(px(30.))
+                    .into_any_element()
+                }));
             }
-            if date.is_some() && date != day {
+            let new_day = date.is_some() && date != day;
+            if new_day {
                 day = date;
                 let today = Local::now().date_naive();
                 let label = at.map_or(String::new(), |t| {
                     if date == Some(today) {
                         "Today".into()
+                    } else if date == today.pred_opt() {
+                        "Yesterday".into()
                     } else {
                         t.format("%A, %-d %B %Y").to_string()
                     }
                 });
                 item = item.child(
-                    row()
-                        .gap_3()
-                        .py_2()
-                        .child(div().flex_1().h(px(1.)).bg(rgb(LINE)))
-                        .child(text(label, 12., GRAY))
-                        .child(div().flex_1().h(px(1.)).bg(rgb(LINE))),
+                    row().justify_center().pt_4().pb_2().child(
+                        text(label, 12., GRAY)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .px_3()
+                            .py(px(3.))
+                            .rounded_full()
+                            .bg(rgb(PANEL)),
+                    ),
                 );
             }
+            // Messages sent right after each other read as one.
+            let joined = !new_day
+                && above.is_some_and(|a| {
+                    a.data.author == line.data.author
+                        && line.data.ts.saturating_sub(a.data.ts) < 300_000
+                });
+            above = Some(line);
             let seq = line.seq;
             let name = self.author(line);
             // Someone who is only here on their phone still has their picture.
@@ -214,84 +323,92 @@ impl Room {
                 true => a,
                 false => self.holders(line).first().copied().unwrap_or(a),
             });
-            let body = line.data.body.clone();
-            let status = match &line.delivery {
+            let failed = match &line.delivery {
                 Some(d) if d.attempts >= 3 && d.at <= Instant::now() => Some(true),
                 Some(_) => Some(false),
                 None => None,
             };
+            let clock = at.map_or(String::new(), |t| t.format("%H:%M").to_string());
+            let left = if joined {
+                text(clock.clone(), 10.5, GRAY)
+                    .w(px(40.))
+                    .flex_none()
+                    .pt(px(4.))
+                    .text_center()
+                    .invisible()
+                    .group_hover("message", |s| s.visible())
+                    .into_any_element()
+            } else {
+                div()
+                    .id(("message-face", seq))
+                    .flex_none()
+                    .cursor_pointer()
+                    .child(self.avatar(face, &name, 40., self.talking.contains(&line.author)))
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.show_person(face, w, cx);
+                        cx.notify()
+                    }))
+                    .into_any_element()
+            };
             let message = div()
                 .group("message")
-                .rounded(px(10.))
-                .hover(|s| s.bg(rgba(0xffffff06)))
+                .relative()
+                .rounded(px(12.))
+                .hover(|s| s.bg(rgba(0xffffff07)))
                 .flex()
                 .gap_3()
-                .py_2()
-                .child(div().id(("message-face", seq)).child(self.avatar(
-                    face,
-                    &name,
-                    38.,
-                    self.talking.contains(&line.author),
-                )))
+                .px_3()
+                .py(px(if joined { 2. } else { 5. }))
+                .when(!joined && !new_day, |d| d.mt(px(9.)))
+                .child(left)
                 .child(
                     col()
-                        .gap(px(4.))
                         .flex_1()
                         .min_w_0()
-                        .child(
-                            row()
-                                .gap_3()
-                                .h(px(24.))
-                                .child(title(name, 14.).truncate())
-                                .child(text(
-                                    at.map_or(String::new(), |t| t.format("%H:%M").to_string()),
-                                    12.,
-                                    GRAY,
-                                ))
-                                .when(line.data.edited && !line.data.deleted, |r| {
-                                    r.child(text("edited", 12., GRAY))
-                                })
-                                .when(status == Some(false), |r| {
-                                    r.child(text("Sending…", 12., GRAY))
-                                })
-                                .when(status == Some(true), |r| {
-                                    r.child(text("Not sent", 12., 0xffa0a8)).child(
-                                        button(
-                                            ("retry", seq),
-                                            "",
-                                            "Try again",
-                                            RAISED,
-                                            cx,
-                                            move |v, _, cx| v.retry_one(seq, cx),
-                                        )
-                                        .h(px(24.))
-                                        .px_2(),
-                                    )
-                                })
-                                .child(div().flex_1())
-                                .children(self.line_actions(line, cx)),
-                        )
-                        .when(line.data.deleted, |d| {
-                            d.child(text("Message deleted", 14., GRAY))
-                        })
-                        .when(!body.is_empty(), |d| {
+                        .when(!joined, |d| {
                             d.child(
-                                text(body.clone(), 15., INK)
-                                    .min_w_0()
-                                    .id(("body", seq))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |v, _, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            body.clone(),
-                                        ));
-                                        v.notify("Copied.", cx);
-                                    })),
+                                row()
+                                    .gap_2()
+                                    .h(px(20.))
+                                    .child(title(name, 14.5).min_w_0().truncate())
+                                    .child(text(clock, 12., GRAY)),
                             )
                         })
+                        .when(line.data.deleted, |d| {
+                            d.child(text("Message deleted", 14., GRAY).italic())
+                        })
+                        .when(!line.data.body.is_empty(), |d| d.child(self.body(line)))
                         .when_some(line.media.as_ref(), |d, media| {
-                            d.child(self.media_card(line, media, false, cx))
+                            d.child(self.media_card(line, media, cx))
+                        })
+                        .when(line.data.edited && !line.data.deleted, |d| {
+                            d.child(text("Edited", 11.5, GRAY))
+                        })
+                        .when(failed == Some(false), |d| {
+                            d.child(
+                                row()
+                                    .gap(px(5.))
+                                    .child(spinner(("sending", seq), 12., GRAY))
+                                    .child(text("Sending…", 12., GRAY)),
+                            )
+                        })
+                        .when(failed == Some(true), |d| {
+                            d.child(
+                                row().gap_2().child(text("Not sent", 12.5, ROSE)).child(
+                                    button(
+                                        ("retry", seq),
+                                        "",
+                                        "Try again",
+                                        RAISED,
+                                        cx,
+                                        move |v, _, cx| v.retry_one(seq, cx),
+                                    )
+                                    .h(px(26.)),
+                                ),
+                            )
                         }),
-                );
+                )
+                .children(self.line_actions(line, cx));
             item = item.child(if seq == self.seq {
                 self.enter_panel(("message", seq), message)
             } else {
@@ -299,6 +416,72 @@ impl Room {
             });
             history = history.child(item);
         }
-        history.into_any_element()
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(history)
+            .when(self.away, |d| {
+                d.child(
+                    row().absolute().bottom_2().w_full().justify_center().child(
+                        self.enter_panel(
+                            "latest",
+                            div().child(
+                                button(
+                                    "to-latest",
+                                    "down",
+                                    "Latest messages",
+                                    RAISED,
+                                    cx,
+                                    |v, _, _| {
+                                        v.away = false;
+                                        v.scroll.scroll_to_bottom()
+                                    },
+                                )
+                                .rounded_full()
+                                .shadow_lg(),
+                            ),
+                        ),
+                    ),
+                )
+            })
+            .into_any_element()
     }
+}
+
+/// Web addresses in a message, as ranges of its text.
+fn links(body: &str) -> Vec<std::ops::Range<usize>> {
+    let mut found = vec![];
+    let mut from = 0;
+    while let Some(i) = body[from..].find("http").map(|i| from + i) {
+        let rest = &body[i..];
+        let end = rest
+            .find(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"'))
+            .unwrap_or(rest.len());
+        let url = rest[..end].trim_end_matches(['.', ',', ')', '!', '?', ';', ':', '\'']);
+        let host = url
+            .strip_prefix("https://")
+            .or_else(|| url.strip_prefix("http://"));
+        if host.is_some_and(|h| !h.is_empty()) {
+            found.push(i..i + url.len());
+        }
+        from = i + end.max(4);
+    }
+    found
+}
+
+#[cfg(test)]
+#[core::prelude::v1::test]
+fn finds_links_in_text() {
+    let see = |s: &str| {
+        links(s)
+            .into_iter()
+            .map(|r| s[r].to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        see("Look (https://a.example/x?y=1), or http://b.example."),
+        ["https://a.example/x?y=1", "http://b.example"]
+    );
+    assert!(see("http https:// httpé javascript:alert(1) file:///c:/x").is_empty());
 }

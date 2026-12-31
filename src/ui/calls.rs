@@ -1,35 +1,25 @@
 use super::*;
 use crate::spatial::{Mode, Spatial};
 
-fn action(
+/// A large round control with its name below it.
+fn control(
     id: &'static str,
     sym: &str,
     name: &'static str,
-    bg: u32,
+    colors: (u32, u32),
     cx: &mut Cx,
     f: impl Fn(&mut Room, &mut Window, &mut Cx) + 'static,
-) -> Stateful<Div> {
+) -> Div {
     col()
-        .id(id)
         .items_center()
-        .justify_center()
-        .gap_1()
-        .h(px(58.))
-        .px_2()
-        .min_w(px(74.))
-        .rounded(px(13.))
-        .bg(rgb(bg))
-        .hover(move |s| s.bg(rgb(bg).blend(rgba(0xffffff19))))
-        .cursor_pointer()
-        .relative()
-        .active(|s| s.top(px(2.)).opacity(0.84))
-        .child(icon(sym, 20., INK))
-        .child(text(name, 12., INK).font_weight(FontWeight::SEMIBOLD))
-        .on_click(cx.listener(move |v, _, w, cx| {
-            f(v, w, cx);
-            cx.notify()
-        }))
+        .gap(px(5.))
+        .w(px(62.))
+        .child(round(id, sym, name, 46., colors, cx, f))
+        .child(text(name, 11.5, GRAY))
 }
+const PLAIN: (u32, u32) = (RAISED, INK);
+const OFF: (u32, u32) = (MUTED, ROSE);
+const LIT: (u32, u32) = (ACCENT, DARK);
 fn hit_area(rect: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
     canvas(move |bounds, _, _| rect.set(Some(bounds)), |_, _, _, _| {})
         .absolute()
@@ -63,22 +53,67 @@ impl Room {
         self.unread = 0;
         self.close(w, cx)
     }
-    pub(super) fn chat_button(&self, cx: &mut Cx) -> Stateful<Div> {
-        let label = if self.unread > 0 {
-            format!("Chat ({})", self.unread)
-        } else if !self.transfers.is_empty() {
-            "Chat · Files".into()
-        } else {
-            "Chat".into()
-        };
-        button(
-            "to-chat",
-            "chat",
-            &label,
-            if self.unread > 0 { BLUE } else { RAISED },
-            cx,
-            Self::chat,
-        )
+    pub(super) fn chat_button(&self, cx: &mut Cx) -> Div {
+        let news = self.unread > 0 && !self.side_chat;
+        div()
+            .relative()
+            .child(round(
+                "to-chat",
+                "chat",
+                if self.side_chat {
+                    "Hide chat"
+                } else {
+                    "Chat next to this"
+                },
+                36.,
+                if self.side_chat {
+                    (RAISED, SAND)
+                } else {
+                    (PANEL, INK)
+                },
+                cx,
+                |v, w, cx| {
+                    v.side_chat = !v.side_chat;
+                    v.unread = 0;
+                    if v.side_chat {
+                        v.scroll.scroll_to_bottom();
+                        v.composer.focus_handle(cx).focus(w, cx)
+                    }
+                },
+            ))
+            .when(news, |d| {
+                d.child(
+                    row()
+                        .absolute()
+                        .top(px(-4.))
+                        .right(px(-4.))
+                        .min_w(px(18.))
+                        .h(px(18.))
+                        .px_1()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(rgb(ACCENT))
+                        .child(
+                            text(self.unread.min(99).to_string(), 11., DARK)
+                                .font_weight(FontWeight::BOLD),
+                        ),
+                )
+            })
+    }
+    /// How many people are being rung, and the name when it is one.
+    fn ringing(&self) -> Option<String> {
+        if self.outgoing.is_empty() {
+            return None;
+        }
+        Some(match self.people(self.outgoing.iter()) {
+            1 => self
+                .outgoing
+                .iter()
+                .find_map(|id| self.by_id(*id))
+                .map(|m| m.name.clone())
+                .unwrap_or_else(|| self.who(*self.outgoing.iter().next().unwrap())),
+            n => format!("{n} people"),
+        })
     }
     pub(super) fn voice_time(&self) -> String {
         let secs = self.call_since.map(|t| t.elapsed().as_secs()).unwrap_or(0);
@@ -92,203 +127,328 @@ impl Room {
         }
     }
     pub(super) fn voice_dock(&self, cx: &mut Cx) -> Div {
-        let muted = self.muted || self.deaf;
+        let name = self
+            .voice_choice()
+            .map_or("Voice".into(), |c| c.name.clone());
+        let ringing = self.ringing();
         col()
             .gap_2()
             .p_2()
-            .rounded(px(12.))
+            .rounded(px(14.))
             .border_1()
-            .border_color(rgb(0x28443e))
-            .bg(linear_gradient(
-                110.,
-                linear_color_stop(rgb(0x16332e), 0.),
-                linear_color_stop(rgb(0x161f26), 1.),
-            ))
+            .border_color(rgb(GREEN).opacity(0.25))
+            .bg(rgb(GREEN).opacity(0.08))
             .child(
                 row()
-                    .gap_2()
+                    .id("dock-open")
+                    .gap(px(9.))
                     .px_1()
-                    .py_1()
-                    .child(icon("signal", 17., GREEN))
+                    .cursor_pointer()
+                    .tooltip(tip("Back to the call"))
+                    .child(equalizer(9001))
                     .child(
-                        text(
-                            if self.deaf {
-                                "Deafened"
-                            } else if muted {
-                                "Mic muted"
-                            } else {
-                                "Voice connected"
-                            },
-                            14.,
-                            if muted { 0xffa0a8 } else { GREEN },
-                        )
-                        .flex_1(),
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(title(name, 13.5).truncate())
+                            .child(
+                                text(
+                                    ringing.map_or_else(
+                                        || format!("In voice · {}", self.voice_time()),
+                                        |who| format!("Calling {who}…"),
+                                    ),
+                                    12.,
+                                    GREEN,
+                                )
+                                .truncate(),
+                            ),
                     )
-                    .child(text(self.voice_time(), 12., GRAY)),
+                    .child(icon("expand", 16., GRAY))
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        v.collapsed = false;
+                        v.neutral.focus(w, cx);
+                        cx.notify()
+                    })),
             )
             .child(
                 row()
-                    .gap_1()
+                    .gap(px(6.))
                     .child(
-                        button(
-                            "mic",
-                            if muted { "mute" } else { "mic" },
-                            if muted { "Unmute" } else { "Mute" },
-                            if muted { 0x743242 } else { RAISED },
-                            cx,
-                            Self::toggle_mic,
-                        )
+                        button("dock-share", "screen", "Share", RAISED, cx, |v, w, cx| {
+                            v.show(Panel::Share, w, cx)
+                        })
                         .flex_1()
-                        .px_1()
-                        .rounded_r_none(),
+                        .h(px(34.)),
                     )
                     .child(
-                        self.arrow(
-                            "mic-devices",
-                            true,
-                            false,
-                            if muted { 0x743242 } else { RAISED },
-                            cx,
-                        )
-                        .ml(px(-4.)),
-                    )
-                    .child(button(
-                        "deaf",
-                        if self.deaf { "deaf" } else { "headphones" },
-                        "",
-                        if self.deaf { RED } else { RAISED },
-                        cx,
-                        Self::deafen,
-                    ))
-                    .child(button("hangup", "hangup", "Leave", RED, cx, Self::toggle_voice).px_2()),
+                        button("hangup", "hangup", "Leave", RED, cx, Self::toggle_voice)
+                            .flex_1()
+                            .h(px(34.)),
+                    ),
             )
     }
-    pub(super) fn stage_controls(&self, cx: &mut Cx) -> Div {
+    /// The small arrow on the microphone that opens the list of devices.
+    fn devices_arrow(&self, id: &'static str, cx: &mut Cx) -> Stateful<Div> {
+        row()
+            .id(id)
+            .absolute()
+            .top(px(28.))
+            .right(px(3.))
+            .size(px(20.))
+            .justify_center()
+            .rounded_full()
+            .bg(rgb(PANEL))
+            .border_1()
+            .border_color(rgb(LINE))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(RAISED)))
+            .tooltip(tip("Choose microphone and speakers"))
+            .child(icon("chevron", 13., INK))
+            .on_click(cx.listener(|v, e: &ClickEvent, w, cx| {
+                v.open_menu(e.position(), w, cx);
+                cx.stop_propagation()
+            }))
+    }
+    pub(super) fn stage_controls(&self, cx: &mut Cx) -> AnyElement {
         let muted = self.muted || self.deaf;
         let mut dock = row()
-            .gap_2()
-            .justify_center()
-            .flex_none()
-            .h(px(84.))
-            .bg(rgb(0x101116));
+            .gap_1()
+            .items_start()
+            .px_3()
+            .pt_3()
+            .pb_2()
+            .rounded(px(24.))
+            .bg(rgb(PANEL))
+            .border_1()
+            .border_color(rgb(LINE))
+            .shadow_lg();
         if self.joined {
             dock = dock
                 .child(
-                    action(
+                    control(
                         "stage-mic",
                         if muted { "mute" } else { "mic" },
                         if muted { "Unmute" } else { "Mute" },
-                        if muted { 0x793446 } else { RAISED },
+                        if muted { OFF } else { PLAIN },
                         cx,
                         Self::toggle_mic,
                     )
-                    .rounded_r_none(),
+                    .relative()
+                    .child(self.devices_arrow("stage-devices", cx)),
                 )
-                .child(
-                    self.arrow(
-                        "stage-devices",
-                        true,
-                        true,
-                        if muted { 0x793446 } else { RAISED },
-                        cx,
-                    )
-                    .ml(px(-8.)),
-                )
-                .child(action(
+                .child(control(
                     "stage-deaf",
                     if self.deaf { "deaf" } else { "headphones" },
                     if self.deaf { "Listen" } else { "Deafen" },
-                    if self.deaf { 0x793446 } else { RAISED },
+                    if self.deaf { OFF } else { PLAIN },
                     cx,
                     Self::deafen,
-                ))
-                .child(action(
-                    "spatial",
-                    "radar",
-                    "Spatial audio",
-                    if self.config.spatial.enabled {
-                        0x414d9a
-                    } else {
-                        RAISED
-                    },
-                    cx,
-                    |v, w, cx| v.show(Panel::Spatial, w, cx),
                 ));
         } else {
-            dock = dock.child(action(
+            dock = dock.child(control(
                 "stage-join",
                 "headphones",
                 "Join voice",
-                BLUE,
+                (GREEN, 0x06281c),
                 cx,
                 Self::toggle_voice,
             ))
         }
-        if self.live.is_none() {
-            dock = dock
-                .child(
-                    action(
-                        "stage-share",
-                        "screen",
-                        "Share screen",
-                        if self.viewing { RAISED } else { BLUE },
-                        cx,
-                        |v, w, cx| v.show(Panel::Share, w, cx),
-                    )
-                    .rounded_r_none(),
-                )
-                .child(
-                    self.arrow(
-                        "stage-sources",
-                        false,
-                        true,
-                        if self.viewing { RAISED } else { BLUE },
-                        cx,
-                    )
-                    .ml(px(-8.)),
-                );
-        }
-        if self.joined {
-            dock = dock.child(action(
-                "stage-leave",
-                "hangup",
-                "Leave voice",
-                0xb7354b,
+        dock = if self.live.is_some() {
+            dock.child(control(
+                "stage-unshare",
+                "stop",
+                "Stop share",
+                OFF,
                 cx,
-                Self::toggle_voice,
+                Self::stop_share,
+            ))
+        } else {
+            dock.child(control(
+                "stage-share",
+                "screen",
+                "Share",
+                PLAIN,
+                cx,
+                |v, w, cx| v.show(Panel::Share, w, cx),
+            ))
+        };
+        if self.joined {
+            dock = dock.child(control(
+                "spatial",
+                "radar",
+                "3D sound",
+                if self.config.spatial.enabled {
+                    LIT
+                } else {
+                    PLAIN
+                },
+                cx,
+                |v, w, cx| v.show(Panel::Spatial, w, cx),
             ));
         }
         if self.viewing {
             dock = dock
-                .child(div().mx_1().w(px(1.)).h(px(36.)).bg(rgb(LINE)))
-                .child(action(
+                .child(control(
                     "stage-stream",
                     if self.stream_muted { "silent" } else { "voice" },
                     if self.stream_muted {
-                        "Unmute stream"
+                        "Sound on"
                     } else {
-                        "Mute stream"
+                        "Sound off"
                     },
-                    if self.stream_muted { 0x793446 } else { RAISED },
+                    if self.stream_muted { OFF } else { PLAIN },
                     cx,
                     Self::mute_stream,
                 ))
-                .child(action(
+                .child(control(
                     "end-view",
                     "close",
-                    "Stop watching",
-                    0x4d2433,
+                    "Stop",
+                    PLAIN,
                     cx,
                     Self::stop_watch,
                 ));
         }
-        if self.config.reduce_motion {
-            dock
-        } else {
-            div()
-                .flex_none()
-                .child(self.enter_panel(("stage-controls", self.viewing as usize), dock))
+        if self.joined {
+            dock = dock.child(control(
+                "stage-leave",
+                "hangup",
+                "Leave",
+                (RED, 0xffffff),
+                cx,
+                Self::toggle_voice,
+            ));
         }
+        row()
+            .flex_none()
+            .justify_center()
+            .pb_4()
+            .pt_1()
+            .child(self.enter_panel(("stage-controls", self.viewing as usize), dock))
+            .into_any_element()
+    }
+    fn seat(
+        &self,
+        id: Option<PeerId>,
+        name: String,
+        muted: bool,
+        face: f32,
+        cx: &mut Cx,
+    ) -> AnyElement {
+        let active = self.talking.contains(&id) && !muted;
+        let key = id.unwrap_or_default() as usize;
+        let cover = self.look(id).map(|l| &l.cover);
+        let live = id
+            .and_then(|n| self.members.get(&n))
+            .is_some_and(|m| m.live.is_some());
+        let note = if id.is_some_and(|i| self.config.spatial.volume(i) == 0) {
+            Some("Muted for you")
+        } else if id.is_none() && self.deaf {
+            Some("Not listening")
+        } else {
+            None
+        };
+        let ring = |alpha: f32, spread: f32, blur: f32| BoxShadow {
+            color: rgb(GREEN).opacity(alpha).into(),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(blur),
+            spread_radius: px(spread),
+            inset: false,
+        };
+        let portrait = self.avatar(id, &name, face, false);
+        let tile = col()
+            .id(("caller", key))
+            .size_full()
+            .relative()
+            .rounded(px(20.))
+            .items_center()
+            .justify_center()
+            .bg(rgb(PANEL))
+            .when(active, |d| {
+                d.shadow(vec![ring(1., 2.5, 0.), ring(0.35, 4., 22.)])
+            })
+            .child(div().absolute().inset_0().opacity(0.5).child(self.cover(
+                ("speaker-art", key),
+                cover,
+                20.,
+            )))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(20.))
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(rgba(0x0c0c1166), 0.),
+                        linear_color_stop(rgba(0x0c0c11d9), 1.),
+                    )),
+            )
+            .child(if active {
+                waves("speaker-waves", face * 1.75, face, GREEN, portrait).into_any_element()
+            } else {
+                row()
+                    .size(px(face * 1.75))
+                    .justify_center()
+                    .child(portrait)
+                    .into_any_element()
+            })
+            .child(
+                row().absolute().left_3().right_3().bottom_3().child(
+                    row()
+                        .max_w_full()
+                        .gap(px(7.))
+                        .h(px(32.))
+                        .px_3()
+                        .rounded_full()
+                        .bg(rgba(0x0c0c11d0))
+                        .map(|d| {
+                            if muted {
+                                d.child(icon("mute", 15., ROSE))
+                            } else if active {
+                                d.child(equalizer(key))
+                            } else {
+                                d.child(icon("mic", 15., GRAY))
+                            }
+                        })
+                        .child(title(name, 13.5).min_w_0().truncate())
+                        .when(id.is_none(), |d| d.child(text("You", 12.5, GRAY)))
+                        .children(note.map(|n| text(n, 12.5, ROSE))),
+                ),
+            )
+            .when(live, |t| {
+                t.child(
+                    row()
+                        .absolute()
+                        .top_3()
+                        .left_3()
+                        .right_3()
+                        .child(chip("LIVE", ROSE))
+                        .child(div().flex_1())
+                        .child(
+                            button(
+                                ("watch-in-call", key),
+                                "screen",
+                                "Watch screen",
+                                ACCENT,
+                                cx,
+                                move |v, w, cx| {
+                                    v.start_watch(id.unwrap(), w, cx);
+                                    cx.stop_propagation()
+                                },
+                            )
+                            .h(px(34.))
+                            .rounded_full(),
+                        ),
+                )
+            })
+            .when(id.is_some(), |d| {
+                d.cursor_pointer().on_click(cx.listener(move |v, _, w, cx| {
+                    v.show_person(id, w, cx);
+                    cx.notify();
+                }))
+            });
+        self.enter_panel(("seat", key), div().size_full().child(tile))
     }
     pub(super) fn call_stage(&self, cx: &mut Cx) -> Div {
         let mut people = vec![(None, self.config.name.clone(), self.muted || self.deaf)];
@@ -298,186 +458,190 @@ impl Room {
                 .filter(|m| m.voice && self.same_voice(m.id))
                 .map(|m| (Some(m.id), m.name.clone(), m.muted)),
         );
-        let count = people.len();
-        let columns = if count > 4 { 3 } else { count.min(2) };
+        let mut rung = HashSet::new();
+        let ringing: Vec<_> = self
+            .outgoing
+            .iter()
+            .filter(|id| {
+                let person = self.by_id(**id).map_or(String::new(), |m| m.key.clone());
+                person.is_empty() || rung.insert(person)
+            })
+            .map(|id| {
+                (
+                    *id,
+                    self.by_id(*id)
+                        .map_or_else(|| self.who(*id), |m| m.name.clone()),
+                )
+            })
+            .collect();
+        let count = people.len() + ringing.len();
+        let columns = match count {
+            1 => 1,
+            2..=4 => 2,
+            _ => 3,
+        };
         let rows = count.div_ceil(columns);
-        let mut grid = col().gap_3().min_h_0().flex_1().p_4().bg(rgb(0x0b0c10));
-        let mut tiles = col()
+        let face = if rows == 1 { 104. } else { 68. };
+        let mut seats: Vec<AnyElement> = people
+            .into_iter()
+            .map(|(id, name, muted)| self.seat(id, name, muted, face, cx))
+            .collect();
+        for (id, name) in ringing {
+            let portrait = self.avatar(Some(id), &name, face, false);
+            seats.push(
+                self.enter_panel(
+                    ("ringing", id),
+                    col()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(20.))
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .bg(rgb(SIDE))
+                        .child(waves("ringing-waves", face * 1.9, face, ACCENT, portrait))
+                        .child(title(name, 16.).truncate())
+                        .child(text("Ringing…", 13.5, SAND)),
+                ),
+            );
+        }
+        let mut grid = col()
             .id("voice-grid")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .p_4()
             .gap_3()
-            .size_full()
             .overflow_y_scroll();
-        for group in people.chunks(columns) {
+        let mut seats = seats.into_iter();
+        for _ in 0..rows {
             let mut line = row()
                 .w_full()
                 .gap_3()
-                .min_h(px(162.))
+                .min_h(px(170.))
                 .flex_1()
                 .justify_center();
-            for (id, name, muted) in group {
-                let (id, muted) = (*id, *muted);
-                let active = self.talking.contains(&id) && !muted;
-                let key = id.unwrap_or_default() as usize;
-                let cover = self.look(id).map(|l| &l.cover);
-                let live = id
-                    .and_then(|n| self.members.get(&n))
-                    .is_some_and(|m| m.live.is_some());
-                let status = if id.is_some_and(|i| self.config.spatial.volume(i) == 0) {
-                    "Muted for you"
-                } else if id.is_none() && self.deaf {
-                    "Deafened"
-                } else if muted {
-                    "Muted"
-                } else if active {
-                    "Speaking"
-                } else {
-                    "In voice"
-                };
-                let color = if muted {
-                    0xffa9ad
-                } else if active {
-                    GREEN
-                } else {
-                    0xc5c8d8
-                };
-                let label = if id.is_none() {
-                    format!("{name}  ·  You")
-                } else {
-                    name.clone()
-                };
-                let face = if rows == 1 { 96. } else { 64. };
-                let tile = col()
-                    .id(("caller", key))
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .relative()
-                    .rounded(px(16.))
-                    .overflow_hidden()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .border_2()
-                    .border_color(rgb(if active { GREEN } else { 0x252733 }))
-                    .bg(rgb(PANEL))
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .child(self.cover(("speaker-art", key), cover)),
-                    )
-                    .when(active && !self.config.reduce_motion, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .bg(linear_gradient(
-                                    180.,
-                                    linear_color_stop(rgba(0x36deb052), 0.),
-                                    linear_color_stop(rgba(0x36deb000), 0.9),
-                                ))
-                                .with_animation(
-                                    ("speaker-light", key),
-                                    Animation::new(Duration::from_millis(300))
-                                        .with_easing(ease_out_quint()),
-                                    |l, p| l.opacity(p),
-                                ),
-                        )
-                    })
-                    .child(div().absolute().inset_0().bg(linear_gradient(
-                        180.,
-                        linear_color_stop(rgba(0x0b0c1990), 0.),
-                        linear_color_stop(rgba(0x090a12ed), 1.),
-                    )))
-                    .child(
-                        div()
-                            .id(("speaker-face", key))
-                            .when(id.is_some(), |d| {
-                                d.cursor_pointer().on_click(cx.listener(move |v, _, w, cx| {
-                                    v.show_person(id, w, cx);
-                                    cx.notify();
-                                }))
-                            })
-                            .child(self.avatar(id, name, face, active)),
-                    )
-                    .child(
-                        title(label, if rows == 1 { 20. } else { 15. })
-                            .truncate()
-                            .max_w(relative(0.88)),
-                    )
-                    .child(
-                        row()
-                            .gap_1()
-                            .when(active && !self.config.reduce_motion, |d| {
-                                d.child(equalizer(key))
-                            })
-                            .when(!active || self.config.reduce_motion, |d| {
-                                d.child(icon(if muted { "mute" } else { "mic" }, 15., color))
-                            })
-                            .child(text(status, 13., color)),
-                    )
-                    .when(live, |t| {
-                        t.child(
-                            button(
-                                ("watch-in-call", key),
-                                "screen",
-                                "Watch",
-                                BLUE,
-                                cx,
-                                move |v, w, cx| v.start_watch(id.unwrap(), w, cx),
-                            )
-                            .absolute()
-                            .top_2()
-                            .right_2()
-                            .h(px(30.))
-                            .px_2(),
-                        )
-                    });
-                line = line.child(if self.config.reduce_motion {
-                    tile.into_any_element()
-                } else {
-                    tile.with_animation(
-                        ("seat", key),
-                        Animation::new(Duration::from_millis(235)).with_easing(ease_out_quint()),
-                        |t, p| t.opacity(p).top(px((1. - p) * 10.)),
-                    )
-                    .into_any_element()
-                });
+            for seat in seats.by_ref().take(columns) {
+                line = line.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .when(columns == 3, |d| d.max_w(relative(0.333)))
+                        .child(seat),
+                );
             }
-            tiles = tiles.child(line);
+            grid = grid.child(line);
         }
-        grid = grid.child(tiles);
-        if count == 1 && self.outgoing.is_empty() {
-            grid = grid.child(
+        let mut stage = col().flex_1().min_h_0().child(grid);
+        if count == 1 {
+            let alone = self.members.is_empty();
+            stage = stage.child(
                 row()
+                    .pb_3()
                     .justify_center()
                     .gap_3()
                     .child(text(
-                        if self.members.is_empty() {
-                            "You’re the first here. Invite someone to your room."
+                        if alone {
+                            "You’re the first here."
                         } else {
-                            "You’re the first in voice. Call the room to ring everyone."
+                            "You’re the first in voice."
                         },
                         14.,
                         GRAY,
                     ))
-                    .when(self.members.is_empty(), |r| {
-                        r.child(button(
+                    .child(if alone {
+                        button(
                             "call-invite",
                             "invite",
-                            "Invite",
+                            "Invite people",
                             RAISED,
                             cx,
                             |v, w, cx| v.show(Panel::Invite, w, cx),
-                        ))
+                        )
+                    } else {
+                        button(
+                            "ring-all",
+                            "phone",
+                            "Ring everyone",
+                            RAISED,
+                            cx,
+                            |v, w, cx| v.call(None, w, cx),
+                        )
                     }),
             );
+        } else if !self.outgoing.is_empty() {
+            stage = stage.child(row().pb_3().justify_center().child(button(
+                "cancel-call",
+                "close",
+                "Stop ringing",
+                RAISED,
+                cx,
+                |v, _, _| v.cancel_calls(),
+            )));
         }
-        col()
-            .flex_1()
-            .min_h_0()
-            .child(grid)
-            .child(self.stage_controls(cx))
+        stage.child(self.stage_controls(cx))
+    }
+    pub(super) fn stage_header(&self, cx: &mut Cx) -> Div {
+        let voice = self
+            .voice_choice()
+            .map(|c| (c.name.clone(), self.in_voice(&c.id)));
+        let (name, count) = voice.unwrap_or(("Voice".into(), 1));
+        row()
+            .h(px(58.))
+            .flex_none()
+            .gap(px(8.))
+            .pl_4()
+            .pr_3()
+            .child(icon("voice", 20., GREEN))
+            .child(title(name, 16.).min_w_0().truncate())
+            .child(text(
+                format!(
+                    "{} · {}",
+                    if count == 1 {
+                        "Just you".into()
+                    } else {
+                        format!("{count} in voice")
+                    },
+                    self.voice_time()
+                ),
+                13.,
+                GRAY,
+            ))
+            .child(div().flex_1())
+            .when(
+                self.outgoing.is_empty() && self.members.values().any(|m| self.callable(m)),
+                |d| {
+                    d.child(round(
+                        "call-room",
+                        "phone",
+                        "Ring everyone else",
+                        36.,
+                        (PANEL, INK),
+                        cx,
+                        |v, w, cx| v.call(None, w, cx),
+                    ))
+                },
+            )
+            .child(round(
+                "game-overlay",
+                "pop",
+                "Small window over your game",
+                36.,
+                (PANEL, INK),
+                cx,
+                Self::pop_out,
+            ))
+            .child(self.chat_button(cx))
+            .child(round(
+                "stage-min",
+                "shrink",
+                "Keep talking, go to chat",
+                36.,
+                (PANEL, INK),
+                cx,
+                Self::chat,
+            ))
     }
     fn slider_change(&mut self, i: usize, t: f32, cx: &mut Cx) {
         let s = &mut self.config.spatial;
@@ -503,7 +667,7 @@ impl Room {
                 row()
                     .child(title(label.to_owned(), 14.))
                     .child(div().flex_1())
-                    .child(text(value, 13., LILAC)),
+                    .child(text(value, 13., SAND)),
             )
             .child(
                 row()
@@ -518,7 +682,7 @@ impl Room {
                             .w_full()
                             .bg(rgb(LINE))
                             .rounded_full()
-                            .child(div().bg(rgb(BLUE)).w(relative(t)).h_full().rounded_full()),
+                            .child(div().bg(rgb(ACCENT)).w(relative(t)).h_full().rounded_full()),
                     )
                     .child(
                         div()
@@ -593,19 +757,12 @@ impl Room {
             .rounded(px(14.))
             .border_1()
             .border_color(rgb(LINE))
-            .bg(rgb(0x15171f));
+            .bg(rgb(BASE));
         for i in 1..10 {
             let f = relative(i as f32 / 10.);
             map = map
-                .child(
-                    div()
-                        .absolute()
-                        .left(f)
-                        .h_full()
-                        .w(px(1.))
-                        .bg(rgb(0x222532)),
-                )
-                .child(div().absolute().top(f).w_full().h(px(1.)).bg(rgb(0x222532)));
+                .child(div().absolute().left(f).h_full().w(px(1.)).bg(rgb(PANEL)))
+                .child(div().absolute().top(f).w_full().h(px(1.)).bg(rgb(PANEL)));
         }
         for r in [65., 132., 199., 266.] {
             map = map.child(
@@ -616,7 +773,7 @@ impl Room {
                     .size(px(2. * r))
                     .rounded_full()
                     .border_1()
-                    .border_color(rgba(0x8188fa33)),
+                    .border_color(rgba(0xffab6e33)),
             )
         }
         map = map
@@ -667,7 +824,7 @@ impl Room {
                     .w_full()
                     .items_center()
                     .gap_2()
-                    .child(icon("headphones", 29., LILAC))
+                    .child(icon("headphones", 29., SAND))
                     .child(title("Waiting for speakers", 16.))
                     .child(text("People appear here when they join voice.", 13., GRAY)),
             )
@@ -699,45 +856,30 @@ impl Room {
     }
     pub(super) fn sound_panel(&self, cx: &mut Cx) -> Div {
         let s = &self.config.spatial;
-        let mut modes = row().gap_1();
-        for (i, m) in Mode::ALL.into_iter().enumerate() {
-            modes = modes.child(
-                button(
-                    ("mode", i),
-                    "",
-                    &format!("{m:?}"),
-                    if s.mode == m { BLUE } else { RAISED },
-                    cx,
-                    move |v, _, cx| v.set_mode(m, cx),
-                )
-                .flex_1()
-                .px_1(),
-            );
-        }
+        let names = Mode::ALL.map(|m| format!("{m:?}"));
+        let labels: Vec<_> = names.iter().map(|n| ("", n.as_str())).collect();
+        let chosen = Mode::ALL.iter().position(|m| *m == s.mode).unwrap_or(0);
+        let modes = segments("sound-mode", &labels, chosen, cx, |v, i, _, cx| {
+            v.set_mode(Mode::ALL[i], cx)
+        });
         let controls = col()
             .flex_1()
             .min_w_0()
             .gap_3()
             .px_2()
-            .child(
-                row()
-                    .gap_2()
-                    .child(icon("headphones", 18., LILAC))
-                    .child(title("Headphone mix", 16.))
-                    .child(div().flex_1())
-                    .child(button(
-                        "spatial-enabled",
-                        if s.enabled { "check" } else { "" },
-                        if s.enabled { "On" } else { "Off" },
-                        if s.enabled { BLUE } else { RAISED },
-                        cx,
-                        |v, _, cx| {
-                            v.config.spatial.enabled = !v.config.spatial.enabled;
-                            v.sync_positions();
-                            v.save(cx)
-                        },
-                    )),
-            )
+            .child(option(
+                "spatial-enabled",
+                "headphones",
+                "3D sound",
+                "Hear each voice from its own direction.",
+                s.enabled,
+                cx,
+                |v, _, cx| {
+                    v.config.spatial.enabled = !v.config.spatial.enabled;
+                    v.sync_positions();
+                    v.save(cx)
+                },
+            ))
             .child(self.slider(
                 0,
                 "Stereo width",
@@ -816,21 +958,6 @@ impl Room {
     pub(super) fn mute_stream(&mut self, _: &mut Window, _: &mut Cx) {
         self.stream_muted = !self.stream_muted;
         self.mesh.picture().audio.mute(self.stream_muted)
-    }
-    pub(super) fn sound_button(&self, cx: &mut Cx) -> Stateful<Div> {
-        button(
-            "viewer-audio",
-            if self.stream_muted { "silent" } else { "voice" },
-            if self.stream_muted {
-                "Unmute stream"
-            } else {
-                "Mute stream"
-            },
-            if self.stream_muted { RED } else { RAISED },
-            cx,
-            Self::mute_stream,
-        )
-        .px_2()
     }
     pub(super) fn call(&mut self, target: Option<PeerId>, w: &mut Window, cx: &mut Cx) {
         let people: Vec<_> = self
@@ -919,45 +1046,54 @@ impl Room {
             self.notify("Ringing stopped.", cx);
         }
     }
-    pub(super) fn call_notice(&self, cx: &mut Cx) -> AnyElement {
-        let bar = row()
-            .mx_4()
-            .mt_3()
-            .p_3()
-            .gap_3()
-            .rounded(px(14.))
+    /// Someone is calling. Floats over whatever is open without blocking it.
+    pub(super) fn call_notice(&self, cx: &mut Cx) -> Option<Div> {
+        let (id, _) = self.incoming?;
+        let name = self
+            .by_id(id)
+            .map_or_else(|| self.who(id), |m| m.name.clone());
+        let place = self
+            .voices
+            .get(&id)
+            .and_then(|v| self.open()?.channels.iter().find(|c| c.id == *v));
+        let place = place.map_or("Voice".into(), |c| c.name.clone());
+        let portrait = self.avatar(Some(id), &name, 84., false);
+        let card = col()
+            .w(px(330.))
+            .items_center()
+            .px_5()
+            .pb_5()
+            .pt_2()
+            .rounded(px(26.))
+            .bg(rgb(PANEL))
             .border_1()
-            .border_color(rgb(0x404775))
-            .bg(rgb(0x222640));
-        if let Some((id, _)) = self.incoming {
-            let name = self.who(id);
-            self.enter_panel(
-                "incoming",
-                bar.child(self.avatar(Some(id), &name, 42., false))
-                    .child(
-                        col()
-                            .gap_1()
-                            .min_w_0()
-                            .flex_1()
-                            .child(title(format!("{name} is calling"), 16.).truncate())
-                            .child(text("Room voice · Others can join", 13., GRAY)),
-                    )
-                    .child(button(
+            .border_color(rgb(0x3a3a48))
+            .shadow_2xl()
+            .occlude()
+            .child(waves("incoming-waves", 164., 84., GREEN, portrait))
+            .child(title(name, 21.).max_w_full().truncate())
+            .child(text(format!("is calling you to {place}"), 14., GRAY))
+            .child(
+                row()
+                    .mt_5()
+                    .gap_4()
+                    .items_start()
+                    .child(control(
                         "decline-call",
                         "hangup",
                         "Decline",
-                        RED,
+                        (RED, 0xffffff),
                         cx,
                         move |v, _, _| {
                             v.mesh.call_signal(id, CallSignal::Decline);
                             v.incoming = None;
                         },
                     ))
-                    .child(button(
+                    .child(control(
                         "answer-muted",
                         "mute",
                         "Join muted",
-                        RAISED,
+                        PLAIN,
                         cx,
                         |v, w, cx| {
                             v.muted = true;
@@ -965,38 +1101,22 @@ impl Room {
                             v.toggle_voice(w, cx)
                         },
                     ))
-                    .child(button(
+                    .child(control(
                         "answer-call",
                         "phone",
                         "Answer",
-                        0x187654,
+                        (GREEN, 0x06281c),
                         cx,
                         Self::toggle_voice,
                     )),
-            )
-        } else if !self.outgoing.is_empty() {
-            let label = match self.people(self.outgoing.iter()) {
-                1 => self
-                    .outgoing
-                    .iter()
-                    .find_map(|id| self.by_id(*id))
-                    .map(|m| m.name.clone())
-                    .unwrap_or_else(|| self.who(*self.outgoing.iter().next().unwrap())),
-                n => format!("{n} people"),
-            };
-            bar.child(icon("phone", 18., GREEN))
-                .child(title(format!("Calling {label}…"), 14.).flex_1().truncate())
-                .child(button(
-                    "cancel-call",
-                    "",
-                    "Stop ringing",
-                    RAISED,
-                    cx,
-                    |v, _, _| v.cancel_calls(),
-                ))
-                .into_any_element()
-        } else {
-            div().into_any_element()
-        }
+            );
+        Some(
+            row()
+                .absolute()
+                .top(px(64.))
+                .w_full()
+                .justify_center()
+                .child(self.enter_panel("incoming", card)),
+        )
     }
 }

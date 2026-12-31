@@ -56,35 +56,24 @@ impl Room {
         body = body.child(
             row()
                 .gap_2()
-                .child(icon("users", 18., LILAC))
+                .child(icon("users", 18., SAND))
                 .child(title(label(&member.role), 14.).flex_1())
                 .when(!self.reachable(member), |r| {
                     r.child(text("Offline", 13., GRAY))
                 }),
         );
         if mine >= 3 && mine > theirs {
-            let mut roles = row().p_1().gap_1().bg(rgb(SIDE)).rounded_lg();
-            for role in ["member", "moderator", "admin"] {
-                if rank(role) >= mine {
-                    continue;
+            let open: Vec<_> = ["member", "moderator", "admin"]
+                .into_iter()
+                .filter(|r| rank(r) < mine)
+                .collect();
+            let labels: Vec<_> = open.iter().map(|r| ("", label(r))).collect();
+            let chosen = open.iter().position(|r| *r == member.role).unwrap_or(0);
+            let roles = segments("member-role", &labels, chosen, cx, move |v, i, _, cx| {
+                if i != chosen {
+                    v.act(|m, tag, key| m.set_role(tag, key, open[i]), cx);
                 }
-                let on = member.role == role;
-                roles = roles.child(
-                    button(
-                        SharedString::from(format!("role-{role}")),
-                        "",
-                        label(role),
-                        if on { RAISED } else { SIDE },
-                        cx,
-                        move |v, _, cx| {
-                            if !on {
-                                v.act(|m, tag, key| m.set_role(tag, key, role), cx);
-                            }
-                        },
-                    )
-                    .flex_1(),
-                );
-            }
+            });
             body = body.child(roles);
         }
         if mine >= 2 && mine > theirs {
@@ -226,6 +215,7 @@ impl Room {
                     }
                     v.select_text(None, w, cx);
                     v.rooms.remove(&tag);
+                    v.shelf.leave(tag);
                     v.feeds.retain(|(t, _), _| *t != tag);
                     v.config.rooms.remove(v.config.active);
                     v.config.active = 0;
@@ -237,10 +227,12 @@ impl Room {
     pub(super) fn room_status(&self, cx: &mut Cx) -> AnyElement {
         let room = self.community();
         let state = room.map_or("", |r| r.state.as_str());
+        let network = self.dht || !self.addresses.is_empty();
+        let waited = self.since.elapsed().as_secs();
         let (sym, head, body) = match state {
             _ if self.offline => (
                 "wifi",
-                "Connections are paused",
+                "Reconnecting…",
                 "Sandio’s connection service stopped. It restarts by itself in a moment.".into(),
             ),
             "legacy" => (
@@ -250,16 +242,18 @@ impl Room {
             ),
             "joining" => (
                 "radar",
-                "Looking for this room…",
-                if self.dht || !self.addresses.is_empty() {
-                    "A moderator, admin or the owner needs to have this room open to let you in.".into()
+                "Joining the room…",
+                if waited < 25 {
+                    "This usually takes a few seconds.".to_owned()
+                } else if network {
+                    "Still looking. Ask the owner, an admin or a moderator to open this room on their PC. You’ll get in as soon as they’re here.".into()
                 } else {
-                    "Connecting. Check that this PC is online.".to_owned()
+                    "Still connecting. Check that this PC is online.".into()
                 },
             ),
             "pending" => (
                 "users",
-                "Waiting for approval",
+                "Almost in",
                 "Check that both PCs show the same numbers, then approve on both.".into(),
             ),
             "removed" => (
@@ -273,9 +267,10 @@ impl Room {
                 room.and_then(|r| r.error.clone())
                     .unwrap_or_else(|| "Its saved messages can’t be read. Your other rooms are fine.".into()),
             ),
-            _ => ("radar", "Opening room…", String::new()),
+            _ => ("home", "Opening your room…", "Getting the latest messages.".into()),
         };
-        let mut actions = row().gap_2().mt_2();
+        let busy = self.offline || !matches!(state, "legacy" | "removed" | "failed");
+        let mut actions = row().gap_2().mt_3();
         if state == "legacy" && !self.offline {
             actions = actions.child(self.careful(
                 "upgrade".into(),
@@ -290,7 +285,7 @@ impl Room {
                 },
             ));
         }
-        if matches!(state, "legacy" | "joining") {
+        if state == "legacy" || (state == "joining" && waited >= 12) {
             actions = actions.child(button(
                 "status-help",
                 "wifi",
@@ -304,12 +299,61 @@ impl Room {
             actions = actions.child(button(
                 "status-leave",
                 "leave",
-                "Leave",
+                if state == "joining" {
+                    "Stop joining"
+                } else {
+                    "Leave"
+                },
                 PANEL,
                 cx,
                 |v, w, cx| v.show(Panel::Leave, w, cx),
             ));
         }
+        let middle = badge_icon(sym, 76., SAND);
+        let steps = matches!(state, "joining" | "pending").then(|| {
+            let at = match state {
+                "pending" => 2,
+                _ if network => 1,
+                _ => 0,
+            };
+            let names = [
+                "Connect to the network",
+                "Find someone in the room",
+                "Compare numbers and approve",
+                "Get the messages",
+            ];
+            let mut list = col()
+                .w(px(300.))
+                .gap_3()
+                .p_4()
+                .rounded(px(18.))
+                .bg(rgb(PANEL));
+            for (i, name) in names.into_iter().enumerate() {
+                let mark = row().size(px(20.)).flex_none().justify_center();
+                list = list.child(
+                    row()
+                        .gap_3()
+                        .child(if i < at {
+                            mark.rounded_full()
+                                .bg(rgb(GREEN))
+                                .child(icon("check", 13., 0x06281c))
+                        } else if i == at {
+                            mark.child(spinner("status-step", 19., SAND))
+                        } else {
+                            mark.child(dot(LINE))
+                        })
+                        .child(text(name, 14., if i <= at { INK } else { GRAY }).flex_1())
+                        .when(i == at && waited >= 5, |d| {
+                            d.child(text(
+                                format!("{}:{:02}", waited / 60, waited % 60),
+                                12.5,
+                                GRAY,
+                            ))
+                        }),
+                );
+            }
+            list
+        });
         col()
             .flex_1()
             .min_h_0()
@@ -323,9 +367,14 @@ impl Room {
                         .items_center()
                         .text_center()
                         .gap_3()
-                        .child(icon(sym, 32., LILAC))
-                        .child(title(head, 22.))
-                        .child(text(body, 14., GRAY))
+                        .child(if busy {
+                            waves("status-waves", 176., 76., ACCENT, middle).into_any_element()
+                        } else {
+                            middle.into_any_element()
+                        })
+                        .child(title(head, 24.))
+                        .child(text(body, 14.5, GRAY))
+                        .children(steps)
                         .child(actions),
                 ),
             )
