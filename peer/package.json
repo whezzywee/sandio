@@ -1,0 +1,39 @@
+{
+  "name": "sandio-peer",
+  "version": "0.11.0",
+  "private": true,
+  "license": "GPL-3.0-only",
+  "description": "Peer-to-peer engine for Sandio",
+  "main": "index.js",
+  "scripts": {
+    "test": "brittle-node test/*.test.js",
+    "test:bare": "brittle-bare test/*.test.js"
+  },
+  "dependencies": {
+    "@hyperswarm/secret-stream": "6.9.2",
+    "autobase": "7.28.2",
+    "b4a": "1.9.1",
+    "bare-dgram": "1.1.2",
+    "bare-events": "2.10.3",
+    "bare-fs": "4.10.0",
+    "bare-os": "3.9.4",
+    "bare-path": "3.1.3",
+    "bare-pipe": "4.4.2",
+    "bare-process": "4.5.1",
+    "bare-tcp": "2.6.1",
+    "blind-relay": "1.6.3",
+    "compact-encoding": "3.9.0",
+    "corestore": "7.16.1",
+    "hyperbee": "2.27.3",
+    "hypercore-crypto": "3.7.0",
+    "hyperdht": "6.37.0",
+    "hyperswarm": "4.17.2",
+    "protomux": "3.13.1",
+    "sodium-universal": "5.0.1"
+  },
+  "devDependencies": {
+    "bare": "1.41.0",
+    "bare-build": "2.2.0",
+    "brittle": "4.6.1"
+  }
+}

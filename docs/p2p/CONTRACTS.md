@@ -1,0 +1,184 @@
+# Sandio P2P contracts
+
+Shared interfaces for the Pear migration. Change this file first, then the code.
+
+## 1. Shape
+
+```
+Sandio.exe (Rust, GPUI)                 Sandio-Peer.exe (Bare, peer/)
+  UI, capture, codecs, audio, files  <-stdio->  Hyperswarm / HyperDHT, Autobase,
+  mesh.rs: one thread per live link           Hyperbee, Corestore, membership, LAN fallback
+```
+
+- The UI, capture, codecs, audio, spatial mixer and file code stay in Rust.
+- `peer/` is a JavaScript engine that runs on Bare and is shipped as one executable.
+  It opens no listening IPC port. The parent owns its stdin and stdout.
+- Media does not use WebRTC. Voice, screen and files travel over the same
+  encrypted Hyperswarm connection that carries chat, so a peer that connects
+  can always carry media. There is no second NAT traversal step.
+- Nothing requires a server run by the developer. The public HyperDHT bootstrap
+  nodes are the only default outside dependency, and they are overridable.
+
+## 2. Identity
+
+- The existing 32 byte secret in `<home>/identity` (DPAPI protected) stays the root.
+- `seed = BLAKE2s-256("sandio/p2p-identity/v1" || secret)`, computed in Rust and
+  passed to the engine over stdin only. Never on the command line, in the
+  environment, or in a log.
+- `hypercore-crypto.keyPair(seed)` (Ed25519) is the device identity. Its public
+  key is the Hyperswarm key, the community member key, and `Key` in Rust.
+- `PeerId` = first 8 bytes of the public key, little endian u64 (unchanged rule).
+
+## 3. Rooms are communities
+
+A Rust `Room` keeps `name` and `secret` (10 bytes, 16 character Crockford code) and gains
+optional fields, all `#[serde(default)]` so 0.10 settings load unchanged:
+
+| field | type | meaning |
+|---|---|---|
+| `key` | hex 32 bytes | Autobase key |
+| `enc` | hex 32 bytes | Autobase encryption key, random per community |
+| `invite` | 10 bytes | Current invite secret when it was reset |
+
+`Room::code()` shows `invite` when present, else `secret`. `Room::tag()` keeps using `secret`
+and stays a local identifier. Room id on IPC = hex of `tag()`.
+
+Topics, 32 bytes, keyed BLAKE2b through `hypercore-crypto`/sodium:
+
+- `inviteTopic = blake2b("sandio/invite-topic/v1", inviteSecret)`; joined by candidates and by online members.
+- `memberTopic = blake2b("sandio/member-topic/v1", enc)`; joined by members only.
+
+`invitePsk = blake2b("sandio/invite-psk/v1", inviteSecret)`. The topic never reveals the psk.
+
+### Joining
+
+1. Candidate finds a member on `inviteTopic`. Both sides open Protomux protocol `sandio/join/1`,
+   id = `inviteTopic`, and exchange `proof = blake2b(key=invitePsk, role || handshakeHash)`.
+   `role` differs per side so a proof cannot be reflected. A wrong proof closes the channel.
+2. The engine opens a link to Rust with `member: false`. Rust runs the existing
+   "Numbers match" approval over that link. `check` = first 6 bytes of `handshakeHash`.
+3. Only a member whose role may admit (moderator or higher) is offered candidates.
+   Other members answer `cannot-admit` and the candidate keeps looking.
+4. When both people approve, Rust sends `admit`. The engine appends the member record,
+   then sends `welcome { key, enc, name }` on the join channel. The candidate sent its
+   writer core key plus `sign(identity, "sandio/writer/v1" || communityContext || writerKey)` in step 1.
+5. After this every other member recognises the new person from the replicated log.
+   Nobody has to approve each pair of PCs again.
+
+### Rooms saved by 0.10
+
+They have no `key`. The engine joins `inviteTopic` and reports `state: "legacy"`.
+If an upgraded member is found, the PC joins through the steps above. PCs already in the
+local paired list are approved without a prompt. If nobody has upgraded it, the UI
+offers **Upgrade room**, which creates the community with this PC as owner. If two PCs
+upgraded separately and one community still has a single member, that one adopts the
+other. If both do, the lexicographically smaller key wins. Two communities with several
+members each are never merged; the UI says so.
+
+## 4. Community log
+
+Autobase, encrypted, Hyperbee view, `valueEncoding: 'json'`. Owner and admins are indexers.
+`apply` is deterministic: no clock, no randomness, no I/O outside the view.
+The author of an operation is always the member who owns `node.from.key`. A payload never names its author.
+
+Operations (`t`):
+
+| t | fields | who |
+|---|---|---|
+| `init` | name, owner, writer, name of owner, sig | first node only |
+| `member.add` | key, writer, name, sig | moderator+ ; refused for banned keys |
+| `member.role` | key, role | owner: any but owner. admin: moderator, member |
+| `member.remove` | key, ban | moderator+, only on a lower role |
+| `member.unban` | key | moderator+ |
+| `member.leave` | | self, not the owner |
+| `member.name` | name | self |
+| `room.name` | name | admin+ |
+| `room.invite` | invite (hex 10) | admin+ |
+| `channel.add` | id, name, kind (`text`/`voice`), locked | admin+ |
+| `channel.edit` | id, name, locked | admin+ |
+| `channel.remove` | id | admin+, at least one text channel stays |
+| `msg` | id, channel, body, ts, media?, reply? | member; `locked` channels need moderator+ |
+| `msg.edit` | id, body, ts | author |
+| `msg.delete` | id | author, or moderator+ on a lower role |
+
+Roles: `owner` > `admin` > `moderator` > `member`. Invalid operations are ignored, never thrown.
+Limits: body 8192 bytes, name 32 characters, channel name 32, 50 channels, 256 members,
+poster 20000 characters. Message `id` is 16 random bytes hex; a repeated id is ignored, which makes sends idempotent.
+Default channels: text `general` ("General") and voice `voice` ("Voice").
+
+View keys: `meta`, `member!<key>`, `writer!<writerKey>`, `ban!<key>`, `channel!<id>`,
+`msg!<channel>!<seq 16 hex>`, `id!<messageId>`.
+
+## 5. IPC
+
+Frame: `u32 LE length` of the rest, `u8 kind`, body. Maximum length 1 MiB.
+
+| kind | body | use |
+|---|---|---|
+| 0 | UTF-8 JSON | control |
+| 1 | `u32 LE link`, packet | ordered link packet, up to 64 KiB, boundaries preserved |
+| 2 | `u32 LE link`, packet | voice datagram, up to 1100 bytes, may be lost or reordered |
+| 3 | `u32 LE link`, `u32 LE bytes` | flow control credit |
+
+Each direction of a link starts with 256 KiB of credit for kind 1. The sender subtracts
+packet bytes and stops at zero. The engine returns credit when the network stream has
+drained, Rust when the packet has been consumed. Kind 2 uses no credit and is dropped when busy.
+
+Commands carry `n`; the engine answers `{"e":"reply","n":n,"ok":true,...}` or `{"ok":false,"error":"text"}`.
+
+Commands (`c`): `init {v:1,home,seed,name,port,lan,bootstrap?,relays?,rooms,active}`,
+`room.add {room}`, `room.upgrade {room,name}`, `room.create {room,name}`, `room.leave {room}`, `room.active {room|null}`,
+`name {name}`, `dial {addr}`, `history {room,channel,before?,limit}`, `post {room,channel,id,body,media?}`,
+`edit {room,id,body}`, `delete {room,id}`, `channel.add|edit|remove`, `role {room,key,role}`,
+`remove {room,key,ban}`, `unban {room,key}`, `room.name {room,name}`, `invite.reset {room}`,
+`admit {link}`, `link.close {link}`, `network {relays?,lan?}`, `quit`.
+
+Events (`e`): `ready {key}`,
+`net {dht, lan:[ip], firewalled, port_busy}`,
+`room {room, state, key, enc, name, invite, role, members:[{key,name,role}], bans, channels}`
+where `state` is `legacy|joining|pending|open|removed|conflict`,
+`messages {room, channel, order:[id], items:[message], more}` (tail diff: `items` holds only new or changed messages),
+`link.open {link, room, peer, member, check, route:"lan"|"direct"|"relay", initiator}`,
+`link.close {link}`, `reply`, `note {text}`.
+
+Message: `{id, author, name, body, ts, edited, deleted, media?}`.
+
+## 6. Live links
+
+Protomux protocol `sandio/live/1`, id = `memberTopic`, open only while the room is active on
+both PCs, so presence means "has this room open". One link per peer. LAN is preferred over
+direct, direct over relay. Packets are the existing `mesh.rs` packets.
+
+- Voice (packet type 1) goes as an unordered encrypted datagram (`secret-stream` `trySend`) with a
+  `u16` sequence number, and falls back to the ordered channel on LAN TCP.
+- Screen frames keep the acknowledgement scheme. The in-flight limit follows measured round
+  trip time (3 to 12 frames) so distance does not cap frame rate.
+- `Voice(on, muted)` becomes `Voice(Option<channel>, muted)`. Audio goes only to peers in the same voice channel.
+
+## 7. LAN fallback
+
+UDP beacon and TCP on 42638 move into the engine with the existing rules (private on-link
+addresses, no tunnels, TTL 1). The TCP stream is wrapped in `@hyperswarm/secret-stream` with
+the same identity, so a LAN connection and a DHT connection are handled by the same code.
+This keeps rooms working with no internet at all.
+
+## 8. Trust boundaries
+
+Everything from a peer is untrusted: validate type, size and role before use, in the
+engine for the log and in Rust for link packets. The engine only replicates with
+keys that are current members. Removed members lose their connection and replication at once.
+
+## 9. Verified facts (Windows x64, 2026-12-31)
+
+Measured with the pinned versions in `peer/package.json`:
+
+- `bare-build --host win32-x64 --format executable --base . --name Sandio-Peer --out dist index.js`
+  (run in `peer/`) produces `dist/win32-x64/Sandio-Peer.exe`, about 61 MB, in about 2 seconds.
+- Two compiled processes with Corestore, encrypted Autobase and Hyperswarm connect through a local
+  testnet in about 120 ms and move 1.1 Gbps through a Protomux channel in 48 KiB messages.
+- `conn.trySend(buffer)` and `conn.on('message')` on the secret stream deliver unordered datagrams. UDX MTU starts at 1200.
+- `new Pipe(0)` and `new Pipe(1)` from `bare-pipe` work with anonymous pipes, which is what Rust `Stdio::piped()` creates.
+- A **Node** test harness that spawns the engine must use `stdio: ['overlapped', 'overlapped', 'inherit']`.
+  With `'pipe'` the Node parent blocks, and any testnet it hosts blocks with it.
+- Bare has no `process`, `Buffer` or `require('crypto')` globals. Use `b4a`, `hypercore-crypto` and `bare-*` modules.
+- Node 26 and npm are on PATH. `npx brittle-node` and `npx brittle-bare` run tests.
