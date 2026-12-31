@@ -1,6 +1,5 @@
 package app.sandio
 
-import android.app.Activity
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.graphics.ImageDecoder
@@ -14,6 +13,7 @@ import android.widget.ImageView
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -90,7 +90,7 @@ private fun Zoom(tap: () -> Unit, grown: (Boolean) -> Unit = {}, content: @Compo
 
 @Composable
 private fun Fullscreen(awake: Boolean) {
-    val activity = LocalContext.current as Activity
+    val activity = LocalActivity.current ?: return
     DisposableEffect(Unit) {
         activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
         if (awake) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

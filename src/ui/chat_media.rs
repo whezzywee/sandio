@@ -470,27 +470,25 @@ impl Room {
         };
         let left = side("media-back", "left", "Previous", false, cx);
         let right = side("media-next", "right", "Next", true, cx);
-        let body =
-            div()
-                .id("lightbox-body")
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .on_click(cx.listener(|v, _, _, cx| v.close_lightbox(cx)))
-                .child(left)
-                .child(
-                    div()
-                        .id("lightbox-picture")
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(div().absolute().inset_0().child(self.enter_panel(
-                            ("lightbox", seq),
-                            div().size_full().child(picture),
-                        ))),
-                )
-                .child(right);
+        let body = div()
+            .id("lightbox-body")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .on_click(cx.listener(|v, _, _, cx| v.close_lightbox(cx)))
+            .child(left)
+            .child(
+                div()
+                    .id("lightbox-picture")
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(div().absolute().inset_0().child(
+                        self.enter_panel(("lightbox", seq), div().size_full().child(picture)),
+                    )),
+            )
+            .child(right);
         frame.child(head).child(body).child(
             row()
                 .h(px(62.))

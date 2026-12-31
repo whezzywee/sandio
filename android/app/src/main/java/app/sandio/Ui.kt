@@ -241,7 +241,7 @@ private fun Home() {
 
     val calling = Sandio.incoming != null
     val top = calling || page != null
-    Column(Modifier.fillMaxSize().covered(top || chat || stage)) {
+    Column(Modifier.fillMaxSize().covered(top || chat || stage).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
         BackHandler(tab != 0) { tab = 0 }
         AnimatedContent(tab, Modifier.weight(1f), {
             val way = if (targetState > initialState) 1 else -1
@@ -425,7 +425,7 @@ private fun Rooms() = Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrol
             Modifier.press(RoundedCornerShape(18.dp), fill) { Sandio.select(id) }.animateContentSize(spring(0.8f, 500f)).padding(7.dp),
             Arrangement.spacedBy(9.dp), Alignment.CenterVertically
         ) {
-            RoomTile(name, 34.dp)
+            RoomTile(name, id, 34.dp)
             if (on) Title(name, 14.sp, Modifier.widthIn(max = 160.dp).padding(end = 7.dp), lines = 1)
             if (news) Dot(Accent, 9.dp)
         }
@@ -434,8 +434,10 @@ private fun Rooms() = Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrol
 
 @Composable
 private fun Status(room: Room?, modifier: Modifier) {
+    val waited = seconds(Sandio.since)
     val none = Sandio.order.isEmpty()
     val (icon, head, body) = when {
+        none && waited < 20 -> Triple("radar", "Getting your rooms…", "")
         none -> Triple("home", "No rooms yet", "Create or join a room on your PC. It appears here by itself while both are connected.")
         room?.state == "removed" -> Triple("leave", "You’re no longer in this room", "Leave it on your PC, or ask for a new code there.")
         room?.state == "failed" -> Triple("wifi", "This room couldn’t be opened", room.error ?: "Your other rooms are fine.")
@@ -444,7 +446,6 @@ private fun Status(room: Room?, modifier: Modifier) {
         else -> Triple("radar", "Opening your room…", "")
     }
     val busy = icon == "radar"
-    val waited = seconds(Sandio.since)
     Column(modifier.fillMaxWidth().padding(32.dp), Arrangement.spacedBy(12.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
         if (busy) Waves(180.dp, 76.dp) { Badge(icon, 76.dp) } else Badge(icon, 76.dp)
         Title(head, 22.sp)

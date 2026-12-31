@@ -302,6 +302,7 @@ object Sandio {
                 linking = false
                 pairing = null
                 phase = Phase.Ready
+                since = SystemClock.elapsedRealtime()
                 update()
             }
             else -> if (linking) {
@@ -321,6 +322,7 @@ object Sandio {
         Screen.close()
         rooms.clear(); feeds.clear(); order = emptyList(); active = null; channel = null
         avatars.clear(); faces.clear()
+        Stills.clear()
         if (engine != null) stop() else if (!stopping) { erasing = false; startOver() }
         Background.update(app, false)
     }

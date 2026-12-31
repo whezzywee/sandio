@@ -293,9 +293,9 @@ const TILES: [(u32, u32); 6] = [
     (0xc9a6ee, 0x7850a8),
 ];
 /// A room's letter on its own colour, so rooms can be told apart at a glance.
-pub(super) fn tile(name: &str, n: f32) -> Div {
-    let sum: usize = name.bytes().map(usize::from).sum();
-    let (a, b) = TILES[sum % TILES.len()];
+/// The colour comes from the room's id, so a new name or another device keeps it.
+pub(super) fn tile(name: &str, tag: crate::trust::Tag, n: f32) -> Div {
+    let (a, b) = TILES[usize::from(tag[0]) % TILES.len()];
     row()
         .size(px(n))
         .flex_none()

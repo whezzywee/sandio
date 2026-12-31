@@ -338,6 +338,52 @@ extern "C" HRESULT video_read(Decoder* d,const byte8* bytes,UINT len,byte8* nv12
 } GUARD
 extern "C" void video_close(Decoder* d){delete d;}
 
+// The visible part of a decoded frame, upright, as packed BGRA. Decoders may announce
+// the real format only with the first frame, and phones store upright video sideways.
+struct Picture {
+    UINT w=0,h=0; // After turning.
+    std::unique_ptr<BYTE[]> pixels;
+    void shape(IMFSourceReader* reader,DWORD track){
+        ComPtr<IMFMediaType> type;HR(reader->GetCurrentMediaType(track,&type));
+        UINT fw=0,fh=0;HR(MFGetAttributeSize(type.Get(),MF_MT_FRAME_SIZE,&fw,&fh));
+        if(!fw||!fh||fw>4096||fh>4096||fw*fh>9000000)throw HRESULT(E_INVALIDARG);
+        stride=static_cast<LONG>(MFGetAttributeUINT32(type.Get(),MF_MT_DEFAULT_STRIDE,fw*4));
+        if(stride<-32768||stride>32768||std::abs(stride)<static_cast<LONG>(fw*4))throw HRESULT(E_INVALIDARG);
+        x=y=0;sw=fw;sh=fh;rows=fh;
+        MFVideoArea area{};
+        if(SUCCEEDED(type->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE,reinterpret_cast<BYTE*>(&area),sizeof(area),nullptr))){
+            const LONG ax=area.OffsetX.value,ay=area.OffsetY.value,aw=area.Area.cx,ah=area.Area.cy;
+            if(ax>=0&&ay>=0&&aw>0&&ah>0&&ax<=static_cast<LONG>(fw)-aw&&ay<=static_cast<LONG>(fh)-ah){x=ax;y=ay;sw=aw;sh=ah;}
+        }
+        ComPtr<IMFMediaType> native;turn=0;
+        if(SUCCEEDED(reader->GetNativeMediaType(track,0,&native)))turn=MFGetAttributeUINT32(native.Get(),MF_MT_VIDEO_ROTATION,0);
+        if(turn!=90&&turn!=180&&turn!=270)turn=0;
+        const bool side=turn==90||turn==270;
+        w=side?sh:sw;h=side?sw:sh;
+        pixels.reset(new BYTE[static_cast<size_t>(w)*h*4]);
+    }
+    void copy(IMFSample* sample){
+        ComPtr<IMFMediaBuffer> frame;HR(sample->ConvertToContiguousBuffer(&frame));
+        BYTE* p;DWORD len;HR(frame->Lock(&p,nullptr,&len));
+        const size_t pitch=std::abs(stride);
+        if(len<rows*pitch){frame->Unlock();throw HRESULT(E_FAIL);}
+        for(UINT j=0;j<sh;j++){
+            const UINT row=y+j;
+            const BYTE* line=p+(stride<0?rows-row-1:row)*pitch+x*4;
+            if(!turn){memcpy(pixels.get()+static_cast<size_t>(w)*4*j,line,w*4);continue;}
+            for(UINT i=0;i<sw;i++){
+                // The stored frame is turned counter-clockwise by this angle.
+                const UINT dx=turn==90?sh-1-j:turn==180?sw-1-i:j;
+                const UINT dy=turn==90?i:turn==180?sh-1-j:sw-1-i;
+                memcpy(pixels.get()+(static_cast<size_t>(dy)*w+dx)*4,line+i*4,4);
+            }
+        }
+        HR(frame->Unlock());
+    }
+private:
+    LONG stride=0;UINT x=0,y=0,sw=0,sh=0,rows=0,turn=0;
+};
+
 // Import only local video. The source reader is bound to a byte stream, never a URL.
 using ClipCallback=int (*)(void*,const BYTE*,UINT,UINT,LONGLONG);
 extern "C" HRESULT clip_read(const wchar_t* path,void* user,ClipCallback cb) try{
@@ -356,30 +402,22 @@ extern "C" HRESULT clip_read(const wchar_t* path,void* user,ClipCallback cb) try
     HR(type->SetGUID(MF_MT_MAJOR_TYPE,MFMediaType_Video));
     HR(type->SetGUID(MF_MT_SUBTYPE,MFVideoFormat_RGB32));
     HR(reader->SetCurrentMediaType(track,nullptr,type.Get()));
-    ComPtr<IMFMediaType> current;HR(reader->GetCurrentMediaType(track,&current));
-    UINT w,h;HR(MFGetAttributeSize(current.Get(),MF_MT_FRAME_SIZE,&w,&h));
-    if(!w || !h || w>4096 || h>4096 || w*h>9000000)throw HRESULT(E_INVALIDARG);
-    LONG stride=static_cast<LONG>(MFGetAttributeUINT32(current.Get(),MF_MT_DEFAULT_STRIDE,w*4));
-    if(stride<-32768 || stride>32768 || std::abs(stride)<static_cast<LONG>(w*4))throw HRESULT(E_INVALIDARG);
-    std::unique_ptr<BYTE[]> pixels(new BYTE[w*h*4]);
+    Picture picture;picture.shape(reader.Get(),track);
     LONGLONG first=-1,next=0;
     for(int i=0;i<1200;i++){
         DWORD flags=0;LONGLONG ts=0;ComPtr<IMFSample> sample;
         HR(reader->ReadSample(track,0,nullptr,&flags,&ts,&sample));
         if(flags & MF_SOURCE_READERF_ENDOFSTREAM)break;
-        if(flags & (MF_SOURCE_READERF_ERROR|MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED))throw HRESULT(E_FAIL);
+        if(flags & MF_SOURCE_READERF_ERROR)throw HRESULT(E_FAIL);
+        if(flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)picture.shape(reader.Get(),track);
         if(!sample)continue;
         if(first<0)first=std::max<LONGLONG>(0,ts);
         ts=std::max<LONGLONG>(0,ts)-first;
         if(ts<next)continue;
         if(ts>=100000000)break;
         next=(ts/1000000+1)*1000000;
-        ComPtr<IMFMediaBuffer> frame;HR(sample->ConvertToContiguousBuffer(&frame));
-        BYTE* p;DWORD size;HR(frame->Lock(&p,nullptr,&size));
-        if(size<h*std::abs(stride)){frame->Unlock();throw HRESULT(E_FAIL);}
-        for(UINT y=0;y<h;y++)memcpy(pixels.get()+w*4*y,p+(stride<0?h-y-1:y)*std::abs(stride),w*4);
-        HR(frame->Unlock());
-        if(!cb(user,pixels.get(),w,h,ts/10000)) break;
+        picture.copy(sample.Get());
+        if(!cb(user,picture.pixels.get(),picture.w,picture.h,ts/10000)) break;
     }
     return S_OK;
 } GUARD

@@ -21,6 +21,8 @@ object Stills {
     private val failed = HashMap<String, Long>()
     private val work = Executors.newFixedThreadPool(2) { Thread(it, "stills").apply { isDaemon = true } }
 
+    fun clear() { ready.clear(); busy.clear(); used.clear(); failed.clear() }
+
     private fun limit(app: Context): Long {
         val metered = app.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered != false
         return if (metered) 4L shl 20 else 24L shl 20
@@ -52,7 +54,8 @@ object Stills {
                 }
             }.getOrNull()
             Sandio.main.post {
-                busy.remove(key)
+                // Unlinking may have forgotten it by now.
+                if (busy.remove(key) == null) return@post
                 if (img != null) {
                     ready[key] = img
                     used.add(key)

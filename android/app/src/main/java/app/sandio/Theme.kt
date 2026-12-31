@@ -205,11 +205,11 @@ fun Dusk(modifier: Modifier, at: Offset = Offset(0.62f, 0.56f)) {
     }
 }
 
-/** The colour a room keeps everywhere. */
+/** A room's letter on its own colour, the same one as on the PC. */
 @Composable
-fun RoomTile(name: String, size: Dp) {
-    val hues = listOf(0xffb7c0ff to 0xff6f78c9, 0xffffb08a to 0xffb0503f, 0xfff0a0b4 to 0xffa3456a, 0xff8fe3c3 to 0xff2f7d6a, 0xffffd68a to 0xffa8703a, 0xffc6a5f5 to 0xff6d4aa8)
-    val (a, b) = hues[Math.floorMod(name.hashCode(), hues.size)]
+fun RoomTile(name: String, id: String, size: Dp) {
+    val hues = listOf(0xffffb27a to 0xffd9634f, 0xfff3a7b8 to 0xffa8506f, 0xff9fb4f2 to 0xff5560a8, 0xff86dcc0 to 0xff2f8274, 0xfff0cf7c to 0xffb9803a, 0xffc9a6ee to 0xff7850a8)
+    val (a, b) = hues[(id.take(2).toIntOrNull(16) ?: 0) % hues.size]
     Box(Modifier.size(size).background(Brush.linearGradient(listOf(Color(a), Color(b))), RoundedCornerShape(size / 3)), Alignment.Center) {
         Title(name.trim().take(1).uppercase(), (size.value * 0.42f).sp, color = Color.White)
     }

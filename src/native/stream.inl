@@ -67,24 +67,22 @@ extern "C" HRESULT stream_video(UINT64 size,void* src,Fetch fetch,void* user,Emi
     ComPtr<IMFMediaType> type;HR(MFCreateMediaType(&type));
     HR(type->SetGUID(MF_MT_MAJOR_TYPE,MFMediaType_Video));HR(type->SetGUID(MF_MT_SUBTYPE,MFVideoFormat_RGB32));
     HR(reader->SetCurrentMediaType(video,nullptr,type.Get()));
-    ComPtr<IMFMediaType> current;HR(reader->GetCurrentMediaType(video,&current));
-    UINT w,h;HR(MFGetAttributeSize(current.Get(),MF_MT_FRAME_SIZE,&w,&h));
-    if(!w||!h||w>4096||h>4096||w*h>9000000)throw HRESULT(E_INVALIDARG);
-    LONG stride=static_cast<LONG>(MFGetAttributeUINT32(current.Get(),MF_MT_DEFAULT_STRIDE,w*4));
-    if(stride<-32768||stride>32768||std::abs(stride)<static_cast<LONG>(w*4))throw HRESULT(E_INVALIDARG);
+    Picture picture;picture.shape(reader.Get(),video);
     UINT rate=0,channels=0;
-    if(SUCCEEDED(reader->SetStreamSelection(audio,TRUE))){
-        ComPtr<IMFMediaType> pcm,fmt;HR(MFCreateMediaType(&pcm));
-        HR(pcm->SetGUID(MF_MT_MAJOR_TYPE,MFMediaType_Audio));HR(pcm->SetGUID(MF_MT_SUBTYPE,MFAudioFormat_PCM));
-        if(SUCCEEDED(reader->SetCurrentMediaType(audio,nullptr,pcm.Get())) &&
-           SUCCEEDED(reader->GetCurrentMediaType(audio,&fmt)) &&
-           MFGetAttributeUINT32(fmt.Get(),MF_MT_AUDIO_BITS_PER_SAMPLE,0)==16){
+    auto sound=[&]{
+        ComPtr<IMFMediaType> fmt;rate=channels=0;
+        if(SUCCEEDED(reader->GetCurrentMediaType(audio,&fmt)) && MFGetAttributeUINT32(fmt.Get(),MF_MT_AUDIO_BITS_PER_SAMPLE,0)==16){
             rate=MFGetAttributeUINT32(fmt.Get(),MF_MT_AUDIO_SAMPLES_PER_SECOND,0);
             channels=MFGetAttributeUINT32(fmt.Get(),MF_MT_AUDIO_NUM_CHANNELS,0);
         }
         if(!channels||channels>2||rate<8000||rate>192000){channels=0;HR(reader->SetStreamSelection(audio,FALSE));}
+    };
+    if(SUCCEEDED(reader->SetStreamSelection(audio,TRUE))){
+        ComPtr<IMFMediaType> pcm;HR(MFCreateMediaType(&pcm));
+        HR(pcm->SetGUID(MF_MT_MAJOR_TYPE,MFMediaType_Audio));HR(pcm->SetGUID(MF_MT_SUBTYPE,MFAudioFormat_PCM));
+        if(SUCCEEDED(reader->SetCurrentMediaType(audio,nullptr,pcm.Get())))sound();
+        else HR(reader->SetStreamSelection(audio,FALSE));
     }
-    std::unique_ptr<BYTE[]> pixels(new BYTE[w*h*4]);
     LONGLONG next=0;
     for(;;){
         DWORD flags=0,stream=0;LONGLONG ts=0;ComPtr<IMFSample> sample;
@@ -94,21 +92,22 @@ extern "C" HRESULT stream_video(UINT64 size,void* src,Fetch fetch,void* user,Emi
             if(kind==MFMediaType_Video)break;
             HR(reader->SetStreamSelection(stream,FALSE));continue;
         }
-        if(flags & (MF_SOURCE_READERF_ERROR|MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED))throw HRESULT(E_FAIL);
-        if(!sample)continue;
+        if(flags & MF_SOURCE_READERF_ERROR)throw HRESULT(E_FAIL);
         ComPtr<IMFMediaType> selected;HR(reader->GetCurrentMediaType(stream,&selected));GUID kind;HR(selected->GetGUID(MF_MT_MAJOR_TYPE,&kind));
+        if(flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED){
+            if(kind==MFMediaType_Video)picture.shape(reader.Get(),video);else sound();
+        }
+        if(!sample)continue;
         if(kind==MFMediaType_Video && ts<next)continue;
-        ComPtr<IMFMediaBuffer> frame;HR(sample->ConvertToContiguousBuffer(&frame));
-        BYTE* p;DWORD len;HR(frame->Lock(&p,nullptr,&len));
         if(kind==MFMediaType_Audio){
+            ComPtr<IMFMediaBuffer> frame;HR(sample->ConvertToContiguousBuffer(&frame));
+            BYTE* p;DWORD len;HR(frame->Lock(&p,nullptr,&len));
             // h=0 marks PCM. The packed field stores sample rate and channel count.
             int more=channels && len<=(1u<<20) && emit(user,p,len,0,(static_cast<LONGLONG>(rate)<<8)|channels);
             HR(frame->Unlock());if(!more)break;
         }else{
-            if(len<h*std::abs(stride)){frame->Unlock();throw HRESULT(E_FAIL);}
-            for(UINT y=0;y<h;y++)memcpy(pixels.get()+w*4*y,p+(stride<0?h-y-1:y)*std::abs(stride),w*4);
-            HR(frame->Unlock());
-            if(!emit(user,pixels.get(),w,h,ts/10000))break;
+            picture.copy(sample.Get());
+            if(!emit(user,picture.pixels.get(),picture.w,picture.h,ts/10000))break;
             next=(ts/333333+1)*333333;
         }
     }

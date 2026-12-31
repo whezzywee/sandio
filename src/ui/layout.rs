@@ -26,7 +26,7 @@ impl Room {
                     .cursor_pointer()
                     .when(on, |d| d.bg(rgb(PANEL)))
                     .hover(|s| s.bg(rgb(PANEL)))
-                    .child(tile(&r.name, 25.))
+                    .child(tile(&r.name, r.tag(), 25.))
                     .child(
                         text(r.name.clone(), 13., if on { INK } else { GRAY })
                             .font_weight(FontWeight::SEMIBOLD)

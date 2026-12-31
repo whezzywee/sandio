@@ -1011,6 +1011,10 @@ impl Room {
     }
     fn stage_file(&mut self, path: PathBuf, cx: &mut Cx) {
         self.attachment = Some(path);
+        // The message box grows. Keep the newest message above it.
+        if !self.away {
+            self.scroll.scroll_to_bottom();
+        }
         cx.notify()
     }
     fn pick_file(&mut self, _: &mut Window, cx: &mut Cx) {

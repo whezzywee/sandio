@@ -28,14 +28,12 @@ impl Render for Playback {
         let bounds = self.bounds.clone();
         let mut view = div().relative().size_full().overflow_hidden();
         if let Some(frame) = &self.frame {
-            view = view
-                .child(whole(frame.clone(), self.radius))
-                .child(
-                    canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
-                        .absolute()
-                        .inset_0()
-                        .size_full(),
-                );
+            view = view.child(whole(frame.clone(), self.radius)).child(
+                canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+            );
             if let (Some((x, y)), Some(b)) = (self.cursor, self.bounds.get()) {
                 let size = frame.size(0);
                 let (w, h) = (u32::from(size.width) as f32, u32::from(size.height) as f32);
