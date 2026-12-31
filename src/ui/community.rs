@@ -84,6 +84,8 @@ impl Room {
                 }
             }
             Event::Offline(_) => {
+                self.jobs.clear();
+                self.vault_offline();
                 self.linking = None;
                 self.offline = true;
                 self.dht = false;
@@ -357,7 +359,7 @@ impl Room {
             feed.trim();
         }
         self.attachment = None;
-        self.vault = None;
+        self.leave_vault(cx);
         self.channel = self.tag().zip(id);
         let draft = self.channel.as_ref().and_then(|key| {
             let feed = self.feeds.entry(key.clone()).or_default();

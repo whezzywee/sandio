@@ -21,6 +21,7 @@ impl Card {
     }
 }
 pub(super) struct Active {
+    pub file: Option<peer::Item>,
     pub seq: usize,
     pub wide: bool,
     session: Arc<Player>,
@@ -184,17 +185,29 @@ impl Room {
             .detach();
             return;
         }
-        let wide = self
-            .playing
-            .as_ref()
-            .is_some_and(|p| p.seq == seq && p.wide);
+        self.play_source(seq, None, src, session, cx)
+    }
+    pub(super) fn play_source(
+        &mut self,
+        seq: usize,
+        file: Option<peer::Item>,
+        src: Source,
+        session: Arc<Player>,
+        cx: &mut Cx,
+    ) {
+        let wide = file.is_some()
+            || self
+                .playing
+                .as_ref()
+                .is_some_and(|p| p.seq == seq && p.wide);
         self.stop_media(cx);
         let view = cx.new(|_| {
             let mut view = stage::Playback::default();
-            view.radius = px(16.);
+            view.radius = px(if wide { 0. } else { 16. });
             view
         });
         self.playing = Some(Active {
+            file,
             seq,
             wide,
             session: session.clone(),
@@ -203,7 +216,7 @@ impl Room {
             finished: false,
         });
         let (tx, rx) = async_channel::bounded(2);
-        let handle = std::thread::spawn(move || src.play(tx));
+        let handle = cx.background_executor().spawn(async move { src.play(tx) });
         cx.spawn(async move |this, cx| {
             while let Ok(image) = rx.recv().await {
                 let keep = this
@@ -232,10 +245,7 @@ impl Room {
                     return;
                 }
             }
-            let result = cx
-                .background_executor()
-                .spawn(async move { handle.join().is_ok_and(|r| r.is_ok()) })
-                .await;
+            let result = handle.await;
             let _ = this.update(cx, |v, cx| {
                 let Some(p) = v
                     .playing
@@ -244,15 +254,24 @@ impl Room {
                 else {
                     return;
                 };
-                if result && p.ready {
+                if result.is_ok() && p.ready {
                     p.finished = true;
                     session.sound.stop();
                 } else {
+                    let message = match &p.file {
+                        Some(_) if session.offline.load(Ordering::Acquire) => {
+                            "Nobody who has this file is online. Try again later."
+                        }
+                        Some(item) if item.path.is_none() => {
+                            "Can’t play this file. Try saving a copy."
+                        }
+                        Some(_) => "Can’t open this file. Check the copy on this PC.",
+                        None => {
+                            "Can’t open this. The sender may be offline or no longer have the file."
+                        }
+                    };
                     v.stop_media(cx);
-                    v.notify(
-                        "Can’t open this. The sender may be offline or no longer have the file.",
-                        cx,
-                    );
+                    v.notify(message, cx);
                 }
                 cx.notify()
             });
@@ -284,7 +303,11 @@ impl Room {
                 move |v, _, cx| {
                     if let Some(a) = &v.playing {
                         if a.finished {
-                            v.open_media(seq, false, cx)
+                            if let Some(item) = a.file.clone() {
+                                v.open_file(item, cx)
+                            } else {
+                                v.open_media(seq, false, cx)
+                            }
                         } else {
                             a.session.paused.fetch_xor(true, Ordering::AcqRel);
                         }
@@ -408,37 +431,47 @@ impl Room {
         let Some(active) = self.playing.as_ref() else {
             return frame;
         };
-        let Some(line) = self.lines().iter().find(|l| l.seq == active.seq) else {
-            return frame;
+        let seq = active.seq;
+        let (author, name, label, kind, save, preview) = if let Some(item) = &active.file {
+            (
+                peer_id(&item.author),
+                item.by.clone(),
+                format!("{}  ·  {}", item.name, pretty(item.size)),
+                item.media().unwrap_or(Kind::Image),
+                self.vault_save_button(item, cx),
+                self.vault_art(item),
+            )
+        } else {
+            let Some(line) = self.lines().iter().find(|l| l.seq == seq) else {
+                return frame;
+            };
+            let Some(card) = &line.media else {
+                return frame;
+            };
+            let info = &card.post.info;
+            (
+                line.author,
+                self.author(line),
+                format!("{}  ·  {}", info.name, pretty(info.size)),
+                info.kind(),
+                self.save_button(line, card, cx),
+                self.art(line, card, 0., true),
+            )
         };
-        let Some(card) = &line.media else {
-            return frame;
-        };
-        let seq = line.seq;
-        let info = &card.post.info;
-        let kind = info.kind();
-        let name = self.author(line);
         let head = row()
             .h(px(66.))
             .flex_none()
             .px_4()
             .gap_3()
-            .child(self.avatar(line.author, &name, 36., false))
+            .child(self.avatar(author, &name, 36., false))
             .child(
                 col()
                     .flex_1()
                     .min_w_0()
                     .child(title(name, 14.5).truncate())
-                    .child(
-                        text(
-                            format!("{}  ·  {}", info.name, pretty(info.size)),
-                            12.5,
-                            GRAY,
-                        )
-                        .truncate(),
-                    ),
+                    .child(text(label, 12.5, GRAY).truncate()),
             )
-            .children(self.save_button(line, card, cx))
+            .children(save)
             .child(round(
                 "close-lightbox",
                 "close",
@@ -457,7 +490,7 @@ impl Room {
             div()
                 .size_full()
                 .relative()
-                .children(self.art(line, card, 0., true))
+                .children(preview)
                 .child(
                     row().absolute().bottom_4().w_full().justify_center().child(
                         row()
