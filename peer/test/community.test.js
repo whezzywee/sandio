@@ -3,8 +3,12 @@ const testnet = require('hyperdht/testnet')
 const crypto = require('hypercore-crypto')
 const fs = globalThis.Bare ? require('bare-fs') : require('fs')
 const Engine = require('../lib/engine')
+const b4a = require('b4a')
+const c = require('compact-encoding')
+const DHT = require('hyperdht')
+const Protomux = require('protomux')
 const { hex, bytes, decide } = require('../lib/rules')
-const { sign, read } = require('../lib/rooms')
+const { hash, sign, read } = require('../lib/rooms')
 const { topics } = require('../lib/join')
 
 const random = n => hex(crypto.randomBytes(n))
@@ -219,7 +223,7 @@ test('encrypted communities on one local DHT', { timeout: 58000 }, async t => {
     await t.exception(b.post('no', random(16), { channel: 'news' }))
     await t.exception(b.post('no', random(16), { channel: 'voice' }))
     await t.exception(a.send('room.leave'))
-    await t.exception(a.send('role', { key: b.key, role: 'owner' }))
+    await t.exception(a.send('role', { key: a.key, role: 'owner' }))
     await t.exception(a.current.write({ ...add, sig: '0'.repeat(128) }))
     await t.exception(a.current.write({ ...add, ...sign(d.net, a.saved.key, a.me.writer) }))
     await t.exception(a.current.write({ ...add, ...sign(d.net, random(32)) }))
@@ -352,7 +356,7 @@ test('encrypted communities on one local DHT', { timeout: 58000 }, async t => {
     await join(c, new Peer(t, bootstrap, room, 'D'))
     const second = c.saved
     await a.start([first])
-    await until(() => a.events.some(e => e.state === 'conflict'), 'split community warning')
+    await until(() => a.events.some(e => e.conflict && e.state === 'open'), 'split community warning')
     t.is(a.saved.key, first.key)
     t.is(c.saved.key, second.key)
     t.absent(a.link(c))
@@ -426,5 +430,82 @@ test('encrypted communities on one local DHT', { timeout: 58000 }, async t => {
     await a.send('remove', { key: b.key, ban: false })
     t.is(a.current.meta.members.length, 1)
     t.absent(a.current.banned.has(b.key))
+  })
+
+  await t.test('ownership moves in one step, then the old owner may leave', async t => {
+    const [a, b, c] = await people(t, bootstrap, 3)
+    await b.base.append({ t: 'member.role', key: b.key, role: 'owner' })
+    await a.send('role', { key: b.key, role: 'admin' })
+    await until(() => b.me.role === 'admin' && c.current.meta.members.some(m => m.role === 'admin'), 'admin')
+    await t.exception(b.send('role', { key: b.key, role: 'owner' }))
+    await t.exception(b.send('role', { key: c.key, role: 'owner' }))
+    await a.send('role', { key: c.key, role: 'owner' })
+    await until(() => c.me.role === 'owner', 'new owner')
+    for (const p of [a, b, c]) {
+      await until(() => p.current.meta.members.filter(m => m.role === 'owner').length === 1 &&
+        p.current.meta.members.find(m => m.key === a.key).role === 'admin', 'one owner everywhere')
+    }
+    await until(() => c.base.isIndexer, 'owner indexes')
+    await t.exception(a.send('role', { key: c.key, role: 'member' }))
+    await a.send('room.leave')
+    await until(() => c.current.meta.members.length === 2, 'old owner left')
+    await c.send('room.name', { name: 'Mine' })
+    await until(() => b.current.meta.name === 'Mine', 'new owner acts')
+    const alone = await new Peer(t, bootstrap, saved(), 'Alone').create()
+    await alone.send('room.leave')
+    t.absent(alone.current)
+  })
+
+  await t.test('a stranger with the code cannot crash, enter or stall a room', async t => {
+    const [a, b] = await people(t, bootstrap)
+    await a.post('before', random(16))
+    const enc = crypto.randomBytes(32)
+    const { inviteTopic, psk } = topics(a.room.secret, hex(enc))
+    const junk = () => {
+      const k = Math.floor(Math.random() * 6)
+      if (k === 0) return b4a.alloc(0)
+      if (k === 1) return crypto.randomBytes(1 + Math.floor(Math.random() * 2000))
+      if (k === 2) return b4a.alloc(70000, 1)
+      if (k === 3) return b4a.from('{"t":"' + ['hello', 'offer', 'writer', 'ready', 'approved', 'welcome'][k + 1] + '"}')
+      if (k === 4) return b4a.from('[null]')
+      return b4a.from(JSON.stringify({ t: 'hello', key: null, count: 0, __proto__: null, constructor: 1 }))
+    }
+    let reached = 0
+    for (let round = 0; round < 24; round++) {
+      const dht = new DHT({ bootstrap })
+      const conn = dht.connect(bytes(a.key))
+      conn.on('error', () => {})
+      const opened = await Promise.race([new Promise(resolve => conn.once('open', () => resolve(true))), delay(3000)])
+      if (opened) {
+        const mux = new Protomux(conn)
+        const proof = hash(psk, conn.isInitiator ? 'initiator' : 'responder', conn.handshakeHash)
+        const specs = [
+          ['sandio/join/1', inviteTopic, round % 3 ? proof : junk(), 1], ['sandio/live/1', inviteTopic, junk(), 3],
+          ['sandio/approval/1', inviteTopic, crypto.randomBytes(8), 3], ['sandio/replicate/1', a.base.discoveryKey, null, 1],
+          ['hypercore/alpha', a.base.discoveryKey, null, 1], ['sandio/live/1', a.current.topic.memberTopic, crypto.randomBytes(8), 3]
+        ]
+        for (const [protocol, id, handshake, n] of specs) {
+          const ch = mux.createChannel({ protocol, id, handshake: handshake && c.raw, unique: false,
+            messages: Array.from({ length: n }, () => ({ encoding: c.raw,
+              onmessage: data => { if (protocol === 'sandio/join/1' && data.length) reached++ } })) })
+          if (!ch) continue
+          ch.open(handshake)
+          for (let i = 0; i < 8; i++) ch.messages[i % n].send(junk())
+        }
+        conn.trySend(junk())
+        // Below Protomux: bytes that are not even valid frames.
+        for (let i = 0; i < 4; i++) conn.write(crypto.randomBytes(40))
+        await delay(40)
+      }
+      conn.destroy()
+      await dht.destroy({ force: true })
+    }
+    const id = random(16)
+    await a.post('after', id)
+    await until(() => b.has(id), 'room still works')
+    t.ok(reached >= 8, 'valid proofs got past the first gate')
+    t.is(a.current.meta.members.length, 2)
+    t.ok(a.link(b)?.room.member)
+    await until(() => a.net.sessions.size === 1 && a.current.joins.size === 0, 'stranger sessions released')
   })
 })

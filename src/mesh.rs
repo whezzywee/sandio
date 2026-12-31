@@ -3,7 +3,8 @@
 //! screen frames) moves between threads without passing through the UI.
 use crate::{
     files::{self, Incoming},
-    lan::{self, BLOCK, Key, Link, Outbox, VideoSlot},
+    lan::{BLOCK, Key, Link, Outbox, VideoSlot},
+    peer,
     profile::Profile,
     room::Room,
     screen::{self, Host, Input, Picture, Preset, Viewer},
@@ -14,7 +15,7 @@ use anyhow::{Context, Result, ensure};
 use crossbeam_channel::{Sender, bounded, select, tick};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs::File,
     io::Read,
     net::{Ipv4Addr, SocketAddrV4},
@@ -37,7 +38,7 @@ const BURST: usize = 32;
 pub struct Member {
     pub id: PeerId,
     pub name: String,
-    pub ip: Ipv4Addr,
+    pub ip: String,
     pub voice: bool,
     pub muted: bool,
     pub live: Option<Preset>,
@@ -92,7 +93,7 @@ pub enum Command {
     Name(String),
     Profile(Profile),
     Calling(CallSignal),
-    Voice(bool, bool),
+    Voice(Option<String>, bool),
     Live(Option<Preset>),
     Watch(bool),
     PreferJpeg,
@@ -121,7 +122,7 @@ enum Control {
         release: Option<crate::updates::Release>,
         name: String,
         room: String,
-        voice: bool,
+        voice: Option<String>,
         muted: bool,
         live: Option<Preset>,
     },
@@ -135,7 +136,7 @@ enum Control {
     Name(String),
     Profile(Profile),
     Calling(CallSignal),
-    Voice(bool, bool),
+    Voice(Option<String>, bool),
     Live(Option<Preset>),
     Watch(bool),
     PreferJpeg,
@@ -171,7 +172,7 @@ impl Motion {
     }
 }
 struct Peer {
-    socket: std::net::TcpStream,
+    endpoint: Option<Arc<peer::Endpoint>>,
     key: Key,
     motion: Arc<Mutex<Motion>>,
     compatible: bool,
@@ -179,14 +180,15 @@ struct Peer {
     generation: u64,
     cmd: Sender<Command>,
     out: Outbox,
-    ip: Ipv4Addr,
-    voice: Arc<AtomicBool>,
+    voice: Arc<Mutex<Option<String>>>,
 }
 
 pub struct Mesh {
     book: Mutex<crate::trust::Book>,
     requests: Mutex<Vec<pairing::Request>>,
-    old_version: AtomicBool,
+    pub(crate) engine: peer::Client,
+    pub(crate) seed: Key,
+    approvals: Mutex<HashMap<(crate::trust::Tag, Key), Key>>,
     pub key: Key,
     pub dir: PathBuf,
     instance: u64,
@@ -196,8 +198,7 @@ pub struct Mesh {
     name: Mutex<String>,
     profile: Mutex<Profile>,
     peers: Mutex<HashMap<PeerId, Peer>>,
-    dialing: Mutex<HashSet<Ipv4Addr>>,
-    manual: Mutex<HashMap<SocketAddrV4, bool>>,
+    channel: Mutex<Option<String>>,
     devices: Mutex<Arc<voice::Devices>>,
     voice_stop: Mutex<Option<Arc<AtomicBool>>>,
     in_voice: AtomicBool,
@@ -211,23 +212,41 @@ pub struct Mesh {
     picture: Mutex<Arc<Picture>>,
 }
 
-fn peer_id(key: &Key) -> PeerId {
+fn valid_channel(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+pub fn peer_id(key: &Key) -> PeerId {
     u64::from_le_bytes(key[..8].try_into().unwrap())
 }
 fn valid_name(s: &str) -> bool {
-    !s.trim().is_empty() && s.chars().count() <= 32 && !s.contains(char::is_control)
+    !s.trim().is_empty() && crate::room::clean_name(s, "") == s
 }
 
 impl Mesh {
     pub fn new(dir: &Path, events: Events, room: Option<Room>, name: String) -> Result<Arc<Self>> {
         let mut instance = [0; 8];
         getrandom::fill(&mut instance).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let name = crate::room::clean_name(&name, "Player");
         let book = crate::trust::Book::open(dir)?;
+        use blake2::{Blake2s256, Digest};
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let seed: Key = Blake2s256::new()
+            .chain_update(b"sandio/p2p-identity/v1")
+            .chain_update(book.identity)
+            .finalize()
+            .into();
+        let pair = Ed25519KeyPair::from_seed_unchecked(&seed)
+            .map_err(|_| anyhow::anyhow!("Invalid device identity"))?;
         Ok(Arc::new(Self {
-            key: book.identity,
+            key: pair.public_key().as_ref().try_into()?,
+            seed,
+            engine: peer::Client::new(crate::room::Config::load(dir)?, room.as_ref(), &name),
             book: Mutex::new(book),
             requests: Mutex::default(),
-            old_version: AtomicBool::default(),
+            approvals: Mutex::default(),
             dir: dir.to_owned(),
             instance: u64::from_le_bytes(instance),
             events,
@@ -236,8 +255,7 @@ impl Mesh {
             name: Mutex::new(name),
             profile: Mutex::default(),
             peers: Mutex::default(),
-            dialing: Mutex::default(),
-            manual: Mutex::default(),
+            channel: Mutex::default(),
             devices: Mutex::default(),
             voice_stop: Mutex::default(),
             in_voice: AtomicBool::new(false),
@@ -273,50 +291,8 @@ impl Mesh {
     pub fn addresses(&self, ips: Vec<Ipv4Addr>) {
         self.emit(Event::Addresses(ips));
     }
-    pub fn keys(&self) -> Option<([u8; 32], u64)> {
-        let room = self.room.read().unwrap();
-        Some((
-            room.as_ref()?.psk(),
-            self.generation.load(Ordering::Acquire),
-        ))
-    }
     pub fn tag(&self) -> Option<[u8; 8]> {
         self.room.read().unwrap().as_ref().map(Room::tag)
-    }
-    pub fn begin_dial(&self, ip: Ipv4Addr) -> bool {
-        !self.connected(ip) && self.dialing.lock().unwrap().insert(ip)
-    }
-    pub fn end_dial(&self, ip: Ipv4Addr) {
-        self.dialing.lock().unwrap().remove(&ip);
-    }
-    pub fn connected(&self, ip: Ipv4Addr) -> bool {
-        self.peers.lock().unwrap().values().any(|p| p.ip == ip)
-            || self
-                .requests
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|p| p.ip == ip && p.generation == self.generation())
-    }
-    /// Records how a dial to `addr` went. An address typed in by hand that has
-    /// never worked is dropped (with a message) instead of retried forever.
-    pub fn dialed(&self, addr: SocketAddrV4, joined: bool) {
-        let mut manual = self.manual.lock().unwrap();
-        if !manual.contains_key(&addr) {
-            return;
-        }
-        if joined {
-            manual.insert(addr, true);
-        } else if manual.get(&addr) == Some(&false) {
-            manual.remove(&addr);
-            drop(manual);
-            self.note(format!(
-                "Couldn't join {addr}. Check the address, the invite code and the firewall."
-            ));
-        }
-    }
-    pub fn manual_list(&self) -> Vec<SocketAddrV4> {
-        self.manual.lock().unwrap().keys().copied().collect()
     }
     #[cfg(test)]
     pub fn online(&self) -> usize {
@@ -347,16 +323,27 @@ impl Mesh {
         self.stop_live();
         self.watch(None);
         let mut current = self.room.write().unwrap();
-        *current = room;
+        *current = room
+            .as_ref()
+            .and_then(|r| self.saved_room(r.tag()))
+            .or_else(|| room.clone());
         self.generation.fetch_add(1, Ordering::AcqRel);
-        self.manual.lock().unwrap().clear();
-        self.old_version.store(false, Ordering::Release);
+        drop(current);
         for p in self.peers.lock().unwrap().values() {
             let _ = p.cmd.try_send(Command::Leave);
         }
+        if let Err(e) = self.engine.activate(room.as_ref()) {
+            self.note(e.to_string());
+        }
     }
     pub fn set_name(&self, name: String) {
+        if !valid_name(&name) {
+            return;
+        }
         *self.name.lock().unwrap() = name.clone();
+        if let Err(e) = self.engine.name(&name) {
+            self.note(e.to_string());
+        }
         self.broadcast(|| Command::Name(name.clone()));
     }
     pub fn set_profile(&self, p: Profile) {
@@ -370,8 +357,9 @@ impl Mesh {
         self.mixer.place(s.layout(ids))
     }
     pub fn connect(self: &Arc<Self>, addr: SocketAddrV4) {
-        self.manual.lock().unwrap().insert(addr, false);
-        lan::dial(self, addr);
+        if let Err(e) = self.engine.dial(addr) {
+            self.note(e.to_string());
+        }
     }
     pub fn call_signal(&self, id: PeerId, signal: CallSignal) -> bool {
         self.peers.lock().unwrap().get(&id).is_some_and(|p| {
@@ -414,14 +402,25 @@ impl Mesh {
 
     // Voice
     fn announce_voice(&self) {
-        let on = self.in_voice.load(Ordering::Acquire);
+        let channel = self.channel.lock().unwrap().clone();
         let muted = self.muted.load(Ordering::Acquire) || self.deaf.load(Ordering::Acquire);
-        self.broadcast(|| Command::Voice(on, muted));
+        self.broadcast(|| Command::Voice(channel.clone(), muted));
     }
     pub fn voice(self: &Arc<Self>, on: bool) {
-        if on == self.in_voice.swap(on, Ordering::AcqRel) {
+        self.voice_channel(on.then(|| "voice".into()));
+    }
+    pub fn voice_channel(self: &Arc<Self>, channel: Option<String>) {
+        if channel.as_ref().is_some_and(|c| !self.engine.channel(c)) {
+            self.note("Choose an available voice channel.");
             return;
         }
+        let on = channel.is_some();
+        let mut current = self.channel.lock().unwrap();
+        if *current == channel {
+            return;
+        }
+        *current = channel;
+        self.in_voice.store(on, Ordering::Release);
         if let Some(stop) = self.voice_stop.lock().unwrap().take() {
             stop.store(true, Ordering::Release);
         }
@@ -432,6 +431,7 @@ impl Mesh {
             let mesh = self.clone();
             thread::spawn(move || mesh.run_voice(&stop));
         }
+        drop(current);
         self.announce_voice();
     }
     pub fn mute(&self, muted: bool) {
@@ -452,6 +452,17 @@ impl Mesh {
         self.picture().audio.route(devices.output.clone());
         *self.devices.lock().unwrap() = Arc::new(devices);
     }
+    fn send_voice(&self, stop: &AtomicBool, packet: &[u8]) {
+        let channel = self.channel.lock().unwrap();
+        if channel.is_none() || stop.load(Ordering::Acquire) {
+            return;
+        }
+        for p in self.peers.lock().unwrap().values() {
+            if p.generation == self.generation() && *p.voice.lock().unwrap() == *channel {
+                p.out.try_send(packet.to_vec());
+            }
+        }
+    }
     fn run_voice(self: &Arc<Self>, stop: &AtomicBool) {
         let open = |devices: &voice::Devices| -> Result<_> {
             let (mic, frames) = bounded(8);
@@ -465,7 +476,10 @@ impl Mesh {
         let mut active = self.audio_devices();
         let mut filter = voice::NoiseFilter::default();
         let lost = |msg: &str| {
+            let mut channel = self.channel.lock().unwrap();
             if !stop.load(Ordering::Acquire) && self.in_voice.swap(false, Ordering::AcqRel) {
+                *channel = None;
+                drop(channel);
                 self.announce_voice();
                 self.emit(Event::VoiceLost);
                 self.note(msg);
@@ -516,12 +530,7 @@ impl Mesh {
                             self.emit(Event::Speaking(None, true));
                         }
                     }
-                    let packet = voice::encode(&f);
-                    for p in self.peers.lock().unwrap().values() {
-                        if !stop.load(Ordering::Acquire) && p.generation == self.generation() && p.voice.load(Ordering::Acquire) {
-                            p.out.try_send(packet.clone());
-                        }
-                    }
+                    self.send_voice(stop, &voice::encode(&f));
                 }
                 recv(failed) -> _ => {
                     lost("Audio device disconnected. Check your headset and join again.");
@@ -664,18 +673,35 @@ impl Mesh {
         false
     }
 
-    /// Runs a link until it closes. Called on the thread that opened it.
-    /// Returns false when the other side never finished joining.
-    pub fn attach(self: &Arc<Self>, link: Link, ip: Ipv4Addr, generation: u64) -> bool {
+    pub(crate) fn attach(self: &Arc<Self>, link: Link, generation: u64) {
         let id = peer_id(&link.peer);
-        if generation != self.generation.load(Ordering::Acquire)
-            || self.peers.lock().unwrap().contains_key(&id)
-        {
-            return true;
+        // Route upgrades can open a replacement before the old worker unwinds.
+        let start = Instant::now();
+        loop {
+            let busy = {
+                let peers = self.peers.lock().unwrap();
+                match peers.get(&id) {
+                    None => false,
+                    Some(p)
+                        if p.key == link.peer
+                            && p.endpoint.as_ref().is_some_and(|e| e.closed()) =>
+                    {
+                        true
+                    }
+                    _ => return,
+                }
+            };
+            if !busy {
+                break;
+            }
+            if start.elapsed() >= Duration::from_secs(5) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
         }
-        let joined = std::cell::Cell::new(false);
-        let _ = self.run_peer(link, ip, id, generation, &joined);
-        joined.get()
+        if generation == self.generation() && !self.closed() {
+            let _ = self.run_peer(link, id, generation);
+        }
     }
 }
 
@@ -747,20 +773,18 @@ fn control(msg: &Control) -> Vec<u8> {
 }
 
 impl Mesh {
-    fn run_peer(
-        self: &Arc<Self>,
-        link: Link,
-        ip: Ipv4Addr,
-        id: PeerId,
-        generation: u64,
-        joined: &std::cell::Cell<bool>,
-    ) -> Result<()> {
+    fn run_peer(self: &Arc<Self>, mut link: Link, id: PeerId, generation: u64) -> Result<()> {
         let (out, rx) = link.start()?;
-        let (tag, reconnect) = self.approve(&link, generation, ip, &out, &rx)?;
+        let tag = self.approve(&link, generation, &out, &rx)?;
+        if !link.member {
+            return Ok(());
+        }
         let send = |msg: Control| out.send(control(&msg));
         let current = self.room.read().unwrap();
         ensure!(generation == self.generation());
         let room_name = current.as_ref().map(|r| r.name.clone());
+        // A volunteer relay should not carry whole releases.
+        let updates = link.route != "relay";
         send(Control::Hello {
             v: VERSION,
             instance: self.instance,
@@ -768,10 +792,10 @@ impl Mesh {
             media_v4: true,
             video_feedback: true,
             extras: true,
-            release: self.updates.offer(),
+            release: if updates { self.updates.offer() } else { None },
             name: self.name.lock().unwrap().clone(),
             room: room_name.unwrap_or_default(),
-            voice: self.in_voice.load(Ordering::Acquire),
+            voice: self.channel.lock().unwrap().clone(),
             muted: self.muted.load(Ordering::Acquire) || self.deaf.load(Ordering::Acquire),
             live: self.host().map(|h| h.preset),
         })?;
@@ -779,7 +803,8 @@ impl Mesh {
         let deadline = Instant::now() + Duration::from_secs(6);
         let hello = loop {
             let data = rx.recv_deadline(deadline)?;
-            if data != [8, 0] {
+            link.consumed(&data)?;
+            if data != [8, 0] && data.first() != Some(&1) {
                 break data;
             }
             ensure!(Instant::now() < deadline);
@@ -794,7 +819,7 @@ impl Mesh {
             extras,
             release,
             name,
-            room,
+            room: _,
             voice: remote_voice,
             muted,
             live,
@@ -803,11 +828,12 @@ impl Mesh {
             anyhow::bail!("Expected hello");
         };
         ensure!(v == VERSION && instance != self.instance && valid_name(&name));
-        self.remember(&link, tag, generation, &name, reconnect)?;
+        ensure!(remote_voice.as_deref().is_none_or(valid_channel));
+        self.remember(tag, link.peer, &name)?;
         let (cmd, commands) = bounded(64);
         let motion = Arc::new(Mutex::new(Motion::default()));
         let mut pointer_tick = crossbeam_channel::never::<Instant>();
-        let voice_flag = Arc::new(AtomicBool::new(remote_voice));
+        let voice_flag = Arc::new(Mutex::new(remote_voice.clone()));
         let slot = Arc::new(VideoSlot::new(video_feedback));
         // Only locally posted handles are reachable. Dropping the chat line revokes access.
         let mut published = HashMap::<u64, std::sync::Weak<crate::attachment::Local>>::new();
@@ -826,12 +852,11 @@ impl Mesh {
                     compatible: media_v3,
                     extras,
                     key: link.peer,
-                    socket: link.stream.try_clone()?,
+                    endpoint: link.endpoint.clone(),
                     motion: motion.clone(),
                     generation,
                     cmd,
                     out: out.clone(),
-                    ip,
                     voice: voice_flag.clone(),
                 },
             );
@@ -841,17 +866,16 @@ impl Mesh {
             id,
             generation,
         };
-        joined.set(true);
-        if valid_name(&room) {
-            self.emit_at(generation, Event::RoomName(room));
-        }
+        self.engine.emit(peer::Event::Route(id, link.route.clone()));
+        self.engine
+            .emit(peer::Event::Voice(id, remote_voice.clone(), muted));
         self.emit_at(
             generation,
             Event::Joined(Member {
                 id,
                 name,
-                ip,
-                voice: remote_voice,
+                ip: link.route.clone(),
+                voice: remote_voice.is_some(),
                 muted,
                 live,
             }),
@@ -888,7 +912,8 @@ impl Mesh {
         let heartbeat = tick(Duration::from_secs(2));
         let fast = tick(Duration::from_millis(150));
         let mut assembler = screen::Assembler::default();
-        let mut update = crate::updates::Exchange::new(self.updates.clone(), release);
+        let mut update =
+            crate::updates::Exchange::new(self.updates.clone(), if updates { release } else { None });
         let mut measuring: Option<(u64, Instant)> = None;
         let mut access: Option<u64> = None;
         let (mut speaking, mut loud_at) = (false, Instant::now());
@@ -902,7 +927,7 @@ impl Mesh {
             self.emit_at(generation, Event::Finish(id, out, msg.into(), ok));
         };
         loop {
-            // Keep file traffic behind live media on the same TCP connection.
+            // Keep file traffic behind live media on the same connection.
             let realtime = sending_screen
                 || self.in_voice.load(Ordering::Relaxed)
                 || self.watching() == Some(id);
@@ -935,6 +960,7 @@ impl Mesh {
                 default(wait) => Action::SendBlock,
             };
             ensure!(generation == self.generation.load(Ordering::Acquire));
+            ensure!(!self.closed() && !link.endpoint.as_ref().is_some_and(|e| e.closed()));
             match action {
                 Action::Heartbeat => {
                     send(Control::Ping)?;
@@ -1101,6 +1127,7 @@ impl Mesh {
                     }
                 },
                 Action::Packet(data) => {
+                    link.consumed(&data)?;
                     ensure!(!data.is_empty());
                     match data[0] {
                         7 if media_v4 => {
@@ -1132,13 +1159,15 @@ impl Mesh {
                             continue;
                         }
                         1 => {
-                            if voice_flag.load(Ordering::Acquire)
-                                && self.in_voice.load(Ordering::Acquire)
+                            let local = self.channel.lock().unwrap();
+                            if local.is_some()
+                                && *local == *voice_flag.lock().unwrap()
                                 && let Some(frame) = voice::decode(&data)
                             {
                                 if !self.deaf.load(Ordering::Acquire) {
                                     self.mixer.push(id, frame);
                                 }
+                                drop(local);
                                 if voice::loud(&frame) {
                                     loud_at = Instant::now();
                                     if !speaking {
@@ -1157,6 +1186,7 @@ impl Mesh {
                             }
                             continue;
                         }
+                        10 | 11 if !updates => continue,
                         10 => {
                             if !update_idle() {
                                 out.send(vec![11])?;
@@ -1328,15 +1358,18 @@ impl Mesh {
                                 self.emit_at(generation, Event::Calling(id, signal));
                             }
                         }
-                        Control::Voice(on, muted) => {
-                            voice_flag.store(on, Ordering::Release);
-                            if !on {
+                        Control::Voice(channel, muted) => {
+                            ensure!(channel.as_deref().is_none_or(valid_channel));
+                            let on = channel.is_some();
+                            *voice_flag.lock().unwrap() = channel.clone();
+                            if !on || channel != *self.channel.lock().unwrap() {
                                 self.mixer.remove(id);
                                 if speaking {
                                     speaking = false;
                                     self.emit_at(generation, Event::Speaking(Some(id), false));
                                 }
                             }
+                            self.engine.emit(peer::Event::Voice(id, channel, muted));
                             self.emit_at(generation, Event::Voice(id, on, muted));
                         }
                         Control::Live(p) => {
@@ -1352,6 +1385,10 @@ impl Mesh {
                         }
                         Control::Report(report) => {
                             if extras
+                                && report.fps.is_finite()
+                                && report.fps >= 0.
+                                && report.mbps.is_finite()
+                                && report.mbps >= 0.
                                 && sending_screen
                                 && let Some(host) = self.host()
                             {
@@ -1490,7 +1527,6 @@ impl Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{TcpListener, TcpStream};
 
     struct Node {
         mesh: Arc<Mesh>,
@@ -1679,17 +1715,35 @@ mod tests {
         }
     }
     fn connect_pair(a: &Node, b: &Node) {
-        let s = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let c = TcpStream::connect(s.local_addr().unwrap()).unwrap();
-        let server = s.accept().unwrap().0;
-        for (stream, node, init) in [(server, b, false), (c, a, true)] {
-            let mesh = node.mesh.clone();
-            thread::spawn(move || {
-                let (psk, generation) = mesh.keys().unwrap();
-                let link = Link::open(stream, init, &mesh.key, &psk).unwrap();
-                mesh.attach(link, Ipv4Addr::LOCALHOST, generation);
-            });
-        }
+        let (a, b) = (a.mesh.clone(), b.mesh.clone());
+        let tag = a.tag().unwrap();
+        assert_eq!(Some(tag), b.tag());
+        let known = |a: &Mesh, b: &Mesh| a.book.lock().unwrap().find(tag, b.key).is_some();
+        let member = known(&a, &b) && known(&b, &a);
+        let (ga, gb) = (a.generation(), b.generation());
+        thread::spawn(move || {
+            if !member {
+                let (mut left, mut right) = Link::pair(a.key, b.key);
+                let (tx, rx) = bounded(2);
+                let (_hold, ended) = bounded(0);
+                left.approval = Some((tx.clone(), ended.clone()));
+                right.approval = Some((tx, ended));
+                left.member = false;
+                right.member = false;
+                // Keep the two approval workers separate from member traffic.
+                let (a1, b1) = (a.clone(), b.clone());
+                thread::spawn(move || a1.attach(left, ga));
+                thread::spawn(move || b1.attach(right, gb));
+                for _ in 0..2 {
+                    if rx.recv_timeout(Duration::from_secs(6)).is_err() {
+                        return;
+                    }
+                }
+            }
+            let (left, right) = Link::pair(a.key, b.key);
+            thread::spawn(move || a.attach(left, ga));
+            b.attach(right, gb);
+        });
     }
 
     #[test]
@@ -1793,6 +1847,39 @@ mod tests {
         c.mesh.set_room(None);
         a.wait(|e| matches!(e, Event::Left(_)));
         assert_eq!(a.mesh.online(), 1);
+    }
+
+    #[test]
+    fn audio_only_reaches_peers_in_the_same_channel() {
+        let room = Room::create("Voice").unwrap();
+        let (a, b) = (Node::new("Alice", &room), Node::new("Bob", &room));
+        link(&a, &b);
+        let bob = a.id_of("Bob");
+        let alice = b.id_of("Alice");
+        let announce = |m: &Mesh, channel: &str| {
+            *m.channel.lock().unwrap() = Some(channel.into());
+            m.announce_voice();
+        };
+        announce(&a.mesh, "voice");
+        announce(&b.mesh, "other");
+        a.wait(|e| matches!(e, Event::Voice(id,true,_) if *id==bob));
+        b.wait(|e| matches!(e, Event::Voice(id,true,_) if *id==alice));
+        let packet = voice::encode(&[3000; 320]);
+        let stop = AtomicBool::new(false);
+        // Check the outbound gate independently of the inbound gate.
+        *b.mesh.channel.lock().unwrap() = Some("voice".into());
+        a.mesh.send_voice(&stop, &packet);
+        a.mesh.text("marker".into());
+        b.wait(|event| {
+            assert!(!matches!(event, Event::Speaking(Some(_), true)));
+            matches!(event,Event::Text(_,s) if s=="marker")
+        });
+        announce(&b.mesh, "voice");
+        a.wait(|e| matches!(e, Event::Voice(id,true,_) if *id==bob));
+        a.mesh.send_voice(&stop, &packet);
+        b.wait(|e| matches!(e,Event::Speaking(Some(id),true) if *id==alice));
+        a.mesh.set_room(None);
+        b.mesh.set_room(None);
     }
 
     #[test]

@@ -57,7 +57,7 @@ class Room {
     state ||= key ? (me ? 'open' : meta ? 'removed' : 'failed') : (this.legacy ? 'legacy' : 'joining')
     const event = { e: 'room', state, key, enc, name: meta?.name ?? this.name, invite,
       role: me?.role ?? null, members: meta?.members.map(({ key, name, role }) => ({ key, name, role })) || [],
-      bans: [...this.banned], channels: meta?.channels || [] }
+      bans: [...this.banned], channels: meta?.channels || [], conflict: !!this.conflict }
     const json = JSON.stringify(event)
     if (this.last !== json) this.emit(event)
     this.last = json
@@ -315,7 +315,9 @@ class Community {
     }
     if (!r) throw new Error('Unknown room')
     if (c === 'room.leave') {
-      if (r.me) await r.leave()
+      const alone = r.meta?.members.length === 1
+      if (r.me?.role === 'owner' && !alone) throw new Error('Make someone else the owner first')
+      if (r.me && !alone) await r.leave()
       this.rooms.delete(id)
       await r.close()
       return

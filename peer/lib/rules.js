@@ -126,6 +126,13 @@ function decide(op, state) {
     }
     case 'member.role': {
       const role = rank(op.role)
+      if (role === 3 && level === 3 && target && target !== me) {
+        // Exactly one owner at every point of the log: both roles change in one step.
+        const handed = { ...target, role: 'owner' }
+        const [[, meta1], ...first] = memberChange(meta, handed)
+        const changes = [...first, ...memberChange(meta1, { ...me, role: 'admin' })]
+        return indexer(target.role) ? { changes } : { changes, writer: target.writer, indexer: true }
+      }
       if (!target || role < 0 || role >= 3 || level < 2 || rank(target.role) >= level || role >= level) return
       const changes = memberChange(meta, { ...target, role: op.role })
       if (indexer(target.role) === indexer(op.role)) return { changes }

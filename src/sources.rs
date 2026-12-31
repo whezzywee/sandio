@@ -281,7 +281,7 @@ mod tests {
             h264: false,
             synced: Arc::default(),
             slot: Arc::default(),
-            out: Outbox { hi, video },
+            out: Outbox::new(hi, video),
         });
         assert!(host.grant(Some(8)).is_some());
         host.select(target);
@@ -378,7 +378,7 @@ mod tests {
             h264: hardware,
             synced: Arc::default(),
             slot: Arc::default(),
-            out: Outbox { hi, video },
+            out: Outbox::new(hi, video),
         });
         let sender = host.clone();
         let task = std::thread::spawn(move || screen::capture(&sender, |_| {}));

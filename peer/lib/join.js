@@ -153,7 +153,9 @@ class Join {
     if (!selected) return this.close()
     const r = this.room
     if (selected === 'conflict') {
-      r.status('conflict')
+      // Only the peer's word: anyone with the code can say this. Warn, change nothing.
+      r.conflict = true
+      r.status()
       return this.close()
     }
     this.remote = remote

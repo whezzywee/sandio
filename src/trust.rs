@@ -75,11 +75,19 @@ pub fn startup_error(_: anyhow::Error) -> ! {
     }
     std::process::exit(1)
 }
+pub fn new_identity() -> Result<Key> {
+    let mut secret = [0; 32];
+    getrandom::fill(&mut secret).map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(secret)
+}
+
 pub type Tag = [u8; 8];
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Device {
     pub room: Tag,
     pub key: Key,
+    #[serde(default)]
+    pub ed25519: bool,
     pub name: String,
     pub address: Option<SocketAddrV4>,
     pub blocked: bool,
@@ -101,7 +109,7 @@ impl Book {
         let identity = match existing.as_deref() {
             Some(v) if v.len() == 32 => v.try_into()?,
             Some(v) => return Ok(serde_json::from_slice(&protect(v, false)?)?),
-            None => crate::lan::new_identity()?,
+            None => new_identity()?,
         };
         let b = Self {
             identity,
@@ -137,6 +145,20 @@ impl Book {
         *self = next;
         Ok(())
     }
+    pub fn admitted(&mut self, dir: &Path, device: Device, old: Option<Key>) -> Result<()> {
+        for key in [Some(device.key), old].into_iter().flatten() {
+            ensure!(
+                !self.find(device.room, key).is_some_and(|d| d.blocked),
+                "Blocked"
+            );
+        }
+        self.change(dir, |v| {
+            v.retain(|d| {
+                d.room != device.room || ((d.ed25519 || Some(d.key) != old) && d.key != device.key)
+            });
+            v.push(device);
+        })
+    }
     pub fn put(&mut self, dir: &Path, device: Device) -> Result<()> {
         self.change(dir, |v| {
             if let Some(d) = v
@@ -171,7 +193,7 @@ mod tests {
         };
         let cfg = path.join("config.json");
         fs::write(&cfg, serde_json::to_vec(&config).unwrap()).unwrap();
-        let legacy = crate::lan::new_identity().unwrap();
+        let legacy = new_identity().unwrap();
         fs::write(path.join("identity"), legacy).unwrap();
         let loaded = Config::load(path).unwrap();
         assert_eq!(loaded.rooms, config.rooms);
@@ -183,6 +205,7 @@ mod tests {
         let d = Device {
             room: loaded.room().unwrap().tag(),
             key: [23; 32],
+            ed25519: false,
             address: Some("192.168.0.17:42638".parse().unwrap()),
             name: "Friend".into(),
             blocked: false,

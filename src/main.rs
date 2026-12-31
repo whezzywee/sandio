@@ -7,6 +7,8 @@ mod input;
 mod lan;
 mod media;
 mod mesh;
+pub mod peer;
+pub use mesh::Mesh;
 mod profile;
 mod room;
 mod rubylight;

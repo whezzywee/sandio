@@ -1,5 +1,4 @@
-//! A room is a LAN group that shares one invite code. The code never leaves the
-//! PCs: it derives the Noise pre-shared key and an opaque discovery tag.
+//! Local room tags stay stable across community upgrades and invite changes.
 use anyhow::{Context, Result, ensure};
 use blake2::{Blake2s256, Digest};
 use serde::{Deserialize, Serialize};
@@ -12,6 +11,14 @@ const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 pub struct Room {
     pub name: String,
     pub secret: [u8; 10],
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub enc: Option<String>,
+    #[serde(default)]
+    pub invite: Option<[u8; 10]>,
+    #[serde(default)]
+    pub joining: bool,
 }
 
 fn hash(label: &[u8], secret: &[u8]) -> [u8; 32] {
@@ -30,6 +37,10 @@ impl Room {
         Ok(Self {
             name: clean_name(name, "My room"),
             secret,
+            key: None,
+            enc: None,
+            invite: None,
+            joining: false,
         })
     }
     pub fn join(code: &str) -> Option<Self> {
@@ -37,11 +48,16 @@ impl Room {
         Some(Self {
             name: format!("Room {}", &format_code(&secret)[..4]),
             secret,
+            key: None,
+            enc: None,
+            invite: None,
+            joining: true,
         })
     }
     pub fn code(&self) -> String {
-        format_code(&self.secret)
+        format_code(self.invite.as_ref().unwrap_or(&self.secret))
     }
+    #[cfg(test)]
     pub fn psk(&self) -> [u8; 32] {
         hash(b"sandio/room-psk/v3", &self.secret)
     }
@@ -96,7 +112,13 @@ fn parse(code: &str) -> Option<[u8; 10]> {
 }
 
 pub fn clean_name(name: &str, fallback: &str) -> String {
-    let name: String = name.chars().filter(|c| !c.is_control()).take(32).collect();
+    let name: String = name
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .take(32)
+        .collect();
     let name = name.trim();
     if name.is_empty() {
         fallback.into()
@@ -138,11 +160,24 @@ impl Default for Config {
         }
     }
 }
+// Room keys may arrive between any two UI saves. Serialize read-modify-write
+// with those saves so a stale UI snapshot cannot roll a community back.
+static SETTINGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 impl Config {
     pub fn load(dir: &Path) -> Result<Self> {
+        let _guard = SETTINGS.lock().unwrap();
+        let (config, legacy) = Self::read(dir)?;
+        if legacy {
+            config.store(dir)?;
+        }
+        Ok(config)
+    }
+    fn read(dir: &Path) -> Result<(Self, bool)> {
         let input = match fs::read(dir.join("config.json")) {
             Ok(data) => data,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((Self::default(), false));
+            }
             Err(e) => return Err(e.into()),
         };
         let mut doc: serde_json::Value = serde_json::from_slice(&input)?;
@@ -154,12 +189,37 @@ impl Config {
         }
         let mut config: Self = serde_json::from_value(doc)?;
         config.active = config.active.min(config.rooms.len().saturating_sub(1));
-        if legacy {
-            config.save(dir)?;
-        }
-        Ok(config)
+        Ok((config, legacy))
     }
     pub fn save(&self, dir: &Path) -> Result<()> {
+        let _guard = SETTINGS.lock().unwrap();
+        let mut next = self.clone();
+        let (stored, _) = Self::read(dir)?;
+        for room in &mut next.rooms {
+            if let Some(saved) = stored
+                .rooms
+                .iter()
+                .find(|r| r.secret == room.secret && r.key.is_some())
+            {
+                *room = saved.clone();
+            }
+        }
+        next.store(dir)
+    }
+    pub(crate) fn record(dir: &Path, room: &Room) -> Result<()> {
+        let _guard = SETTINGS.lock().unwrap();
+        let (mut config, _) = Self::read(dir)?;
+        if let Some(saved) = config.rooms.iter_mut().find(|r| r.secret == room.secret) {
+            if saved == room {
+                return Ok(());
+            }
+            *saved = room.clone();
+        } else {
+            config.add(room.clone())?;
+        }
+        config.store(dir)
+    }
+    fn store(&self, dir: &Path) -> Result<()> {
         use base64::prelude::*;
         fs::create_dir_all(dir)?;
         let mut doc = serde_json::to_value(self)?;
@@ -178,7 +238,11 @@ impl Config {
         self.rooms.get(self.active)
     }
     pub fn add(&mut self, room: Room) -> Result<()> {
-        if let Some(i) = self.rooms.iter().position(|r| r.secret == room.secret) {
+        if let Some(i) = self
+            .rooms
+            .iter()
+            .position(|r| r.secret == room.secret || r.invite == Some(room.secret))
+        {
             self.active = i;
             return Ok(());
         }
@@ -192,6 +256,37 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_rooms_and_rotated_invites_survive_ui_saves() {
+        let legacy: Room = serde_json::from_value(
+            serde_json::json!({"name":"Room","secret":[1,2,3,4,5,6,7,8,9,10]}),
+        )
+        .unwrap();
+        assert!(
+            !legacy.joining
+                && legacy.key.is_none()
+                && legacy.enc.is_none()
+                && legacy.invite.is_none()
+        );
+        let mut joining = Room::join(&legacy.code()).unwrap();
+        assert!(joining.joining);
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.add(joining.clone()).unwrap();
+        cfg.save(dir.path()).unwrap();
+        assert!(Config::load(dir.path()).unwrap().room().unwrap().joining);
+        joining.key = Some("ab".repeat(32));
+        joining.enc = Some("cd".repeat(32));
+        joining.invite = Some([11; 10]);
+        joining.joining = false;
+        Config::record(dir.path(), &joining).unwrap();
+        cfg.save(dir.path()).unwrap();
+        let saved = Config::load(dir.path()).unwrap();
+        assert_eq!(saved.room(), Some(&joining));
+        assert_eq!(joining.tag(), legacy.tag());
+        assert_eq!(Room::join(&joining.code()).unwrap().secret, [11; 10]);
+    }
+
     #[test]
     fn invite_codes_roundtrip() {
         let room = Room::create("Den").unwrap();

@@ -1256,7 +1256,7 @@ pub(crate) mod tests {
                 h264: hardware,
                 synced: Arc::default(),
                 id: 1,
-                out: Outbox { hi, video },
+                out: Outbox::new(hi, video),
                 slot: Arc::default(),
             });
             let source = host.clone();
@@ -1303,7 +1303,7 @@ pub(crate) mod tests {
                 synced: Arc::default(),
                 id,
                 audio,
-                out: Outbox { hi, video },
+                out: Outbox::new(hi, video),
                 slot: Arc::default(),
             });
             rx
@@ -1352,7 +1352,7 @@ pub(crate) mod tests {
     fn feedback_stalls_only_the_slow_viewer() {
         let (hi, _) = crossbeam_channel::bounded(1);
         let (video, rx) = crossbeam_channel::bounded(1);
-        let out = Outbox { hi, video };
+        let out = Outbox::new(hi, video);
         let slow = Arc::new(VideoSlot::new(true));
         let fast = Arc::new(VideoSlot::new(true));
         let frame = Arc::new(vec![1]);
@@ -1445,22 +1445,12 @@ pub(crate) mod tests {
     /// Exercise the motion budget at full resolution independent of the
     /// attached monitor. Both ends run on this PC. No desktop is captured.
     #[test]
-    #[ignore = "Paced two-second motion streams on encrypted loopback"]
+    #[ignore = "Paced two-second motion streams on an in-memory link"]
     fn full_motion_loopback() {
-        use crate::lan::{Link, VideoJob, identity};
-        use std::net::{TcpListener, TcpStream};
+        use crate::lan::{Link, VideoJob};
         for p in Preset::ALL {
-            let dir = tempfile::tempdir().unwrap();
-            let k1 = identity(&dir.path().join("a")).unwrap();
-            let k2 = identity(&dir.path().join("b")).unwrap();
-            let socket = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-            let client = TcpStream::connect(socket.local_addr().unwrap()).unwrap();
-            let server = socket.accept().unwrap().0;
-            let receiver =
-                thread::spawn(move || Link::open(server, false, &k2, &[42; 32]).unwrap());
-            let sender = Link::open(client, true, &k1, &[42; 32]).unwrap();
+            let (mut sender, mut receiver) = Link::pair([1; 32], [2; 32]);
             let (out, _) = sender.start().unwrap();
-            let receiver = receiver.join().unwrap();
             let (_keep, rx) = receiver.start().unwrap();
             let (w, h) = p.size();
             let g = Grid::new(w, h);
@@ -1511,7 +1501,7 @@ pub(crate) mod tests {
             thread::sleep(Duration::from_secs(2).saturating_sub(start.elapsed()));
             let seconds = start.elapsed().as_secs_f64();
             println!(
-                "{} encrypted full motion {count} frames: {:.1} fps, {:.1} Mbps, JPEG q{:.0}",
+                "{} in-memory full motion {count} frames: {:.1} fps, {:.1} Mbps, JPEG q{:.0}",
                 p.name(),
                 f64::from(count) / seconds,
                 bytes as f64 * 8. / 1e6 / seconds,
