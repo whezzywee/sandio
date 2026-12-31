@@ -589,6 +589,17 @@ impl Room {
                 }
                 self.looks
                     .insert(id, Look::load(&p, &self.faces, &self.themes));
+                // A PC that just signed in takes over the picture from the person's other device.
+                if self.mesh.signed_in()
+                    && self.mine(id)
+                    && self.config.profile == Profile::default()
+                    && p != Profile::default()
+                {
+                    self.mine = Look::load(&p, &self.faces, &self.themes);
+                    self.mesh.set_profile(p.clone());
+                    self.config.profile = p;
+                    self.save(cx);
+                }
             }
             Event::Joined(m) => {
                 self.probe = None;
