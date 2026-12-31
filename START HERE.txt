@@ -1,19 +1,19 @@
-Sandio 0.12  |  Windows x64
+Sandio 0.13  |  Windows x64
 
 YOUR PHONE
-Everyone in your rooms needs 0.12 first. Copy the APK to your Android phone and open it.
+Everyone in your rooms needs 0.12 or newer first. Copy the APK to your Android phone and open it.
 On the PC choose Settings, Your phone, Link a phone. Enter the code on the phone and
 compare the numbers. You are then the same person on both.
 
 UPDATING FROM 0.10
-Everyone needs 0.12. It cannot talk to 0.10, and 0.10 cannot download it by itself.
+Everyone needs 0.13. It cannot talk to 0.10, and 0.10 cannot download it by itself.
 1. Close Sandio on every PC and run Sandio Setup. Use the same Windows accounts.
    Your rooms, settings and paired PCs are kept. Do not create a new room.
 2. ONE person opens the room and chooses Upgrade room. They become its owner.
 3. Everyone else opens the same room and waits. PCs you paired before join by themselves.
 
 After this, friends' PCs pass newer signed versions to each other. Click Restart in the
-title bar to apply one. Settings > Verified updates from friends turns this off.
+title bar to apply one. Settings > Updates from friends turns this off.
 
 FIRST TIME SETUP
 1. Close older copies. Run Sandio Setup on each PC and open Sandio from Start.
@@ -22,7 +22,7 @@ FIRST TIME SETUP
 2. On ONE PC, select Create a room, then Create room. Open Invite people to get the code.
 3. On every other PC, select Join a room, enter the code and click Join room.
    The PCs can be in different homes. They need internet, or the same home network.
-   Already in a different room? Click its name at the top left to enter the code.
+   Already in a different room? Press + beside the tabs at the top to enter the code.
 4. Compare the numbers on both screens, for example over the phone. If they match,
    choose Numbers match on both PCs. Block unexpected requests.
 
@@ -33,64 +33,47 @@ Chat          Type a message and press Enter. Everyone in the room can read it.
               Messages are saved. People who are offline get them later, once they are
               online at the same time as someone who has them.
               Hover over your message to edit or delete it.
-Channels      Owners and admins click + beside Channels to add text or voice channels.
+Channels      Owners and admins click + beside Chat or Voice to add channels.
+Rooms         Your rooms are the tabs at the top. The arrow by the room's name has its menu.
 Roles         Click a person to see their role. Admins and the owner change roles.
               Moderators and up can remove or ban people.
               Changing PCs? Owners should first pass the room on with Make owner.
-Profile       Choose Edit profile > Media to use a photo, GIF or H.264 MP4.
-              Banners loop while visible. Reimport older GIFs for full motion.
-              Sandio blends moving sections or reverses a gesture at rest.
-              Avatars play when you speak. Preview avatar tests this without a call.
-              Drop an .html file in Edit profile to try it. Save to apply.
-              Try HTML & CSS > Retro or Load .html to try the example Retro.html.
-              Settings > Reduce motion turns off animation.
-Voice         Click Join voice. Call room rings people who haven't joined yet.
-              Select Join muted to answer an incoming call with your mic off.
-              Use headphones and open Spatial audio to move voices around you.
-              Chat keeps voice connected. Back to call reopens the participant grid.
+Pictures      Press + or drop a file in chat, then press Send. Pictures load sharp by
+              themselves. Click one to see it full screen, and use the arrow keys for more.
+Videos, GIFs  Click to play. Save keeps the original in Received files.
+              The sender must be online. Otherwise only a preview shows.
+Files         Add them the same way. Everyone online can choose Save.
+              The folder button at the top opens Received files.
+Voice         Click Join voice. The phone button rings people who haven't joined yet.
+              Join muted answers a call with your mic off.
+              The small arrow on the microphone button chooses your mic and speakers.
+              With headphones, 3D sound places voices around you.
               Click a person's picture to mute them or adjust their volume.
-              Use the arrow by Join voice or Mute to choose your mic and speakers.
-              Settings > Noise suppression filters your mic locally.
-Overlay       Click Overlay in a call. Drag the top bar over a windowed or
-              borderless game. Open returns to Sandio. X closes the overlay.
-Files         Click File or drop one file in chat, then press Send to offer it to everyone online.
-              Click Save to accept. Open Received files to find it.
-Media         Attach images, GIFs or MP4s the same way. Play or Open streams
-              from the sender. Save keeps the original in Received files.
-              The sender must be online. After they restart Sandio, only the small
-              preview remains.
-Stats         Click Stats while sharing. Drag the overlay over a borderless game.
-              Click a viewer's name to switch. FPS is viewer updates per second.
-              Latency measures a frame acknowledgement round trip. Drops count
-              replaced viewer updates. Source skips are shown separately.
-Screen        Select Share screen > 1080p for games. Try Test speed with another PC.
-              The live bar shows NVENC when GPU encoding is active. Each viewer gets
-              their own copy, so your upload speed matters. A viewer without H.264 can
-              switch the whole share to CPU.
-              Use the arrow by Share screen. Hover to preview a screen or window.
-              Pick it and check the preview before starting. Previews stay local.
-              While sharing a whole screen, previews are hidden for privacy.
-              Everyone in the room can watch. Check the source before sharing.
-              To switch, click the arrow by Stop sharing and confirm the new source.
+Small window  The button at the top right of a call keeps it over a windowed or
+              borderless game. Open returns to Sandio.
+Share         Click Share, pick a window or a screen from the live pictures and press
+              Start sharing. Gaming suits most games. Test my connection checks your
+              speed with a friend. The pictures you pick from stay on your PC.
+              Everyone in the room can watch. Check the source and the sound switch first.
+              Switch changes what you share. Press F8 or Stop to end.
               Closing a shared window ends the stream. Minimizing pauses it.
-              App audio can include other windows and tabs of that app.
-              Computer audio includes other apps. Turn audio off for privacy.
-Watch         Click Watch next to the person sharing. Mute stream and Stop watching
-              work independently of voice. Chat keeps the stream connected.
-              PiP opens a floating player. Open brings it back. Stop ends viewing.
-              The viewer shows GPU or CPU decoding. Resolution adjusts to the connection.
-              Esc restores an expanded stream, then returns to chat.
+              Sound of an app can include its other windows. Sound of the PC includes
+              other apps, but not your voice chat.
+Watch         Click Watch next to the person sharing. Chat next to this shows messages
+              beside the screen. Esc goes back.
+              Stream details shows speed and delay.
 Control       Share the main display to use Give control. Confirm one viewer.
-              Changing sources revokes control.
-              Use Revoke control to keep sharing without giving access.
-Stop          Press F8 on the sharing PC or click Stop sharing.
-              On a Windows secure desktop, sharing pauses and control is revoked.
+              Take back control keeps sharing without giving access.
+              On a Windows secure desktop, sharing pauses and control ends.
+Profile       Settings > Your profile. Use a photo, GIF or H.264 MP4, or design a page
+              with HTML & CSS. Try the example Retro.html.
+Calmer        Settings > Animations turns motion off.
 
 Keep the room code private. Anyone with it can ask to join and can see the internet
 addresses of members who are online. They cannot read messages.
 If the code leaks, or after a ban, choose Invite people > Reset invite code.
 
-If you cannot see each other, check that both PCs use 0.12 and the same code, and that the
+If you cannot see each other, check that both PCs use 0.13 and the same code, and that the
 owner, an admin or a moderator has the room open. At home, use Settings > Connection help to
 try the other PC's local address. Guest Wi-Fi may block connections between PCs.
 Some mobile and company networks cannot connect directly. Try another network on one side.

@@ -30,6 +30,17 @@ Added in 0.12, after the review above. Tested, but not reviewed separately.
 - On the phone, keys and room list are encrypted with the Android Keystore and left out of backups.
 - Location data is removed from JPEG pictures before they are sent. Videos and other files are sent unchanged.
 
+## Pictures in chat
+
+Changed in 0.13, after the review above.
+
+- Pictures from people in the room load by themselves, so the sender can tell that you opened the channel. On the
+  PC they are decoded in Rust with size and memory limits. The phone uses Android's own decoder, up to 24 MB.
+- Videos and other files still load only when you choose them. So do GIFs on the PC. The phone shows their first picture.
+- Sharp copies of the pictures you saw are kept unencrypted in `Previews`, up to 400. `sent.json` lists the paths of
+  files you shared, so they stay available after a restart. Leaving a room deletes its entries in both. The phone
+  keeps its copies in private app storage and unlinking deletes them.
+
 ## What others can see
 
 - **Anyone with the room code** can find the internet addresses and device keys of members who are online,

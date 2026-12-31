@@ -53,7 +53,7 @@ What to expect, read from the source of the installed HyperDHT 6.37.0. It has **
 
 ## Phones
 
-- Everyone in a room needs 0.12. Older versions ignore linked phones, so they would not show their messages.
+- Everyone in a room needs 0.12 or newer. Older versions ignore linked phones, so they would not show their messages.
 - A person can link at most four devices. Rooms are created, joined and left on the PC.
 - There is no push server. Notifications only arrive while Sandio stays connected in the background. Android
   may delay them while the phone sleeps, and may stop the app to save battery. It does not start by itself
