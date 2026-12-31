@@ -61,12 +61,13 @@ Share         Click Share, pick a window or a screen from the live pictures and 
               speed with a friend. The pictures you pick from stay on your PC.
               Everyone in the room can watch. Check the source and the sound switch first.
               Switch changes what you share. Press F8 or Stop to end.
+              You see your own share in the call. Turn that off in Settings.
               Closing a shared window ends the stream. Minimizing pauses it.
               Sound of an app can include its other windows. Sound of the PC includes
               other apps, but not your voice chat.
 Watch         Click Watch next to the person sharing. Chat next to this shows messages
               beside the screen. Esc goes back.
-              Stream details shows speed and delay.
+              Speed and picture size show below the name.
 Control       Share the main display to use Give control. Confirm one viewer.
               Take back control keeps sharing without giving access.
               On a Windows secure desktop, sharing pauses and control ends.
