@@ -67,7 +67,13 @@ fn codewords(text: &str) -> Result<Vec<u8>> {
         .map(|b| b.iter().fold(0, |n, bit| n << 1 | u8::from(*bit)))
         .collect();
     let filled = data.len();
-    data.extend((filled..DATA).map(|i| if (i - filled).is_multiple_of(2) { 0xec } else { 0x11 }));
+    data.extend((filled..DATA).map(|i| {
+        if (i - filled).is_multiple_of(2) {
+            0xec
+        } else {
+            0x11
+        }
+    }));
     let (a, b) = data.split_at(DATA / 2);
     let (x, y) = (check(a), check(b));
     let mix =

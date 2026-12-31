@@ -7,15 +7,36 @@ pub(super) struct RoomLook {
     pub icon: Option<Artwork>,
     pub banner: Option<Artwork>,
 }
-fn load(path: Option<PathBuf>) -> Option<Artwork> {
-    let bytes = std::fs::read(path?).ok()?;
-    let format = match bytes.first_chunk::<4>()? {
-        b"GIF8" => ImageFormat::Gif,
-        [0xff, 0xd8, ..] => ImageFormat::Jpeg,
-        [0x89, b'P', b'N', b'G'] => ImageFormat::Png,
-        b"RIFF" => ImageFormat::Webp,
+/// Other people chose these pictures: nothing that grows huge once it is unpacked.
+fn check(bytes: &[u8]) -> Option<ImageFormat> {
+    let (format, kind) = match bytes.first_chunk::<4>()? {
+        b"GIF8" => (ImageFormat::Gif, image::ImageFormat::Gif),
+        [0xff, 0xd8, ..] => (ImageFormat::Jpeg, image::ImageFormat::Jpeg),
+        [0x89, b'P', b'N', b'G'] => (ImageFormat::Png, image::ImageFormat::Png),
         _ => return None,
     };
+    let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), kind);
+    let (w, h) = reader.into_dimensions().ok()?;
+    if w == 0 || h == 0 || w > 2048 || h > 2048 {
+        return None;
+    }
+    if format == ImageFormat::Gif {
+        let mut opts = gif::DecodeOptions::new();
+        opts.skip_frame_decoding(true);
+        let mut info = opts.read_info(bytes).ok()?;
+        let mut pixels = 0u64;
+        while info.read_next_frame().ok()?.is_some() {
+            pixels += u64::from(w) * u64::from(h);
+            if pixels > 12_000_000 {
+                return None;
+            }
+        }
+    }
+    Some(format)
+}
+fn load(path: Option<PathBuf>) -> Option<Artwork> {
+    let bytes = std::fs::read(path?).ok()?;
+    let format = check(&bytes)?;
     Some(Artwork::new(Arc::new(Image::from_bytes(format, bytes))))
 }
 impl Room {
@@ -172,4 +193,32 @@ impl Room {
                 )
             })
     }
+}
+
+#[cfg(test)]
+#[core::prelude::v1::test]
+fn pictures_from_others_stay_small() {
+    let png = |w, h| {
+        let mut out = std::io::Cursor::new(vec![]);
+        image::GrayImage::new(w, h)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
+    };
+    assert_eq!(check(&png(256, 256)), Some(ImageFormat::Png));
+    assert_eq!(check(&png(3000, 20)), None);
+    assert_eq!(check(b"RIFFxxxxWEBP"), None);
+    let film = |frames| {
+        let mut out = vec![];
+        {
+            let mut gif = gif::Encoder::new(&mut out, 1000, 1000, &[0, 0, 0]).unwrap();
+            for _ in 0..frames {
+                let frame = gif::Frame::from_indexed_pixels(1000, 1000, vec![0; 1_000_000], None);
+                gif.write_frame(&frame).unwrap();
+            }
+        }
+        out
+    };
+    assert_eq!(check(&film(3)), Some(ImageFormat::Gif));
+    assert_eq!(check(&film(13)), None);
 }
