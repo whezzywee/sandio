@@ -1,0 +1,208 @@
+//! A room is a LAN group that shares one invite code. The code never leaves the
+//! PCs: it derives the Noise pre-shared key and an opaque discovery tag.
+use anyhow::{Context, Result, ensure};
+use blake2::{Blake2s256, Digest};
+use serde::{Deserialize, Serialize};
+use std::{fs, path::Path};
+
+/// Crockford base32, which skips I, L, O and U so codes read aloud cleanly.
+const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Room {
+    pub name: String,
+    pub secret: [u8; 10],
+}
+
+fn hash(label: &[u8], secret: &[u8]) -> [u8; 32] {
+    let mut h = Blake2s256::new();
+    h.update(label);
+    h.update(secret);
+    let mut out = [0; 32];
+    out.copy_from_slice(&h.finalize());
+    out
+}
+
+impl Room {
+    pub fn create(name: &str) -> Result<Self> {
+        let mut secret = [0; 10];
+        getrandom::fill(&mut secret).map_err(|e| anyhow::anyhow!("No randomness: {e}"))?;
+        Ok(Self {
+            name: clean_name(name, "My room"),
+            secret,
+        })
+    }
+    pub fn join(code: &str) -> Option<Self> {
+        let secret = parse(code)?;
+        Some(Self {
+            name: format!("Room {}", &format_code(&secret)[..4]),
+            secret,
+        })
+    }
+    pub fn code(&self) -> String {
+        format_code(&self.secret)
+    }
+    pub fn psk(&self) -> [u8; 32] {
+        hash(b"sandio/room-psk/v3", &self.secret)
+    }
+    pub fn tag(&self) -> [u8; 8] {
+        hash(b"sandio/beacon/v3", &self.secret)[..8]
+            .try_into()
+            .unwrap()
+    }
+}
+
+fn format_code(secret: &[u8; 10]) -> String {
+    let mut bits = 0u128;
+    for b in secret {
+        bits = bits << 8 | u128::from(*b);
+    }
+    let mut out = String::with_capacity(19);
+    for i in 0..16 {
+        if i > 0 && i % 4 == 0 {
+            out.push('-');
+        }
+        let shift = (15 - i) * 5;
+        out.push(ALPHABET[((bits >> shift) & 31) as usize] as char);
+    }
+    out
+}
+
+fn parse(code: &str) -> Option<[u8; 10]> {
+    let mut bits = 0u128;
+    let mut n = 0;
+    for c in code.chars() {
+        let c = match c.to_ascii_uppercase() {
+            '-' | ' ' => continue,
+            'O' => '0',
+            'I' | 'L' => '1',
+            c => c,
+        };
+        let v = ALPHABET.iter().position(|&a| a as char == c)?;
+        bits = bits << 5 | v as u128;
+        n += 1;
+        if n > 16 {
+            return None;
+        }
+    }
+    if n != 16 {
+        return None;
+    }
+    let mut out = [0; 10];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = (bits >> ((9 - i) * 8)) as u8;
+    }
+    Some(out)
+}
+
+pub fn clean_name(name: &str, fallback: &str) -> String {
+    let name: String = name.chars().filter(|c| !c.is_control()).take(32).collect();
+    let name = name.trim();
+    if name.is_empty() {
+        fallback.into()
+    } else {
+        name.into()
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub name: String,
+    pub rooms: Vec<Room>,
+    pub active: usize,
+    pub devices: crate::voice::Devices,
+    pub quality: crate::screen::Preset,
+    pub profile: crate::profile::Profile,
+    pub spatial: crate::spatial::Spatial,
+    pub reduce_motion: bool,
+    pub noise_suppression: bool,
+    pub lan_updates: bool,
+}
+impl Default for Config {
+    fn default() -> Self {
+        let user = std::env::var("USERNAME")
+            .or_else(|_| std::env::var("COMPUTERNAME"))
+            .unwrap_or_default();
+        Self {
+            name: clean_name(&user, "Player"),
+            rooms: vec![],
+            active: 0,
+            devices: Default::default(),
+            quality: crate::screen::Preset::P1080,
+            profile: Default::default(),
+            spatial: Default::default(),
+            reduce_motion: false,
+            noise_suppression: true,
+            lan_updates: true,
+        }
+    }
+}
+impl Config {
+    pub fn load(dir: &Path) -> Result<Self> {
+        let input = match fs::read(dir.join("config.json")) {
+            Ok(data) => data,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut doc: serde_json::Value = serde_json::from_slice(&input)?;
+        let legacy = doc.get("rooms").is_some_and(|r| r.is_array());
+        if let Some(encoded) = doc.get("saved_rooms") {
+            use base64::prelude::*;
+            let data = BASE64_STANDARD.decode(encoded.as_str().context("Invalid room record")?)?;
+            doc["rooms"] = serde_json::from_slice(&crate::trust::protect(&data, false)?)?;
+        }
+        let mut config: Self = serde_json::from_value(doc)?;
+        config.active = config.active.min(config.rooms.len().saturating_sub(1));
+        if legacy {
+            config.save(dir)?;
+        }
+        Ok(config)
+    }
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        use base64::prelude::*;
+        fs::create_dir_all(dir)?;
+        let mut doc = serde_json::to_value(self)?;
+        let rooms = doc.as_object_mut().unwrap().remove("rooms").unwrap();
+        doc["saved_rooms"] = BASE64_STANDARD
+            .encode(crate::trust::protect(&serde_json::to_vec(&rooms)?, true)?)
+            .into();
+        crate::trust::write(
+            &dir.join("config.json"),
+            &serde_json::to_vec_pretty(&doc)?,
+            false,
+        )
+        .context("Couldn't save settings")
+    }
+    pub fn room(&self) -> Option<&Room> {
+        self.rooms.get(self.active)
+    }
+    pub fn add(&mut self, room: Room) -> Result<()> {
+        if let Some(i) = self.rooms.iter().position(|r| r.secret == room.secret) {
+            self.active = i;
+            return Ok(());
+        }
+        ensure!(self.rooms.len() < 12, "Leave a room before adding another.");
+        self.rooms.push(room);
+        self.active = self.rooms.len() - 1;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn invite_codes_roundtrip() {
+        let room = Room::create("Den").unwrap();
+        let code = room.code();
+        assert_eq!(code.len(), 19);
+        assert_eq!(Room::join(&code).unwrap().secret, room.secret);
+        let messy = code.to_lowercase().replace('-', " ").replace('0', "o");
+        assert_eq!(Room::join(&messy).unwrap().secret, room.secret);
+        assert!(Room::join("ABCD-EFGH").is_none());
+        assert!(Room::join("ABCD-EFGH-JKMN-PQRS-T").is_none());
+        assert!(Room::join("ABCD-EFGH-JKMN-PQRU").is_none());
+        assert_ne!(room.psk()[..8], room.tag());
+    }
+}

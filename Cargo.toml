@@ -1,0 +1,53 @@
+[package]
+name = "sandio"
+version = "0.10.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[[bin]]
+name = "sandio-desktop"
+path = "src/main.rs"
+
+[dependencies]
+nnnoiseless = { version = "0.5.2", default-features = false }
+ring = "0.17.14"
+yuv = "0.8"
+gif = "0.14"
+windows = {version="0.62.2",features=["Win32_Graphics_Direct3D11","Win32_Graphics_Direct3D","Win32_Graphics_Dxgi_Common","Win32_Graphics_Dxgi","Win32_Foundation","Win32_UI_Input_KeyboardAndMouse","Win32_UI_WindowsAndMessaging","Win32_System_StationsAndDesktops","Win32_System_Threading","Win32_System_Com","Win32_Security_Cryptography","Graphics_Capture","Graphics_DirectX_Direct3D11","Win32_Graphics_Gdi","Win32_Graphics_Dwm","Win32_System_WinRT_Direct3D11","Win32_System_WinRT_Graphics_Capture"]}
+jpeg-encoder = {version="0.7", features=["simd"]}
+zune-jpeg = "0.5"
+zune-core = "0.5"
+rayon = "1"
+image = {version="0.25", default-features=false, features=["jpeg","png","webp","gif"]}
+base64 = "0.23"
+roxmltree = "0.21"
+crossbeam-channel = '0.5'
+tempfile = '3'
+gpui = {version="0.3.0", default-features=false, features=["windows-manifest"]}
+gpui_platform = "0.3.0"
+unicode-segmentation = "1"
+cpal = "0.16"
+wasapi = "=0.28.0"
+if-addrs = "0.16"
+snow = "0.10"
+blake2 = "0.11"
+getrandom = "0.4"
+serde = {version="1", features=["derive"]}
+serde_json = "1"
+anyhow = "1"
+async-channel = "2"
+directories = "6"
+
+chrono = "0.4"
+
+[profile.dev]
+debug = 0
+[profile.release]
+strip = true
+opt-level = 3
+
+
+
+[build-dependencies]
+cc = "1"
+embed-resource = "3"

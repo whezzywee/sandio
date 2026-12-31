@@ -1,0 +1,84 @@
+Sandio 0.10  |  Windows x64
+
+UPDATING AN EXISTING ROOM
+Close Sandio on both PCs. Update both copies using the same Windows accounts.
+Keep the existing room selected. There is no need to resend the code.
+On the first upgrade to device pairing, compare the numbers on both screens.
+Choose Numbers match on BOTH PCs only if they match. Later updates reconnect
+automatically. Settings > Paired PCs lets you forget a PC or unblock a request.
+
+Use 0.10 on every PC. Signed 0.7, 0.8 and 0.9 copies can receive 0.10 over LAN. Update one PC and
+open the room on both. When idle, paired PCs download the verified app over LAN.
+Click Restart in the title bar to apply. Settings > Verified LAN updates turns
+this off. Keep Sandio.release next to Sandio.exe if using the portable ZIP.
+
+FIRST TIME SETUP
+1. Close older copies. Run Sandio Setup on each PC and open Sandio from Start.
+   If using the portable ZIP, extract it and open Sandio.exe.
+2. Connect both PCs to the same home Wi-Fi or Ethernet.
+3. On ONE PC, select Create a room, then Create room. Open Invite people to get the code.
+4. On every other PC, select Join a room, enter the code and click Join room.
+   Already in a different room? Click its name at the top left to enter the code.
+
+5. Compare the pairing numbers on both screens. If they match, choose Numbers match
+   on both PCs. Block unexpected requests. Repeat for each pair of PCs in a group.
+
+Your names will appear under People. Next time, open Sandio and it will reconnect.
+
+Chat          Type a message and press Enter. Everyone in the room can read it.
+Profile       Choose Edit profile > Media to use a photo, GIF or H.264 MP4.
+              Banners loop while visible. Reimport older GIFs for full motion.
+              Sandio blends moving sections or reverses a gesture at rest.
+              Avatars play when you speak. Preview avatar tests this without a call.
+              Drop an .html file in Edit profile to try it. Save to apply.
+              Try HTML & CSS > Retro or Load .html to try the example Retro.html.
+              Settings > Reduce motion turns off animation.
+Voice         Click Join voice. Call room rings people who haven't joined yet.
+              Select Join muted to answer an incoming call with your mic off.
+              Use headphones and open Spatial audio to move voices around you.
+              Chat keeps voice connected. Back to call reopens the participant grid.
+              Click a person's picture to mute them or adjust their volume.
+              Use the arrow by Join voice or Mute to choose your mic and speakers.
+              Settings > Noise suppression filters your mic locally.
+Overlay       Click Overlay in a call. Drag the top bar over a windowed or
+              borderless game. Open returns to Sandio. X closes the overlay.
+Files         Click File or drop one file in chat, then press Send to offer it to everyone.
+              Click Save to accept. Open Received files to find it.
+Media         Attach images, GIFs or MP4s the same way. Play or Open streams
+              from the sender. Save keeps the original in Received files.
+              Keep the sender connected until playback or saving finishes.
+Stats         Click Stats while sharing. Drag the overlay over a borderless game.
+              Click a viewer's name to switch. FPS is viewer updates per second.
+              Latency measures a frame acknowledgement round trip. Drops count
+              replaced viewer updates. Source skips are shown separately.
+Screen        Select Share screen > 1080p for games. Try Test LAN with another PC.
+              The live bar shows NVENC when GPU encoding is active. Update every PC
+              for automatic bitrate changes and low-delay playback. A viewer without
+              H.264 can switch the whole share to CPU.
+              Use the arrow by Share screen. Hover to preview a screen or window.
+              Pick it and check the preview before starting. Previews stay local.
+              While sharing a whole screen, previews are hidden for privacy.
+              Everyone in the room can watch. Check the source before sharing.
+              To switch, click the arrow by Stop sharing and confirm the new source.
+              Closing a shared window ends the stream. Minimizing pauses it.
+              App audio can include other windows and tabs of that app.
+              Computer audio includes other apps. Turn audio off for privacy.
+Watch         Click Watch next to the person sharing. Mute stream and Stop watching
+              work independently of voice. Chat keeps the stream connected.
+              PiP opens a floating player. Open brings it back. Stop ends viewing.
+              The viewer shows GPU or CPU decoding. Resolution adjusts to LAN load.
+              Esc restores an expanded stream, then returns to chat.
+Control       Share the main display to use Give control. Confirm one viewer.
+              Changing sources revokes control.
+              Use Revoke control to keep sharing without giving access.
+Stop          Press F8 on the sharing PC or click Stop sharing.
+              On a Windows secure desktop, sharing pauses and control is revoked.
+
+Keep the room code private. Anyone with it on your LAN can request pairing.
+To change who can join, start a new room and give its code only to people you trust.
+
+If you cannot see each other, check that both PCs use this version and the same code.
+Use Settings > Connection help to try the other PC's local address. Guest Wi-Fi may block
+connections between PCs. Allow Sandio only on trusted private networks in Windows Firewall.
+
+No account, server or internet connection is required. File transfers use local network capacity.

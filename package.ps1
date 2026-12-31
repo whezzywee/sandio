@@ -1,0 +1,71 @@
+param([switch]$Installer)
+$ErrorActionPreference = 'Stop'
+Set-Location -LiteralPath $PSScriptRoot
+cargo build --locked --release
+if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+$inputs = (Get-Content -LiteralPath 'target/release/sandio-desktop.d' -Raw).Replace('\ ', ' ').Replace('/', '\')
+if (!$inputs.Contains("$PSScriptRoot\src\main.rs")) {
+    throw 'Cargo used a different source tree. Rebuild this package in its own target directory.'
+}
+$stage = Join-Path $PSScriptRoot 'target/Sandio-0.10'
+New-Item -ItemType Directory -Force -Path "$stage/source/assets", "$stage/source/installer", 'dist' | Out-Null
+Copy-Item -LiteralPath 'target/release/sandio-desktop.exe' -Destination "$stage/Sandio.exe" -Force
+# The private key stays in the release user's Windows key store.
+$record = '{}'
+$keyName = 'Sandio.LanRelease.v1'
+if ([Security.Cryptography.CngKey]::Exists($keyName)) {
+    $key = [Security.Cryptography.CngKey]::Open($keyName)
+    $signer = [Security.Cryptography.ECDsaCng]::new($key)
+    try {
+        $pub = $key.Export([Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob)
+        if ([Convert]::ToBase64String([byte[]](@(4)+$pub[8..71])) -cne (Get-Content -LiteralPath 'src/release.pub' -Raw).Trim()) { throw 'Wrong release key' }
+        if ((Get-Content -LiteralPath 'Cargo.toml' -Raw) -notmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') {throw 'Missing version'}
+        $version = [version]$Matches[1]
+        $length = (Get-Item -LiteralPath "$stage/Sandio.exe").Length
+        $digest = (Get-FileHash -LiteralPath "$stage/Sandio.exe" -Algorithm SHA256).Hash
+        $message = "Sandio-Windows-x64/v1`n$version`n$length`n$digest"
+        $sig = $signer.SignData([Text.Encoding]::UTF8.GetBytes($message), [Security.Cryptography.HashAlgorithmName]::SHA256)
+        $record = [ordered]@{version=@($version.Major,$version.Minor,$version.Build);length=$length;sha256=$digest;signature=[Convert]::ToBase64String($sig)} | ConvertTo-Json -Compress
+    } finally {
+        $signer.Dispose()
+        $key.Dispose()
+    }
+} else { Write-Warning 'Release key unavailable. This build cannot participate in LAN updates.' }
+[IO.File]::WriteAllText("$stage/Sandio.release", $record)
+Copy-Item -LiteralPath 'START HERE.txt','THIRD-PARTY.md','LICENSE','GPUI-LICENSE.txt' -Destination $stage -Force
+Copy-Item -LiteralPath 'installer/Sandio.iss','installer/compile.ps1','installer/mark.png','installer/lake.png' -Destination "$stage/source/installer" -Force
+Copy-Item -LiteralPath 'assets/lake.svg','assets/icon.rc','assets/sandio.ico' -Destination "$stage/source/assets" -Force
+Copy-Item -LiteralPath 'src' -Destination "$stage/source" -Recurse -Force
+Copy-Item -LiteralPath 'Cargo.toml','Cargo.lock','build.rs','README.md','package.ps1','START HERE.txt','THIRD-PARTY.md','LICENSE','GPUI-LICENSE.txt' -Destination "$stage/source" -Force
+$cache = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$HOME/.cargo" }
+$tree = cargo tree --locked --offline --target x86_64-pc-windows-msvc --prefix none --edges normal -f '{p} | {l}'
+if ($LASTEXITCODE -ne 0) { throw 'Could not list dependencies' }
+$notices = foreach ($dep in ($tree | ForEach-Object { $_.Replace(' (*)','') } | Sort-Object -Unique)) {
+    if ($dep -match '^([A-Za-z0-9_-]+) v([^ ]+) \|') {
+        $crate = "$($Matches[1])-$($Matches[2])"
+        "----- $dep -----"
+        Get-Item -Path "$cache/registry/src/*/$crate" |
+            ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -File } |
+            Where-Object { $_.Name -match '^(LICENSE|COPYING|NOTICE)' } |
+            ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw -Encoding utf8 }
+    }
+}
+$notices | Set-Content -LiteralPath "$stage/DEPENDENCIES.txt" -Encoding utf8
+# Copy the app-local runtime from the Visual Studio redistributable directory.
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+$runtime = & $vswhere -products '*' -all -find 'VC\Redist\MSVC\**\x64\Microsoft.VC*.CRT\vcruntime140.dll' |
+    Where-Object { $_ -match '\\MSVC\\[\d.]+\\x64\\Microsoft\.VC\d+\.CRT\\vcruntime140\.dll$' } |
+    Sort-Object { [version]([IO.FileInfo]$_).VersionInfo.FileVersion } -Descending |
+    Select-Object -First 1
+if (!$runtime) { throw 'Missing x64 Visual C++ runtime' }
+$runtime2 = Join-Path (Split-Path -Parent $runtime) 'vcruntime140_1.dll'
+Copy-Item -LiteralPath $runtime,$runtime2,'Retro.html' -Destination $stage -Force
+Copy-Item -LiteralPath 'Retro.html' -Destination "$stage/source" -Force
+if ($Installer) {
+    & "$PSScriptRoot/installer/compile.ps1"
+    return
+}
+New-Item -ItemType Directory -Force -Path 'dist/Sandio-0.10' | Out-Null
+Copy-Item -LiteralPath "$stage/Sandio.exe","$stage/Sandio.release",$runtime,$runtime2,'Retro.html' -Destination 'dist/Sandio-0.10' -Force
+tar.exe -a -cf dist/Sandio-0.10-Windows-x64.zip -C $stage Sandio.exe Sandio.release vcruntime140.dll vcruntime140_1.dll Retro.html 'START HERE.txt' LICENSE THIRD-PARTY.md GPUI-LICENSE.txt DEPENDENCIES.txt source
+if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }

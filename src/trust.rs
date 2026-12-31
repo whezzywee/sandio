@@ -1,0 +1,202 @@
+//! Windows user-bound storage. Only complete, authenticated sessions can add a PC.
+use crate::lan::Key;
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{fs, io::Write, net::SocketAddrV4, path::Path};
+use windows::{
+    Win32::{
+        Foundation::{HLOCAL, LocalFree},
+        Security::Cryptography::*,
+    },
+    core::PCWSTR,
+};
+
+pub fn protect(data: &[u8], seal: bool) -> Result<Vec<u8>> {
+    ensure!(!data.is_empty());
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: data.len().try_into()?,
+        pbData: data.as_ptr().cast_mut(),
+    };
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: DPAPI borrows the input for the duration of the call, allocates
+    // the result with LocalAlloc, and does not retain either Rust reference.
+    unsafe {
+        if seal {
+            CryptProtectData(
+                &input,
+                PCWSTR::null(),
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )?;
+        } else {
+            CryptUnprotectData(
+                &input,
+                None,
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )?;
+        }
+        ensure!(!out.pbData.is_null());
+        let value = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        let _ = LocalFree(Some(HLOCAL(out.pbData.cast())));
+        Ok(value)
+    }
+}
+pub fn write(path: &Path, data: &[u8], create: bool) -> Result<()> {
+    let mut f =
+        tempfile::NamedTempFile::new_in(path.parent().context("Missing settings directory")?)?;
+    f.write_all(data)?;
+    f.as_file().sync_all()?;
+    if create {
+        f.persist_noclobber(path)?;
+    } else {
+        f.persist(path)?;
+    }
+    Ok(())
+}
+pub fn startup_error(_: anyhow::Error) -> ! {
+    use windows::{Win32::UI::WindowsAndMessaging::*, core::w};
+    // Keep unreadable credentials intact. Never silently replace a paired identity.
+    unsafe {
+        let _ = MessageBoxW(
+            None,
+            w!(
+                "Sandio could not open your saved rooms or device identity. Use the Windows account that paired this PC and check access to your local Sandio folder. Your saved connections have not been reset."
+            ),
+            w!("Sandio • Saved connections"),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+    std::process::exit(1)
+}
+pub type Tag = [u8; 8];
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Device {
+    pub room: Tag,
+    pub key: Key,
+    pub name: String,
+    pub address: Option<SocketAddrV4>,
+    pub blocked: bool,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Book {
+    pub identity: Key,
+    devices: Vec<Device>,
+}
+impl Book {
+    pub fn open(dir: &Path) -> Result<Self> {
+        fs::create_dir_all(dir)?;
+        let path = dir.join("identity");
+        let existing = match fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        let identity = match existing.as_deref() {
+            Some(v) if v.len() == 32 => v.try_into()?,
+            Some(v) => return Ok(serde_json::from_slice(&protect(v, false)?)?),
+            None => crate::lan::new_identity()?,
+        };
+        let b = Self {
+            identity,
+            devices: vec![],
+        };
+        let bytes = protect(&serde_json::to_vec(&b)?, true)?;
+        if let Err(err) = write(&path, &bytes, existing.is_none()) {
+            if existing.is_none() && path.is_file() {
+                return Self::open(dir);
+            }
+            return Err(err);
+        }
+        Ok(b)
+    }
+    pub fn list(&self, room: Tag) -> impl Iterator<Item = &Device> {
+        self.devices.iter().filter(move |d| d.room == room)
+    }
+    pub fn find(&self, room: Tag, key: Key) -> Option<&Device> {
+        self.list(room).find(|d| d.key == key)
+    }
+    fn change(&mut self, dir: &Path, edit: impl FnOnce(&mut Vec<Device>)) -> Result<()> {
+        let mut next = self.clone();
+        edit(&mut next.devices);
+        if self.devices == next.devices {
+            return Ok(());
+        }
+        ensure!(next.devices.len() <= 512, "Too many saved PCs");
+        write(
+            &dir.join("identity"),
+            &protect(&serde_json::to_vec(&next)?, true)?,
+            false,
+        )?;
+        *self = next;
+        Ok(())
+    }
+    pub fn put(&mut self, dir: &Path, device: Device) -> Result<()> {
+        self.change(dir, |v| {
+            if let Some(d) = v
+                .iter_mut()
+                .find(|d| d.room == device.room && d.key == device.key)
+            {
+                *d = device;
+            } else {
+                v.push(device)
+            }
+        })
+    }
+    pub fn forget(&mut self, dir: &Path, room: Tag, key: Option<Key>) -> Result<()> {
+        self.change(dir, |v| {
+            v.retain(|d| d.room != room || key.is_some_and(|k| d.key != k))
+        })
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::room::{Config, Room};
+
+    #[test]
+    fn upgrade_legacy_settings_and_identity_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let config = Config {
+            rooms: vec![Room::create("One").unwrap(), Room::create("Two").unwrap()],
+            active: 1,
+            ..Default::default()
+        };
+        let cfg = path.join("config.json");
+        fs::write(&cfg, serde_json::to_vec(&config).unwrap()).unwrap();
+        let legacy = crate::lan::new_identity().unwrap();
+        fs::write(path.join("identity"), legacy).unwrap();
+        let loaded = Config::load(path).unwrap();
+        assert_eq!(loaded.rooms, config.rooms);
+        assert_eq!(loaded.active, 1);
+        assert!(!fs::read_to_string(&cfg).unwrap().contains("\"secret\""));
+        let mut book = Book::open(path).unwrap();
+        assert_eq!(book.identity, legacy);
+        assert_ne!(fs::read(path.join("identity")).unwrap(), legacy);
+        let d = Device {
+            room: loaded.room().unwrap().tag(),
+            key: [23; 32],
+            address: Some("192.168.0.17:42638".parse().unwrap()),
+            name: "Friend".into(),
+            blocked: false,
+        };
+        book.put(path, d.clone()).unwrap();
+        let book = Book::open(path).unwrap();
+        assert!(book.find(d.room, d.key) == Some(&d));
+        let mut different_key = d.key;
+        different_key[31] ^= 1;
+        assert!(book.find(d.room, different_key).is_none());
+        assert!(book.find(loaded.rooms[0].tag(), d.key).is_none());
+        assert_eq!(Config::load(path).unwrap().room(), config.room());
+        fs::write(&cfg, b"{broken").unwrap();
+        assert!(Config::load(path).is_err());
+        assert_eq!(fs::read(&cfg).unwrap(), b"{broken");
+    }
+}
