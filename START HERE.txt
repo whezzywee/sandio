@@ -1,7 +1,12 @@
-Sandio 0.11  |  Windows x64
+Sandio 0.12  |  Windows x64
+
+YOUR PHONE
+Everyone in your rooms needs 0.12 first. Copy the APK to your Android phone and open it.
+On the PC choose Settings, Your phone, Link a phone. Enter the code on the phone and
+compare the numbers. You are then the same person on both.
 
 UPDATING FROM 0.10
-Everyone needs 0.11. It cannot talk to 0.10, and 0.10 cannot download it by itself.
+Everyone needs 0.12. It cannot talk to 0.10, and 0.10 cannot download it by itself.
 1. Close Sandio on every PC and run Sandio Setup. Use the same Windows accounts.
    Your rooms, settings and paired PCs are kept. Do not create a new room.
 2. ONE person opens the room and chooses Upgrade room. They become its owner.
@@ -85,7 +90,7 @@ Keep the room code private. Anyone with it can ask to join and can see the inter
 addresses of members who are online. They cannot read messages.
 If the code leaks, or after a ban, choose Invite people > Reset invite code.
 
-If you cannot see each other, check that both PCs use 0.11 and the same code, and that the
+If you cannot see each other, check that both PCs use 0.12 and the same code, and that the
 owner, an admin or a moderator has the room open. At home, use Settings > Connection help to
 try the other PC's local address. Guest Wi-Fi may block connections between PCs.
 Some mobile and company networks cannot connect directly. Try another network on one side.

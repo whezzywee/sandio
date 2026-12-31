@@ -356,7 +356,7 @@ private fun Sidebar(close: () -> Unit, open: (Page) -> Unit) {
         Item(false, { open(Page.Settings) }, Modifier.padding(12.dp)) {
             Avatar(null, 38.dp)
             Title(Sandio.name, 15.sp, Modifier.weight(1f), lines = 1)
-            Sym("gear", 20.dp, Gray)
+            Box(Modifier.semantics { contentDescription = "Settings" }) { Sym("gear", 20.dp, Gray) }
         }
     }
 }

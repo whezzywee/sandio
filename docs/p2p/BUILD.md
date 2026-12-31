@@ -60,10 +60,32 @@ Pop-Location
 These run without the internet. They create a small DHT on this PC. [TESTING.md](TESTING.md) covers the tests
 that start the real engine from Rust.
 
+## Android app
+
+You need JDK 17, Gradle 8.14.3 and the Android SDK with platform 36 and build tools 36. Set `JAVA_HOME` and
+`ANDROID_HOME`. Build the engine first. It goes into the app as `libsandio-peer.so`:
+
+```powershell
+Push-Location peer
+node android.js ../android/app/engine
+Pop-Location
+Push-Location android
+gradle testDebugUnitTest assembleRelease "-Pabi=arm64-v8a"
+Pop-Location
+```
+
+The result is `android/app/build/outputs/apk/release/app-release.apk`. Leave `-Pabi` out to include x86_64 for
+the emulator.
+
+- It is signed with this PC's Android debug key (`~/.android/debug.keystore`). Android only updates an app
+  signed with the same key, so choose and back up a lasting key before giving it to others.
+- Raise `versionCode` and `versionName` in `android/app/build.gradle.kts` with the other versions.
+- Debug builds accept `--es bootstrap <json array>` when started with `adb`, to use a private DHT.
+
 ## Release
 
 `package.ps1` builds both programs, checks that the engine starts, signs the pair and writes
-`dist\Sandio-0.11` and its zip. `package.ps1 -Installer` makes the installer instead.
+`dist\Sandio-0.12` and its zip. `package.ps1 -Installer` makes the installer instead.
 
 - Signing uses the key `Sandio.LanRelease.v1` in your Windows account. Without it the package still works,
   but members cannot pass it on as an update.

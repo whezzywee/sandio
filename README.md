@@ -1,12 +1,14 @@
-# Sandio 0.11
+# Sandio 0.12
 
 A Windows x64 app for small groups of friends, over the internet or on one home network. PCs connect straight to each other. There is no Sandio account or server. Rust and GPUI provide the desktop interface, and a second program, Sandio-Peer.exe, finds and connects people using the open source Holepunch libraries. Capture and remote input are built in using adapted Rubylight code.
+
+New in 0.12: an [Android app](#your-phone) that you link to your PC. Everyone in a room needs 0.12 before someone links a phone.
 
 New in 0.11: rooms work over the internet, chat history is saved, and rooms have channels, roles and bans. Internet connections have so far only been tested from one PC. See [what has and has not been tested](docs/p2p/LIMITS.md#tested-and-not-tested).
 
 ## First use
 
-1. Close older Sandio copies. Run **Sandio-Setup-0.11.0-x64.exe** on each PC and choose **Install**. If you use the portable ZIP, extract all of it and keep Sandio.exe and Sandio-Peer.exe together.
+1. Close older Sandio copies. Run **Sandio-Setup-0.12.0-x64.exe** on each PC and choose **Install**. If you use the portable ZIP, extract all of it and keep Sandio.exe and Sandio-Peer.exe together.
 2. On one PC, select **Create a room** and click **Create room**. Open **Invite people** and give the code privately to people you trust.
 3. On each other PC, select **Join a room**, enter the **Room code** and choose **Join room**. Capital letters, spaces and hyphens do not matter. The PCs can be on different networks.
 4. Compare the numbers on both screens, for example over the phone. Select **Numbers match** on both PCs only if they are the same.
@@ -32,7 +34,7 @@ Click a person under **People** to adjust their local voice volume from 0 to 200
 
 ## Updating from 0.10
 
-Versions 0.10 and 0.11 cannot talk to each other, and 0.10 cannot receive 0.11 as an automatic update. Install 0.11 on every PC once.
+Versions 0.10 and 0.11 cannot talk to each other, and 0.10 cannot receive 0.11 as an automatic update. Install 0.12 on every PC once.
 
 1. Close Sandio and run the installer on each PC, using the same Windows accounts. **Do not create a new room.** Rooms, settings and paired PCs are kept.
 2. Open the same room. One person chooses **Upgrade room** and becomes its owner.
@@ -104,6 +106,18 @@ The native renderer accepts h1–h3, p, div, section, header, footer, article, m
 
 Use hex colors, two-color linear gradients, solid borders, padding, gap, border-radius, font-size, font-weight, font-style, font-family, text-decoration and text-align. Sizes use pixels. HTML and CSS share an 8 KB limit. Sandio renders a restricted subset locally. It cannot run JavaScript or fetch web content.
 
+## Your phone
+
+Sandio has no account to sign in to. You link the phone to your PC instead, and then you are the same person on both, with the same name, rooms, messages and role.
+
+1. Copy the APK to an Android 10 or newer phone and open it. Android asks once to allow installing from that app.
+2. On the PC, open **Settings > Your phone** and choose **Link a phone**.
+3. Enter the code on the phone. Compare the numbers and choose **Numbers match** on both.
+
+The phone can chat, send pictures, videos and files, approve newcomers, talk in voice channels and watch shared screens. It works while the PC is off. Create, join and leave rooms on the PC. Sharing the phone's screen, controlling a PC, spatial audio and profile pages are not on the phone.
+
+Notifications need **Stay connected in the background**, because there is no server that could wake the phone. If the phone is lost, choose **Unlink** on the PC.
+
 ## Network and privacy
 
 **Finding people.** The room code is hashed into a topic on the public HyperDHT, a network run by its users with starting nodes from Holepunch. Online members announce themselves there and newcomers look them up. The topic does not reveal the code. PCs then connect directly using UDP. Home routers normally need no port forwarding.
@@ -154,9 +168,9 @@ Pop-Location
 .\package.ps1 -Installer
 ~~~
 
-The standalone binary is target/release/sandio-desktop.exe. It needs Sandio-Peer.exe beside it. The package script builds both, signs them and produces dist/Sandio-0.11 and dist/Sandio-0.11-Windows-x64.zip with source and license notices.
+The standalone binary is target/release/sandio-desktop.exe. It needs Sandio-Peer.exe beside it. The package script builds both, signs them and produces dist/Sandio-0.12 and dist/Sandio-0.12-Windows-x64.zip with source and license notices.
 
-The -Installer switch builds dist/Sandio-Setup-0.11.0-x64.exe independently of the portable package. The build script verifies the pinned Tools.InnoSetup 6.7.3 NuGet archive, uses its local compiler, and includes the x64 desktop runtime from Visual Studio's C++ redistributable directory. Only the first compiler download needs network access. The installer is unsigned in Windows. The separate release signature, which lets members pass updates on, uses the non-exportable Windows CNG key Sandio.LanRelease.v1 in the original release account. Keep that account and key available to package future versions. Builds on other machines without that key do not participate in automatic updates. Losing the key requires distributing a new installer with a new pinned public key to all users.
+The -Installer switch builds dist/Sandio-Setup-0.12.0-x64.exe independently of the portable package. The build script verifies the pinned Tools.InnoSetup 6.7.3 NuGet archive, uses its local compiler, and includes the x64 desktop runtime from Visual Studio's C++ redistributable directory. Only the first compiler download needs network access. The installer is unsigned in Windows. The separate release signature, which lets members pass updates on, uses the non-exportable Windows CNG key Sandio.LanRelease.v1 in the original release account. Keep that account and key available to package future versions. Builds on other machines without that key do not participate in automatic updates. Losing the key requires distributing a new installer with a new pinned public key to all users.
 
 ~~~powershell
 cargo test --release --locked gpu_motion_feedback -- --ignored --nocapture

@@ -79,7 +79,6 @@ object Sandio {
     val peers = mutableStateMapOf<String, Peer>()
     val requests = mutableStateListOf<Request>()
     val offers = mutableStateMapOf<Link, Control.Offer>()
-    val testDir get() = app.filesDir
     val transfers = mutableStateListOf<Transfer>()
     val faces = mutableStateMapOf<String, Int>()
     val avatars = mutableStateMapOf<String, Bitmap>()

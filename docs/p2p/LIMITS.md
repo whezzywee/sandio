@@ -51,9 +51,21 @@ What to expect, read from the source of the installed HyperDHT 6.37.0. It has **
 - Do not restore an old copy of the `communities` folder. It makes your PC contradict what it already
   sent, and others may then ignore your messages.
 
+## Phones
+
+- Everyone in a room needs 0.12. Older versions ignore linked phones, so they would not show their messages.
+- A person can link at most four devices. Rooms are created, joined and left on the PC.
+- There is no push server. Notifications only arrive while Sandio stays connected in the background. Android
+  may delay them while the phone sleeps, and may stop the app to save battery. It does not start by itself
+  after the phone restarts.
+- A picture or video sent from the phone needs the phone online to open in full. The app keeps a copy of it until you
+  clear it in the phone's settings.
+- A phone on a network that lets nothing in can take up to 10 minutes to find a PC that was off. Opening the app searches again at once.
+- Relay keys cannot be set on the phone.
+
 ## Platform
 
-- Windows 10 or 11, x64 only.
+- Windows 10 or 11, x64. Phones need Android 10 or newer and a 64-bit ARM processor.
 - Only one copy of Sandio can use local discovery on a PC. A second copy needs its own `--home` and `--port`.
 - VPN adapters are skipped for local discovery. Internet connections may still use them.
 
@@ -71,5 +83,9 @@ Tested on one Windows PC. "Real app" means the finished program with separate pr
 | Voice | Packets delivered | Joining only. Nobody has listened to it | **No** |
 | Same network, two PCs | Loopback only | **No** | Does not apply |
 | Relay | Settings only | **No** | **No** |
+| Phone: link, chat, history, pictures, files, approve, unlink | Engine part | Yes, in the Android 16 emulator | **No** |
+| Phone: voice | Sound format | Emulator, sound crossed both ways. Nobody has listened to it | **No** |
+| Phone: watch a screen | No | Yes, in the emulator with H.264. The JPEG fallback was not tried | **No** |
+| Phone: a real one (ARM) | Signature and contents only | **No** | **No** |
 | 0.11 signed package | Signature and update logic | Yes, from the ZIP | Does not apply |
 | 0.11 installer | Contents only | **No** | Does not apply |

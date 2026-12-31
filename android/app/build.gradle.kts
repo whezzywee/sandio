@@ -26,8 +26,14 @@ android {
         targetSdk = 36
         versionCode = 12
         versionName = "0.12.0"
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        // -Pabi=arm64-v8a builds only for real phones and halves the download.
+        val abi = providers.gradleProperty("abi").orNull
+        ndk { abiFilters += if (abi != null) listOf(abi) else listOf("arm64-v8a", "x86_64") }
     }
+
+    // Test builds use this computer's debug key. Android only installs an update that has the
+    // same key, so choose a lasting key before giving the app to other people.
+    buildTypes { release { signingConfig = signingConfigs["debug"] } }
 
     // The engine is a program, not a library. Android only lets an app start programs
     // that were installed with it, and it only installs files named lib*.so.

@@ -16,6 +16,20 @@ This was a review by the AI that did much of the work, not an independent audit.
 | Received files are contained | Names are checked, existing files are never replaced, and Windows marks them as downloaded. |
 | Updates are signed | Both programs must match a signature made with the release key. |
 
+## Linked phones
+
+Added in 0.12, after the review above. Tested, but not reviewed separately.
+
+- A phone has its own key. The PC's key never leaves the PC.
+- Linking needs a one-time code that lasts 10 minutes, and matching numbers confirmed on both devices.
+- Every PC checks the link in the log. Only the person can add a device, and a device cannot add others.
+- A linked phone can do what you can in your rooms, including approving, removing and banning people if your
+  role allows it. It cannot leave a room for you.
+- Unlinking on the PC removes the phone's access in every room and erases the phone when it next connects. A phone
+  that never connects again keeps what it already had.
+- On the phone, keys and room list are encrypted with the Android Keystore and left out of backups.
+- Location data is removed from JPEG pictures before they are sent. Videos and other files are sent unchanged.
+
 ## What others can see
 
 - **Anyone with the room code** can find the internet addresses and device keys of members who are online,
@@ -61,6 +75,7 @@ calculated from the design. The second was reproduced: the old engine stopped, t
 
 - **The code leaked:** open **Invite people** and choose **Reset invite code**.
 - **Someone unwanted joined:** remove and ban them, then reset the invite.
+- **A phone was lost:** unlink it on your PC under **Settings > Your phone**.
 - **A PC was stolen:** ban that device from every room and reset the invites. If it was the owner's PC, its
   role cannot be taken away, so start a new room.
 - **The release key leaked:** stop using updates from other members and install a build with a new key.

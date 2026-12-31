@@ -21,6 +21,14 @@ Microphone filtering uses nnnoiseless, a Rust port of RNNoise. Release checks us
 
 Sandio-Peer.exe runs on [Bare](https://github.com/holepunchto/bare) and uses [Hyperswarm](https://github.com/holepunchto/hyperswarm), [HyperDHT](https://github.com/holepunchto/hyperdht), [Autobase](https://github.com/holepunchto/autobase), [Hyperbee](https://github.com/holepunchto/hyperbee), [Corestore](https://github.com/holepunchto/corestore) and [Protomux](https://github.com/holepunchto/protomux) by Holepunch and contributors, under MIT and Apache-2.0. It also contains V8, ICU, libuv, c-ares, libsodium and RocksDB. DEPENDENCIES.txt has the notices for every package and library in it. peer/package-lock.json records the exact versions.
 
+## Android app
+
+The phone app contains these besides the engine above:
+
+- [AndroidX and Jetpack Compose](https://developer.android.com/jetpack), Kotlin, kotlinx, JSpecify and Guava's listenablefuture, Apache-2.0.
+- [Bouncy Castle](https://www.bouncycastle.org/) bcprov 1.87, Bouncy Castle Licence (MIT style). Copyright (c) 2000-2026 The Legion of the Bouncy Castle Inc.
+- libc++ from the Android NDK, as packaged by [fbjni](https://github.com/facebookincubator/fbjni) 0.7.0. libc++ is under Apache-2.0 with LLVM exceptions, fbjni under Apache-2.0.
+
 ## GPUI
 
 The text input in src/input.rs adapts the GPUI 0.3.0 input example from Zed Industries and contributors under Apache-2.0. Sandio changes layout, colors, shortcuts, scrolling and integration. See GPUI-LICENSE.txt. Cargo.lock records the exact dependency versions. The packaged dependency notices include the licenses available in the Windows runtime crates.
