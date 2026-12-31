@@ -87,9 +87,9 @@ if ([Security.Cryptography.CngKey]::Exists($keyName)) {
 Copy-Item -LiteralPath 'START HERE.txt','THIRD-PARTY.md','LICENSE','GPUI-LICENSE.txt' -Destination $stage -Force
 Copy-Item -LiteralPath 'installer/Sandio.iss','installer/compile.ps1','installer/mark.png','installer/lake.png' -Destination "$stage/source/installer" -Force
 Copy-Item -LiteralPath 'assets/lake.svg','assets/icon.rc','assets/sandio.ico' -Destination "$stage/source/assets" -Force
-Copy-Item -LiteralPath 'src' -Destination "$stage/source" -Recurse -Force
+Copy-Item -LiteralPath 'src','tests','docs' -Destination "$stage/source" -Recurse -Force
 New-Item -ItemType Directory -Force -Path "$stage/source/peer" | Out-Null
-Copy-Item -LiteralPath 'peer/index.js','peer/package.json','peer/package-lock.json','peer/lib','peer/test' -Destination "$stage/source/peer" -Recurse -Force
+Copy-Item -LiteralPath 'peer/index.js','peer/package.json','peer/package-lock.json','peer/lib','peer/test','peer/licenses.js','peer/NATIVE-LICENSES.txt' -Destination "$stage/source/peer" -Recurse -Force
 Copy-Item -LiteralPath 'Cargo.toml','Cargo.lock','build.rs','README.md','package.ps1','START HERE.txt','THIRD-PARTY.md','LICENSE','GPUI-LICENSE.txt' -Destination "$stage/source" -Force
 $cache = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$HOME/.cargo" }
 $tree = cargo tree --locked --offline --target x86_64-pc-windows-msvc --prefix none --edges normal -f '{p} | {l}'
@@ -105,6 +105,8 @@ $notices = foreach ($dep in ($tree | ForEach-Object { $_.Replace(' (*)','') } | 
     }
 }
 $notices | Set-Content -LiteralPath "$stage/DEPENDENCIES.txt" -Encoding utf8
+node peer/licenses.js $engine "$stage/DEPENDENCIES.txt"
+if ($LASTEXITCODE -ne 0) { throw 'Could not list the licences of Sandio-Peer.exe' }
 # Copy the app-local runtime from the Visual Studio redistributable directory.
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
 $runtime = & $vswhere -products '*' -all -find 'VC\Redist\MSVC\**\x64\Microsoft.VC*.CRT\vcruntime140.dll' |

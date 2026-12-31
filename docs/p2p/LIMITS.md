@@ -71,4 +71,5 @@ Tested on one Windows PC. "Real app" means the finished program with separate pr
 | Voice | Packets delivered | Joining only. Nobody has listened to it | **No** |
 | Same network, two PCs | Loopback only | **No** | Does not apply |
 | Relay | Settings only | **No** | **No** |
-| 0.11 installer and signed package | Update logic only | **No** | Does not apply |
+| 0.11 signed package | Signature and update logic | Yes, from the ZIP | Does not apply |
+| 0.11 installer | Contents only | **No** | Does not apply |

@@ -70,5 +70,8 @@ that start the real engine from Rust.
 - Raise the version in `Cargo.toml`, `package.ps1`, `installer/Sandio.iss` and `peer/package.json` together.
 - `Sandio-Peer.exe` may not exceed 96 MiB, or installed copies will refuse the update.
 
-Before publishing 0.11, add the licences of the engine to the package. `DEPENDENCIES.txt` lists the Rust
-packages only. The engine contains Bare and up to 109 npm packages, all Apache-2.0, MIT or ISC.
+`DEPENDENCIES.txt` gets the licences of the Rust crates and of everything in the engine.
+[licenses.js](../../peer/licenses.js) reads the names out of the finished engine and stops packaging if one
+has no notice. Libraries that ship without a licence file are in
+[NATIVE-LICENSES.txt](../../peer/NATIVE-LICENSES.txt). Check that list when `bare-build`, `rocksdb-native`,
+`sodium-native` or `bare-dns` changes version.

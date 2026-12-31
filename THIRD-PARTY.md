@@ -11,11 +11,15 @@ The Rubylight contributors, [v7.9.7](https://github.com/RamazanKara/Rubylight/tr
 - [Device](https://github.com/RamazanKara/Rubylight/blob/v7.9.7/rust/windows/graphics/src/capture/device.rs) supplies the D3D11 initialization pattern.
 - [Keyboard and mouse](https://github.com/RamazanKara/Rubylight/blob/v7.9.7/rust/windows/io/src/input/keyboard_mouse.rs) supplies Windows input constructors, button mapping and extended key handling.
 
-Sandio limits these paths to one primary SDR display and the regular Windows desktop. It adds its own permission state, F8 emergency stop, JPEG transport, minimal input mapping, GPUI rendering and LAN protocol. No Rubylight installation, browser console, service or drivers are included.
+Sandio limits these paths to one primary SDR display and the regular Windows desktop. It adds its own permission state, F8 emergency stop, JPEG transport, minimal input mapping, GPUI rendering and network protocol. No Rubylight installation, browser console, service or drivers are included.
 
 ## Audio and updates
 
 Microphone filtering uses nnnoiseless, a Rust port of RNNoise. Release checks use ring. See DEPENDENCIES.txt for the crate notices, including the nnnoiseless COPYING file.
+
+## Connections
+
+Sandio-Peer.exe runs on [Bare](https://github.com/holepunchto/bare) and uses [Hyperswarm](https://github.com/holepunchto/hyperswarm), [HyperDHT](https://github.com/holepunchto/hyperdht), [Autobase](https://github.com/holepunchto/autobase), [Hyperbee](https://github.com/holepunchto/hyperbee), [Corestore](https://github.com/holepunchto/corestore) and [Protomux](https://github.com/holepunchto/protomux) by Holepunch and contributors, under MIT and Apache-2.0. It also contains V8, ICU, libuv, c-ares, libsodium and RocksDB. DEPENDENCIES.txt has the notices for every package and library in it. peer/package-lock.json records the exact versions.
 
 ## GPUI
 

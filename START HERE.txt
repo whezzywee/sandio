@@ -1,31 +1,37 @@
-Sandio 0.10  |  Windows x64
+Sandio 0.11  |  Windows x64
 
-UPDATING AN EXISTING ROOM
-Close Sandio on both PCs. Update both copies using the same Windows accounts.
-Keep the existing room selected. There is no need to resend the code.
-On the first upgrade to device pairing, compare the numbers on both screens.
-Choose Numbers match on BOTH PCs only if they match. Later updates reconnect
-automatically. Settings > Paired PCs lets you forget a PC or unblock a request.
+UPDATING FROM 0.10
+Everyone needs 0.11. It cannot talk to 0.10, and 0.10 cannot download it by itself.
+1. Close Sandio on every PC and run Sandio Setup. Use the same Windows accounts.
+   Your rooms, settings and paired PCs are kept. Do not create a new room.
+2. ONE person opens the room and chooses Upgrade room. They become its owner.
+3. Everyone else opens the same room and waits. PCs you paired before join by themselves.
 
-Use 0.10 on every PC. Signed 0.7, 0.8 and 0.9 copies can receive 0.10 over LAN. Update one PC and
-open the room on both. When idle, paired PCs download the verified app over LAN.
-Click Restart in the title bar to apply. Settings > Verified LAN updates turns
-this off. Keep Sandio.release next to Sandio.exe if using the portable ZIP.
+After this, friends' PCs pass newer signed versions to each other. Click Restart in the
+title bar to apply one. Settings > Verified updates from friends turns this off.
 
 FIRST TIME SETUP
 1. Close older copies. Run Sandio Setup on each PC and open Sandio from Start.
-   If using the portable ZIP, extract it and open Sandio.exe.
-2. Connect both PCs to the same home Wi-Fi or Ethernet.
-3. On ONE PC, select Create a room, then Create room. Open Invite people to get the code.
-4. On every other PC, select Join a room, enter the code and click Join room.
+   If using the portable ZIP, extract all of it and open Sandio.exe. Keep
+   Sandio-Peer.exe and Sandio.release next to it.
+2. On ONE PC, select Create a room, then Create room. Open Invite people to get the code.
+3. On every other PC, select Join a room, enter the code and click Join room.
+   The PCs can be in different homes. They need internet, or the same home network.
    Already in a different room? Click its name at the top left to enter the code.
+4. Compare the numbers on both screens, for example over the phone. If they match,
+   choose Numbers match on both PCs. Block unexpected requests.
 
-5. Compare the pairing numbers on both screens. If they match, choose Numbers match
-   on both PCs. Block unexpected requests. Repeat for each pair of PCs in a group.
-
-Your names will appear under People. Next time, open Sandio and it will reconnect.
+Each person is approved once, by the owner, an admin or a moderator who has the room
+open. Next time, open Sandio and it will reconnect.
 
 Chat          Type a message and press Enter. Everyone in the room can read it.
+              Messages are saved. People who are offline get them later, once they are
+              online at the same time as someone who has them.
+              Hover over your message to edit or delete it.
+Channels      Owners and admins click + beside Channels to add text or voice channels.
+Roles         Click a person to see their role. Admins and the owner change roles.
+              Moderators and up can remove or ban people.
+              Changing PCs? Owners should first pass the room on with Make owner.
 Profile       Choose Edit profile > Media to use a photo, GIF or H.264 MP4.
               Banners loop while visible. Reimport older GIFs for full motion.
               Sandio blends moving sections or reverses a gesture at rest.
@@ -42,19 +48,20 @@ Voice         Click Join voice. Call room rings people who haven't joined yet.
               Settings > Noise suppression filters your mic locally.
 Overlay       Click Overlay in a call. Drag the top bar over a windowed or
               borderless game. Open returns to Sandio. X closes the overlay.
-Files         Click File or drop one file in chat, then press Send to offer it to everyone.
+Files         Click File or drop one file in chat, then press Send to offer it to everyone online.
               Click Save to accept. Open Received files to find it.
 Media         Attach images, GIFs or MP4s the same way. Play or Open streams
               from the sender. Save keeps the original in Received files.
-              Keep the sender connected until playback or saving finishes.
+              The sender must be online. After they restart Sandio, only the small
+              preview remains.
 Stats         Click Stats while sharing. Drag the overlay over a borderless game.
               Click a viewer's name to switch. FPS is viewer updates per second.
               Latency measures a frame acknowledgement round trip. Drops count
               replaced viewer updates. Source skips are shown separately.
-Screen        Select Share screen > 1080p for games. Try Test LAN with another PC.
-              The live bar shows NVENC when GPU encoding is active. Update every PC
-              for automatic bitrate changes and low-delay playback. A viewer without
-              H.264 can switch the whole share to CPU.
+Screen        Select Share screen > 1080p for games. Try Test speed with another PC.
+              The live bar shows NVENC when GPU encoding is active. Each viewer gets
+              their own copy, so your upload speed matters. A viewer without H.264 can
+              switch the whole share to CPU.
               Use the arrow by Share screen. Hover to preview a screen or window.
               Pick it and check the preview before starting. Previews stay local.
               While sharing a whole screen, previews are hidden for privacy.
@@ -66,7 +73,7 @@ Screen        Select Share screen > 1080p for games. Try Test LAN with another P
 Watch         Click Watch next to the person sharing. Mute stream and Stop watching
               work independently of voice. Chat keeps the stream connected.
               PiP opens a floating player. Open brings it back. Stop ends viewing.
-              The viewer shows GPU or CPU decoding. Resolution adjusts to LAN load.
+              The viewer shows GPU or CPU decoding. Resolution adjusts to the connection.
               Esc restores an expanded stream, then returns to chat.
 Control       Share the main display to use Give control. Confirm one viewer.
               Changing sources revokes control.
@@ -74,11 +81,13 @@ Control       Share the main display to use Give control. Confirm one viewer.
 Stop          Press F8 on the sharing PC or click Stop sharing.
               On a Windows secure desktop, sharing pauses and control is revoked.
 
-Keep the room code private. Anyone with it on your LAN can request pairing.
-To change who can join, start a new room and give its code only to people you trust.
+Keep the room code private. Anyone with it can ask to join and can see the internet
+addresses of members who are online. They cannot read messages.
+If the code leaks, or after a ban, choose Invite people > Reset invite code.
 
-If you cannot see each other, check that both PCs use this version and the same code.
-Use Settings > Connection help to try the other PC's local address. Guest Wi-Fi may block
-connections between PCs. Allow Sandio only on trusted private networks in Windows Firewall.
+If you cannot see each other, check that both PCs use 0.11 and the same code, and that the
+owner, an admin or a moderator has the room open. At home, use Settings > Connection help to
+try the other PC's local address. Guest Wi-Fi may block connections between PCs.
+Some mobile and company networks cannot connect directly. Try another network on one side.
 
-No account, server or internet connection is required. File transfers use local network capacity.
+No account or Sandio server is needed. Rooms on one home network also work without internet.
