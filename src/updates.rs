@@ -1,12 +1,12 @@
-//! Paired peers can offer this build's signed Windows executable, never a path
-//! or command. Download one chunk at a time, only while real-time media is idle.
+//! One signed pair, transferred app first, one chunk per idle request.
 use anyhow::{Context, Result, ensure};
 use base64::prelude::*;
 use ring::{digest, signature};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
-    io::{Read, Seek, Write},
+    io::{Read, Seek, SeekFrom, Write},
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -15,7 +15,14 @@ use std::{
     time::{Duration, Instant},
 };
 use tempfile::NamedTempFile;
-const LIMIT: u32 = 48 << 20;
+const APP_LIMIT: u32 = 48 << 20;
+// The Bare build is 59 MiB today. Installed copies enforce this on later releases.
+const PEER_LIMIT: u32 = 96 << 20;
+const PEER: &str = "Sandio-Peer.exe";
+// Keep v1 backups separate so they never participate in pair recovery.
+const OLD_APP: &str = "Sandio.v2.previous.exe";
+const OLD_PEER: &str = "Sandio-Peer.previous.exe";
+const OLD_META: &str = "Sandio.v2.previous.release";
 const PART: usize = 32 * 1024;
 const META: &str = "Sandio.release";
 type Version = [u32; 3];
@@ -30,35 +37,23 @@ fn installed() -> Version {
     ]
     .map(|v| v.parse().unwrap())
 }
-#[derive(Clone, Serialize, Deserialize)]
-pub struct Release {
-    version: Version,
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Artifact {
     length: u32,
     sha256: String,
-    signature: String,
 }
-impl Release {
-    fn message(&self) -> String {
-        format!(
-            "Sandio-Windows-x64/v1\n{}\n{}\n{}",
-            label(self.version),
-            self.length,
-            self.sha256
-        )
+impl Artifact {
+    fn valid(&self, limit: u32) -> bool {
+        (1..=limit).contains(&self.length)
+            && self.sha256.len() == 64
+            && self.sha256.bytes().all(|b| b.is_ascii_hexdigit())
     }
-    fn valid(&self, key: &[u8]) -> bool {
-        if !(1..=LIMIT).contains(&self.length)
-            || self.sha256.len() != 64
-            || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            return false;
-        }
-        let Ok(sig) = BASE64_STANDARD.decode(&self.signature) else {
-            return false;
-        };
-        signature::UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_FIXED, key)
-            .verify(self.message().as_bytes(), &sig)
-            .is_ok()
+    fn open(&self, path: &Path) -> Result<File> {
+        // Keep the verified handle for serving. Allow rename, never concurrent writes.
+        let mut file = File::options().read(true).share_mode(1 | 4).open(path)?;
+        self.check(&mut file)?;
+        Ok(file)
     }
     fn check(&self, file: &mut File) -> Result<()> {
         ensure!(file.metadata()?.len() == u64::from(self.length));
@@ -83,16 +78,113 @@ impl Release {
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02X}")).collect()
 }
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+    version: Version,
+    app: Artifact,
+    peer: Artifact,
+    signature: String,
+}
+impl Release {
+    fn message(&self) -> String {
+        format!(
+            "Sandio-Windows-x64/v2\n{}\n{}\n{}\n{}\n{}",
+            label(self.version),
+            self.app.length,
+            self.app.sha256,
+            self.peer.length,
+            self.peer.sha256
+        )
+    }
+    fn valid(&self, key: &[u8]) -> bool {
+        if !self.app.valid(APP_LIMIT) || !self.peer.valid(PEER_LIMIT) || self.signature.len() != 88
+        {
+            return false;
+        }
+        let Ok(sig) = BASE64_STANDARD.decode(&self.signature) else {
+            return false;
+        };
+        signature::UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_FIXED, key)
+            .verify(self.message().as_bytes(), &sig)
+            .is_ok()
+    }
+    fn read(path: &Path, key: &[u8]) -> Result<Self> {
+        let file = File::open(path)?;
+        ensure!(file.metadata()?.len() <= 2048);
+        let release: Self = serde_json::from_reader(file.take(2048))?;
+        ensure!(release.valid(key));
+        Ok(release)
+    }
+    fn verify(&self, exe: &Path) -> Result<[File; 2]> {
+        Ok([
+            self.app.open(exe)?,
+            self.peer.open(&exe.with_file_name(PEER))?,
+        ])
+    }
+    fn chunk(&self, offset: u32) -> Option<(usize, u32, usize)> {
+        let (i, pos, len) = if offset < self.app.length {
+            (0, offset, self.app.length)
+        } else {
+            (1, offset - self.app.length, self.peer.length)
+        };
+        (pos < len).then(|| (i, pos, PART.min((len - pos) as usize)))
+    }
+}
 struct Ready {
-    file: NamedTempFile,
+    files: [NamedTempFile; 2],
     release: Release,
+}
+struct Download {
+    staged: Ready,
+    offset: u32,
+    hash: digest::Context,
+}
+impl Download {
+    fn new(dir: &Path, release: Release) -> Result<Self> {
+        Ok(Self {
+            staged: Ready {
+                files: [NamedTempFile::new_in(dir)?, NamedTempFile::new_in(dir)?],
+                release,
+            },
+            offset: 0,
+            hash: digest::Context::new(&digest::SHA256),
+        })
+    }
+    fn write(&mut self, packet: &[u8]) -> Result<bool> {
+        let r = &self.staged.release;
+        let (i, pos, n) = r.chunk(self.offset).context("Invalid offset")?;
+        ensure!(
+            packet.len() == 5 + n && packet[0] == 11 && packet[1..5] == self.offset.to_le_bytes()
+        );
+        let file = &mut self.staged.files[i];
+        file.write_all(&packet[5..])?;
+        self.hash.update(&packet[5..]);
+        self.offset += n as u32;
+        let part = [&r.app, &r.peer][i];
+        if pos + n as u32 != part.length {
+            return Ok(false);
+        }
+        let hash = std::mem::replace(&mut self.hash, digest::Context::new(&digest::SHA256));
+        ensure!(
+            hex(hash.finish().as_ref()) == part.sha256,
+            "Release hash mismatch"
+        );
+        file.as_file().sync_all()?;
+        Ok(i == 1)
+    }
+}
+struct Local {
+    release: Release,
+    files: Mutex<[File; 2]>,
 }
 pub struct Updates {
     pub enabled: AtomicBool,
     exe: PathBuf,
     key: Vec<u8>,
     current: Version,
-    local: Option<Release>,
+    local: Option<Local>,
+    paused: Mutex<Option<Download>>,
     busy: AtomicBool,
     ready: Mutex<Option<Ready>>,
 }
@@ -107,29 +199,63 @@ impl Updates {
             installed(),
         )
     }
-    fn at(exe: PathBuf, key: Vec<u8>, current: Version) -> Arc<Self> {
-        let local = File::open(exe.with_file_name(META))
-            .ok()
-            .and_then(|f| serde_json::from_reader::<_, Release>(f.take(2048)).ok())
-            .filter(|r| {
-                exe.file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case("Sandio.exe"))
-                    && r.version == current
-                    && r.valid(&key)
-            });
+    fn at(mut exe: PathBuf, key: Vec<u8>, current: Version) -> Arc<Self> {
+        // A power loss between the two app renames leaves only the backup launchable.
+        if exe
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case(OLD_APP))
+            && let Ok(release) = Release::read(&exe.with_file_name(OLD_META), &key)
+            && release.version == current
+            && release.app.open(&exe).is_ok()
+            && release.peer.open(&exe.with_file_name(OLD_PEER)).is_ok()
+            && let Ok(false) = exe.with_file_name("Sandio.exe").try_exists()
+            && fs::rename(&exe, exe.with_file_name("Sandio.exe")).is_ok()
+        {
+            exe.set_file_name("Sandio.exe");
+        }
+        let local = Self::load(&exe, &key, current).ok();
         Arc::new(Self {
             enabled: AtomicBool::new(true),
             exe,
             key,
             current,
             local,
+            paused: Mutex::default(),
             busy: AtomicBool::default(),
             ready: Mutex::default(),
         })
     }
+    fn load(exe: &Path, key: &[u8], current: Version) -> Result<Local> {
+        ensure!(
+            exe.file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("Sandio.exe"))
+        );
+        let receipt = exe.with_file_name(META);
+        if let Ok(release) = Release::read(&receipt, key)
+            && release.version == current
+            && let Ok(files) = release.verify(exe)
+        {
+            return Ok(Local {
+                release,
+                files: Mutex::new(files),
+            });
+        }
+        // If the old app is still running on next launch, the swap never committed.
+        let release = Release::read(&exe.with_file_name(OLD_META), key)?;
+        ensure!(release.version == current);
+        let app = release.app.open(exe)?;
+        let backup = exe.with_file_name(OLD_PEER);
+        let peer = release.peer.open(&backup)?;
+        fs::rename(backup, exe.with_file_name(PEER))?;
+        crate::trust::write(&receipt, &serde_json::to_vec(&release)?, false)?;
+        Ok(Local {
+            release,
+            files: Mutex::new([app, peer]),
+        })
+    }
     pub fn offer(&self) -> Option<Release> {
         if self.enabled.load(Ordering::Relaxed) {
-            self.local.clone()
+            self.local.as_ref().map(|local| local.release.clone())
         } else {
             None
         }
@@ -152,34 +278,56 @@ impl Updates {
             Ok(())
         })
     }
-    fn replace(&self, mut ready: Ready, start: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    fn replace(&self, ready: Ready, start: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
         ensure!(ready.release.version > self.current && ready.release.valid(&self.key));
-        ready.release.check(ready.file.as_file_mut())?;
-        let local = self
+        let [mut app, mut peer] = ready.files;
+        ready.release.app.check(app.as_file_mut())?;
+        ready.release.peer.check(peer.as_file_mut())?;
+        let local = &self
             .local
             .as_ref()
-            .context("Requires a signed installation")?;
-        local.check(&mut File::open(&self.exe)?)?;
-        let backup = self.exe.with_file_name("Sandio.previous.exe");
+            .context("Requires a signed installation")?
+            .release;
+        let _verified = local.verify(&self.exe)?;
+        let engine = self.exe.with_file_name(PEER);
+        let backup = self.exe.with_file_name(OLD_APP);
+        let backup_peer = self.exe.with_file_name(OLD_PEER);
         let receipt = self.exe.with_file_name(META);
-        let old = self.exe.with_file_name("Sandio.previous.release");
-        if backup.exists() {
-            let previous: Release = serde_json::from_reader(File::open(&old)?.take(2048))?;
-            ensure!(previous.valid(&self.key) && previous.version < self.current);
-            previous.check(&mut File::open(&backup)?)?;
-            fs::remove_file(&backup)?;
+        let old = self.exe.with_file_name(OLD_META);
+        if backup.try_exists()? || backup_peer.try_exists()? {
+            let previous = Release::read(&old, &self.key)?;
+            ensure!(previous.version < self.current);
+            for (path, artifact) in [(&backup, &previous.app), (&backup_peer, &previous.peer)] {
+                if path.try_exists()? {
+                    artifact.open(path)?;
+                    fs::remove_file(path)?;
+                }
+            }
         }
-        crate::trust::write(&old, &serde_json::to_vec(local)?, false)?;
-        fs::rename(&self.exe, &backup)?;
+        let original = serde_json::to_vec(local)?;
+        crate::trust::write(&old, &original, false)?;
+        fs::rename(&engine, &backup_peer)?;
+        let mut moved_app = false;
         let install = (|| -> Result<()> {
-            let file = ready.file.persist_noclobber(&self.exe)?;
-            drop(file);
+            drop(peer.persist_noclobber(&engine)?);
             crate::trust::write(&receipt, &serde_json::to_vec(&ready.release)?, false)?;
+            fs::rename(&self.exe, &backup)?;
+            moved_app = true;
+            drop(app.persist_noclobber(&self.exe)?);
             start(&self.exe)
         })();
         if install.is_err() {
-            fs::rename(&backup, &self.exe)?;
-            crate::trust::write(&receipt, &serde_json::to_vec(local)?, false)?;
+            // Attempt every restore even if another path is temporarily locked.
+            let restore_app = if moved_app {
+                fs::rename(backup, &self.exe)
+            } else {
+                Ok(())
+            };
+            let restore_peer = fs::rename(backup_peer, engine);
+            let restore_receipt = crate::trust::write(&receipt, &original, false);
+            restore_app?;
+            restore_peer?;
+            restore_receipt?;
         }
         install
     }
@@ -187,15 +335,13 @@ impl Updates {
 pub struct Exchange {
     service: Arc<Updates>,
     offered: Option<Release>,
-    receiving: Option<Ready>,
-    offset: u32,
+    receiving: Option<Download>,
     waiting: Option<Instant>,
-    source: Option<File>,
-    sent: u32,
+    sent: Option<u32>,
 }
 impl Drop for Exchange {
     fn drop(&mut self) {
-        self.abort();
+        self.pause();
     }
 }
 impl Exchange {
@@ -207,14 +353,13 @@ impl Exchange {
             service,
             offered,
             receiving: None,
-            offset: 0,
             waiting: None,
-            source: None,
-            sent: 0,
+            sent: None,
         }
     }
-    fn abort(&mut self) {
-        if self.receiving.take().is_some() {
+    fn pause(&mut self) {
+        if let Some(download) = self.receiving.take() {
+            *self.service.paused.lock().unwrap() = Some(download);
             self.service.busy.store(false, Ordering::Release);
         }
         self.waiting = None;
@@ -225,7 +370,7 @@ impl Exchange {
                 .waiting
                 .is_some_and(|at| at.elapsed() > Duration::from_secs(15))
         {
-            self.abort();
+            self.pause();
             return None;
         }
         if !idle || self.waiting.is_some() {
@@ -236,47 +381,46 @@ impl Exchange {
             if self.service.busy.swap(true, Ordering::AcqRel) {
                 return None;
             }
-            let release = self.offered.take().unwrap();
+            let release = self.offered.take()?;
             if self.service.available().is_some() {
                 self.service.busy.store(false, Ordering::Release);
                 return None;
             }
-            let Ok(file) = NamedTempFile::new_in(self.service.exe.parent().unwrap()) else {
+            self.receiving = self
+                .service
+                .paused
+                .lock()
+                .unwrap()
+                .take()
+                .filter(|d| d.staged.release == release)
+                .or_else(|| Download::new(self.service.exe.parent()?, release).ok());
+            if self.receiving.is_none() {
                 self.service.busy.store(false, Ordering::Release);
                 return None;
-            };
-            self.receiving = Some(Ready { file, release });
+            }
         }
         self.waiting = Some(Instant::now());
         let mut p = vec![10];
-        p.extend(self.offset.to_le_bytes());
+        p.extend(self.receiving.as_ref()?.offset.to_le_bytes());
         Some(p)
     }
     pub fn serve(&mut self, packet: &[u8]) -> Option<Vec<u8>> {
-        if !self.service.enabled.load(Ordering::Relaxed) {
+        if !self.service.enabled.load(Ordering::Relaxed) || packet.first() != Some(&10) {
             return None;
         }
-        let release = self.service.local.as_ref()?;
-        if packet.len() != 5
-            || packet[1..] != self.sent.to_le_bytes()
-            || self.sent >= release.length
-        {
+        let local = self.service.local.as_ref()?;
+        let offset = u32::from_le_bytes(packet[1..].try_into().ok()?);
+        let (i, pos, n) = local.release.chunk(offset)?;
+        if self.sent.is_some_and(|next| next != offset) || !(pos as usize).is_multiple_of(PART) {
             return None;
         }
-        if self.source.is_none() {
-            let mut source = File::open(&self.service.exe).ok()?;
-            release.check(&mut source).ok()?;
-            self.source = Some(source);
-        }
-        let n = PART.min((release.length - self.sent) as usize);
         let mut block = vec![0; 5 + n];
         block[0] = 11;
-        block[1..5].copy_from_slice(&self.sent.to_le_bytes());
-        self.source.as_mut()?.read_exact(&mut block[5..]).ok()?;
-        self.sent += n as u32;
-        if self.sent == release.length {
-            self.source = None;
-        }
+        block[1..5].copy_from_slice(&offset.to_le_bytes());
+        let file = &mut local.files.lock().unwrap()[i];
+        file.seek(SeekFrom::Start(pos.into())).ok()?;
+        file.read_exact(&mut block[5..]).ok()?;
+        self.sent = Some(offset + n as u32);
         Some(block)
     }
     pub fn retry_later(&mut self) {
@@ -286,26 +430,20 @@ impl Exchange {
         if self.waiting.take().is_none() {
             return Ok(false);
         }
-        let result = self.write(packet);
-        if result.is_err() {
-            self.abort();
+        let result = self
+            .receiving
+            .as_mut()
+            .context("No download")?
+            .write(packet);
+        if matches!(result, Ok(false)) {
+            return result;
         }
-        result
-    }
-    fn write(&mut self, packet: &[u8]) -> Result<bool> {
-        let pending = self.receiving.as_mut().context("No download")?;
-        let n = PART.min((pending.release.length - self.offset) as usize);
-        ensure!(packet.len() == 5 + n && packet[1..5] == self.offset.to_le_bytes());
-        pending.file.write_all(&packet[5..])?;
-        self.offset += n as u32;
-        if self.offset != pending.release.length {
-            return Ok(false);
+        let download = self.receiving.take().unwrap();
+        if result.is_ok() {
+            *self.service.ready.lock().unwrap() = Some(download.staged);
         }
-        pending.file.as_file().sync_all()?;
-        pending.release.check(pending.file.as_file_mut())?;
-        *self.service.ready.lock().unwrap() = self.receiving.take();
         self.service.busy.store(false, Ordering::Release);
-        Ok(true)
+        result
     }
 }
 
@@ -327,10 +465,16 @@ pub(crate) mod tests {
             let exe = dir.join("Sandio.exe");
             let content = vec![v as u8; PART * 2 + 17];
             fs::write(&exe, &content).unwrap();
+            let engine = vec![v as u8 + 20; PART + 3];
+            fs::write(dir.join(PEER), &engine).unwrap();
+            let artifact = |bytes: &[u8]| Artifact {
+                length: bytes.len() as u32,
+                sha256: hex(digest::digest(&digest::SHA256, bytes).as_ref()),
+            };
             let mut release = Release {
                 version: [0, v, 0],
-                length: content.len() as u32,
-                sha256: hex(digest::digest(&digest::SHA256, &content).as_ref()),
+                app: artifact(&content),
+                peer: artifact(&engine),
                 signature: String::new(),
             };
             release.signature = BASE64_STANDARD.encode(
@@ -359,42 +503,110 @@ pub(crate) mod tests {
                 .request(true)
                 .is_none()
         );
-        for round in 0..3 {
+        for round in 0..4 {
             let mut client = Exchange::new(old.clone(), new.offer());
             let mut server = Exchange::new(new.clone(), old.offer());
-            assert!(client.request(false).is_none());
-            for i in 0..3 {
+            for i in 0..5 {
+                if i == 4 {
+                    drop(client);
+                    client = Exchange::new(old.clone(), new.offer());
+                    server = Exchange::new(new.clone(), old.offer());
+                }
+                assert!(client.request(false).is_none());
                 let req = client.request(true).unwrap();
                 assert!(client.request(true).is_none());
                 let mut packet = server.serve(&req).unwrap();
                 assert!(server.serve(&req).is_none());
-                if round == 0 && i == 2 {
+                if (round == 0 && i == 2) || (round == 1 && i == 4) {
                     packet[5] ^= 1;
                     assert!(client.accept(&packet).is_err());
                     assert!(old.available().is_none());
-                } else {
-                    assert_eq!(client.accept(&packet).unwrap(), i == 2);
+                    break;
                 }
+                assert_eq!(client.accept(&packet).unwrap(), i == 4);
             }
-            if round == 0 {
+            if round < 2 {
                 continue;
             }
             assert_eq!(old.available().unwrap(), "0.8.0");
             let ready = old.ready.lock().unwrap().take().unwrap();
-            let result = old.replace(ready, |_| {
-                ensure!(round == 2);
+            let result = old.replace(ready, |exe| {
+                new.offer().unwrap().verify(exe)?;
+                ensure!(round == 3);
                 Ok(())
             });
-            assert_eq!(result.is_ok(), round == 2);
-            let expected = if round == 2 { 8 } else { 7 };
+            assert_eq!(result.is_ok(), round == 3);
+            let expected = if round == 3 { 8 } else { 7 };
             assert_eq!(fs::read(&old.exe).unwrap()[0], expected);
+            assert_eq!(
+                fs::read(old.exe.with_file_name(PEER)).unwrap()[0],
+                expected + 20
+            );
             let reloaded = Updates::at(old.exe.clone(), old.key.clone(), [0, expected as u32, 0]);
-            reloaded
-                .offer()
-                .unwrap()
-                .check(&mut File::open(&old.exe).unwrap())
-                .unwrap();
+            assert!(reloaded.offer().is_some());
         }
+    }
+    #[test]
+    fn interrupted_swap_restores_engine_and_receipt() {
+        let temp = tempfile::tempdir().unwrap();
+        let (old, new) = sample(&temp);
+        let path = |name| old.exe.with_file_name(name);
+        fs::copy(path(META), path(OLD_META)).unwrap();
+        fs::rename(path(PEER), path(OLD_PEER)).unwrap();
+        fs::copy(new.exe.with_file_name(PEER), path(PEER)).unwrap();
+        fs::copy(new.exe.with_file_name(META), path(META)).unwrap();
+        fs::rename(&old.exe, path(OLD_APP)).unwrap();
+        let recovered = Updates::at(path(OLD_APP), old.key.clone(), old.current);
+        assert!(recovered.offer() == old.offer());
+        assert!(Release::read(&path(META), &old.key).unwrap() == old.offer().unwrap());
+        old.offer().unwrap().verify(&old.exe).unwrap();
+    }
+    #[test]
+    fn locked_app_rolls_back_partial_swap() {
+        let temp = tempfile::tempdir().unwrap();
+        let (old, new) = sample(&temp);
+        let mut client = Exchange::new(old.clone(), new.offer());
+        let mut server = Exchange::new(new.clone(), old.offer());
+        while let Some(request) = client.request(true) {
+            let packet = server.serve(&request).unwrap();
+            if client.accept(&packet).unwrap() {
+                break;
+            }
+        }
+        let ready = old.ready.lock().unwrap().take().unwrap();
+        let _lock = File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&old.exe)
+            .unwrap();
+        assert!(old.replace(ready, |_| panic!("app was locked")).is_err());
+        assert!(
+            Release::read(&old.exe.with_file_name(META), &old.key).unwrap() == old.offer().unwrap()
+        );
+        old.offer().unwrap().verify(&old.exe).unwrap();
+        assert!(!old.exe.with_file_name(OLD_PEER).exists());
+    }
+    #[test]
+    fn refuse_legacy_and_changed_engine() {
+        let temp = tempfile::tempdir().unwrap();
+        let (old, new) = sample(&temp);
+        let mut release = new.offer().unwrap();
+        let legacy = serde_json::json!({"version": release.version, "length": release.app.length,
+            "sha256": release.app.sha256, "signature": release.signature});
+        assert!(serde_json::from_value::<Release>(legacy).is_err());
+        release.peer.length += 1;
+        assert!(!release.valid(&old.key));
+        release.peer.length -= 1;
+        release.peer.sha256 = release.app.sha256.clone();
+        assert!(!release.valid(&old.key));
+        let exe = new.exe.clone();
+        drop(new);
+        fs::write(exe.with_file_name(PEER), vec![1; PART + 3]).unwrap();
+        assert!(
+            Updates::at(exe, old.key.clone(), release.version)
+                .offer()
+                .is_none()
+        );
     }
     #[test]
     #[ignore = "Run after packaging"]
@@ -408,10 +620,6 @@ pub(crate) mod tests {
             .decode(include_str!("release.pub").trim())
             .unwrap();
         let service = Updates::at(path.clone(), key, installed());
-        service
-            .offer()
-            .unwrap()
-            .check(&mut File::open(path).unwrap())
-            .unwrap();
+        service.offer().unwrap().verify(&path).unwrap();
     }
 }

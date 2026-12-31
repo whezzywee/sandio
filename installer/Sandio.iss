@@ -1,4 +1,4 @@
-#define Stage "..\target\Sandio-0.10"
+#define Stage "..\target\Sandio-0.11"
 
 [Setup]
 AppId=Sandio.Desktop
@@ -33,16 +33,17 @@ SetupLogging=no
 
 [Messages]
 WizardSelectTasks=Install Sandio
-SelectTasksDesc=Chat, talk and share on your local network.
-SelectTasksLabel2=Sandio will be available from the Start menu for your Windows account. No internet connection is required.
+SelectTasksDesc=Chat, talk and share on your local network or over the internet.
+SelectTasksLabel2=Sandio will be available from the Start menu for your Windows account. No account is needed.
 FinishedHeadingLabel=Sandio is ready
-FinishedLabel=Close any older copy of Sandio before opening this one.%n%nAlready have a room? Open Sandio on both updated PCs. Paired PCs reconnect automatically. Your room code stays saved.
+FinishedLabel=Close any older copy of Sandio before opening this one.%n%nAlready have a room? Your rooms stay saved. Update everyone, then choose Upgrade room on one PC. Known PCs join it automatically.
 
 [Tasks]
 Name: "desktopicon"; Description: "Add a desktop shortcut"
 
 [Files]
 Source: "{#Stage}\Sandio.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Stage}\Sandio-Peer.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\Sandio.release"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\vcruntime140.dll"; DestDir: "{app}"
 Source: "{#Stage}\vcruntime140_1.dll"; DestDir: "{app}"
