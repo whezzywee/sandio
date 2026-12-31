@@ -948,7 +948,13 @@ impl Registry<'_> {
                 Event::Owner(name)
             }
             Some("rooms") => return self.follow(serde_json::from_value(v["rooms"].clone())?),
-            Some("unlinked") => Event::Unlinked,
+            Some("unlinked") => {
+                // The engine says this once. Write it down before the screen can miss it.
+                if crate::trust::sign_out(&mesh.dir).is_err() {
+                    mesh.note("Couldn't sign out. Check your Sandio folder.");
+                }
+                Event::Unlinked
+            }
             Some("online") => {
                 let Some(room) = v["room"].as_str() else {
                     return Ok(());

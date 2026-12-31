@@ -168,6 +168,8 @@ impl Room {
         }
         self.picking = true;
         let generation = self.mesh.generation();
+        // Another room may be on screen by the time the picture is ready.
+        let room = self.tag();
         // GPUI owns the dialog and dispatches it on Windows' dialog thread.
         // Never run a nested native message loop in a GPUI listener.
         let request = cx.prompt_for_paths(PathPromptOptions {
@@ -222,16 +224,21 @@ impl Room {
             let _ = this.update(cx, |v, cx| {
                 v.picking = false;
                 cx.notify();
-                if generation != v.mesh.generation() {
-                    return;
-                }
                 match picked {
                     Ok(None) => {}
                     Err(error) => v.notify(error, cx),
-                    Ok(Some(path)) if kind == Picker::File => v.stage_file(path, cx),
+                    Ok(Some(path)) if kind == Picker::File => {
+                        if room == v.tag() {
+                            v.stage_file(path, cx)
+                        }
+                    }
                     Ok(Some(_)) if matches!(kind, Picker::Icon | Picker::Banner) => match thumbnail
                     {
-                        Some(Ok(data)) => v.set_look(kind == Picker::Banner, Some(&data), cx),
+                        Some(Ok(data)) => {
+                            if let Some(tag) = room {
+                                v.set_look(tag, kind == Picker::Banner, Some(&data), cx)
+                            }
+                        }
                         _ => v.notify("Try a GIF, H.264 MP4, JPG, PNG or WebP under 150 MB.", cx),
                     },
                     _ if v.modal != Some(Panel::Preferences) => {}
@@ -441,7 +448,9 @@ impl Room {
                     .gap_3()
                     .justify_end()
                     .when(
-                        self.members.get(&id).is_some_and(|m| !m.voice) && self.outgoing.is_empty(),
+                        !self.apart()
+                            && self.members.get(&id).is_some_and(|m| self.callable(m))
+                            && self.outgoing.is_empty(),
                         |r| {
                             r.child(button(
                                 "ring-person",
@@ -457,7 +466,7 @@ impl Room {
                         },
                     )
                     .when(
-                        self.members.get(&id).is_some_and(|m| m.live.is_some()),
+                        !self.apart() && self.members.get(&id).is_some_and(|m| m.live.is_some()),
                         |r| {
                             r.child(button(
                                 "person-watch",

@@ -41,6 +41,10 @@ fn load(path: Option<PathBuf>) -> Option<Artwork> {
 }
 impl Room {
     pub(super) fn look_event(&mut self, tag: Tag, look: peer::Look, cx: &mut Cx) {
+        // A big picture that was replaced in the meantime can finish loading last.
+        let turn = Arc::new(());
+        let mine = Arc::downgrade(&turn);
+        self.look_turns.insert(tag, turn);
         cx.spawn(async move |this, cx| {
             let look = cx
                 .background_executor()
@@ -52,8 +56,10 @@ impl Room {
                 })
                 .await;
             let _ = this.update(cx, |v, cx| {
-                v.room_looks.insert(tag, look);
-                cx.notify()
+                if mine.strong_count() > 0 {
+                    v.room_looks.insert(tag, look);
+                    cx.notify()
+                }
             });
         })
         .detach()
@@ -73,9 +79,8 @@ impl Room {
             None => tile(name, tag, n).into_any_element(),
         }
     }
-    pub(super) fn set_look(&mut self, banner: bool, data: Option<&str>, cx: &mut Cx) {
+    pub(super) fn set_look(&mut self, tag: Tag, banner: bool, data: Option<&str>, cx: &mut Cx) {
         use base64::prelude::*;
-        let Some(tag) = self.tag() else { return };
         let data = match data.map(|d| BASE64_STANDARD.decode(d)).transpose() {
             Ok(data) => data,
             Err(_) => return,
@@ -135,7 +140,11 @@ impl Room {
                             36.,
                             (RAISED, ROSE),
                             cx,
-                            move |v, _, cx| v.set_look(banner, None, cx),
+                            move |v, _, cx| {
+                                if let Some(tag) = v.tag() {
+                                    v.set_look(tag, banner, None, cx)
+                                }
+                            },
                         ))
                     })
                     .child(button(

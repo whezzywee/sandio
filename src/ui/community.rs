@@ -42,6 +42,10 @@ impl Room {
                 }
                 let Ok(next) = this.update_in(cx, |v, w, cx| {
                     let next = v.mesh.peer_events();
+                    if crate::trust::signed_out(&v.mesh.dir) {
+                        v.signed_out(cx);
+                        return next;
+                    }
                     v.reset_requests();
                     v.mesh.set_room(None);
                     v.switch(w, cx);
@@ -218,17 +222,34 @@ impl Room {
         self.config.active = i;
         self.switch(w, cx)
     }
+    /// Everything this PC kept in memory or in its picture folder for a room it left.
+    pub(super) fn forget(&mut self, tag: Tag) {
+        self.rooms.remove(&tag);
+        self.room_looks.remove(&tag);
+        self.look_turns.remove(&tag);
+        self.feeds.retain(|(t, _), _| *t != tag);
+        self.jobs.retain(|(t, _), _| *t != tag);
+        self.vaults.forget(tag);
+        self.shelf.leave(tag);
+    }
     fn follow_rooms(&mut self, rooms: Vec<NetworkRoom>, w: &mut Window, cx: &mut Cx) {
         let shown = self.tag();
+        let mut gone = vec![];
         let known = |tag: &Tag| rooms.iter().any(|r| r.tag() == *tag);
-        self.rooms.retain(|tag, _| known(tag));
-        self.feeds.retain(|(tag, _), _| known(tag));
+        for room in &self.config.rooms {
+            if !known(&room.tag()) {
+                gone.push(room.tag())
+            }
+        }
         let lost = self.mesh.tag().is_some_and(|tag| !known(&tag));
         self.config.active = rooms
             .iter()
             .position(|r| Some(r.tag()) == shown)
             .unwrap_or(0);
         self.config.rooms = rooms;
+        for tag in gone {
+            self.forget(tag)
+        }
         if lost || self.tag() != shown {
             self.switch(w, cx)
         }
@@ -240,13 +261,15 @@ impl Room {
         self.open().and_then(|r| r.role.as_deref()).map_or(0, rank)
     }
     pub(super) fn can_post(&self, (tag, id): &(Tag, String)) -> bool {
-        self.tag() == Some(*tag)
-            && self.level() > 0
-            && self.open().is_some_and(|r| {
-                r.channels
-                    .iter()
-                    .any(|c| c.id == *id && c.kind == "text" && (!c.locked || self.level() >= 2))
-            })
+        let Some(room) = self.rooms.get(tag).filter(|r| r.state == "open") else {
+            return false;
+        };
+        let level = room.role.as_deref().map_or(0, rank);
+        level > 0
+            && room
+                .channels
+                .iter()
+                .any(|c| c.id == *id && c.kind == "text" && (!c.locked || level >= 2))
     }
     pub(super) fn writable(&self) -> bool {
         self.channel.as_ref().is_some_and(|key| self.can_post(key))

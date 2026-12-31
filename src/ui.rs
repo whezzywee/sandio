@@ -123,6 +123,7 @@ pub struct Room {
     relays: Entity<TextInput>,
     rooms: BTreeMap<Tag, peer::Community>,
     room_looks: BTreeMap<Tag, looks::RoomLook>,
+    look_turns: BTreeMap<Tag, Arc<()>>,
     /// Who has the room on screen open, while a call in another room holds the live links.
     here: HashSet<PeerId>,
     channel: Option<(Tag, String)>,
@@ -160,6 +161,8 @@ pub struct Room {
     paused: bool,
     menu: Option<menus::Menu>,
     picker: Option<picker::Picker>,
+    thumbs: Vec<picker::Thumbnail>,
+    local_share: calls::LocalShare,
     stills: BTreeMap<String, pictures::Still>,
     shelf: shelf::Shelf,
     /// When this room was opened, to tell "still looking" from "nobody there".
@@ -342,6 +345,10 @@ impl Room {
         mesh.set_devices(config.devices.clone());
         mesh.set_profile(config.profile.clone());
         Self::listen(&mesh, w, cx);
+        cx.observe_window_activation(w, |_, _, cx| cx.notify())
+            .detach();
+        cx.observe_window_visibility(w, |_, _, _, cx| cx.notify())
+            .detach();
         if !args.bench {
             lan::start(mesh.clone(), args.port);
             if let Some(a) = args.connect {
@@ -465,6 +472,7 @@ impl Room {
             ),
             rooms: Default::default(),
             room_looks: Default::default(),
+            look_turns: Default::default(),
             here: Default::default(),
             channel: None,
             feeds: Default::default(),
@@ -500,6 +508,8 @@ impl Room {
             paused: false,
             menu: None,
             picker: None,
+            thumbs: vec![],
+            local_share: Default::default(),
             stills: Default::default(),
             shelf: shelf::Shelf::open(&args.home),
             since: Instant::now(),
@@ -1630,7 +1640,9 @@ impl Room {
                 "3D sound"
             }
             Panel::Devices => {
-                let devices = self.mesh.devices();
+                let devices = self
+                    .tag()
+                    .map_or_else(Vec::new, |t| self.mesh.devices_in(t));
                 body=body.child(text("These records are local. Forgetting a device does not remove its room membership.",14.,GRAY));
                 let mut list = col()
                     .id("paired-list")
@@ -1643,9 +1655,10 @@ impl Room {
                 for (i, d) in devices.into_iter().enumerate() {
                     let status = if d.blocked {
                         "Blocked"
-                    } else if self
-                        .members
-                        .contains_key(&u64::from_le_bytes(d.key[..8].try_into().unwrap()))
+                    } else if !self.apart()
+                        && self
+                            .members
+                            .contains_key(&u64::from_le_bytes(d.key[..8].try_into().unwrap()))
                     {
                         "Connected"
                     } else {
@@ -1928,7 +1941,14 @@ impl Room {
 }
 impl Render for Room {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        self.local_share.prepare(
+            self.live
+                .filter(|_| self.config.share_preview)
+                .map(|_| self.live_source.target),
+            cx,
+        );
         self.fit_scale(w, cx);
+        kit::cover(self.menu.is_some(), self.modal.is_some());
         if self.apart() && !self.busy() {
             self.attach(cx);
         }
@@ -1976,7 +1996,7 @@ impl Render for Room {
             } else if self.viewing {
                 area = area.child(self.video(cx));
             } else if self.on_stage() {
-                area = area.child(self.call_stage(cx));
+                area = area.child(self.call_stage(w, cx));
             } else if self.vault.is_some() {
                 area = area.child(self.vault_page(w, cx).flex_1().min_h_0());
             } else {

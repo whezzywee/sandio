@@ -288,6 +288,9 @@ pub fn sign_out(dir: &Path) -> Result<()> {
     fs::write(dir.join(LEFT), b"")?;
     Ok(())
 }
+pub fn signed_out(dir: &Path) -> bool {
+    dir.join(LEFT).exists()
+}
 pub fn finish_sign_out(dir: &Path) -> Result<()> {
     if !dir.join(LEFT).try_exists()? {
         return Ok(());

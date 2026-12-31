@@ -165,7 +165,9 @@ impl Room {
         else {
             return col();
         };
-        let devices = self.mesh.devices();
+        let devices = self
+            .tag()
+            .map_or_else(Vec::new, |t| self.mesh.devices_in(t));
         let mut list = col().id("bans").gap_1().max_h(px(150.)).overflow_y_scroll();
         for (i, key) in room.bans.iter().take(200).enumerate() {
             let name = devices
@@ -239,10 +241,7 @@ impl Room {
                         return;
                     }
                     v.select_text(None, w, cx);
-                    v.rooms.remove(&tag);
-                    v.room_looks.remove(&tag);
-                    v.shelf.leave(tag);
-                    v.feeds.retain(|(t, _), _| *t != tag);
+                    v.forget(tag);
                     v.config.rooms.remove(v.config.active);
                     v.config.active = 0;
                     v.switch(w, cx)

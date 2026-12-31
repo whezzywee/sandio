@@ -3,9 +3,23 @@ use super::*;
 
 pub(super) const SPRING: SpringConfig = SpringConfig::new(420., 34., 1.);
 
-struct Tip(SharedString);
+struct Tip(SharedString, Instant);
+/// Whether a menu or a dialog is open, and since when that is so.
+static COVER: std::sync::Mutex<(u8, Option<Instant>)> = std::sync::Mutex::new((0, None));
+pub(super) fn cover(menu: bool, dialog: bool) {
+    let now = u8::from(menu) + 2 * u8::from(dialog);
+    let mut cover = COVER.lock().unwrap();
+    if cover.0 != now {
+        *cover = (now, Some(Instant::now()));
+    }
+}
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // A tip from below would cover what just opened. It can still come half a second late.
+        let (cover, since) = *COVER.lock().unwrap();
+        if cover & 1 != 0 || since.is_some_and(|t| self.1 < t + Duration::from_millis(500)) {
+            return div();
+        }
         div().pt_2().child(
             text(self.0.clone(), 12.5, INK)
                 .font_family("Segoe UI")
@@ -23,7 +37,7 @@ pub(super) fn tip(
     label: impl Into<SharedString>,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let label = label.into();
-    move |_, cx| cx.new(|_| Tip(label.clone())).into()
+    move |_, cx| cx.new(|_| Tip(label.clone(), Instant::now())).into()
 }
 
 /// A panel that floats on the window's background.

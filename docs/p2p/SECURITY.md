@@ -21,7 +21,7 @@ This was a review by the AI that did much of the work, not an independent audit.
 Added in 0.12, after the review above. Tested, but not reviewed separately.
 
 - A phone has its own key. The PC's key never leaves the PC.
-- Linking needs a one-time code that lasts 10 minutes, and matching numbers confirmed on both devices.
+- Linking needs a one-time code that lasts 10 minutes, and shows the same numbers on both devices. Your main device always has to confirm. A PC that is signing in shows the numbers and the account name, and does not ask again.
 - Every PC checks the link in the log. Only the person can add a device, and a device cannot add others.
 - A linked phone can do what you can in your rooms, including approving, removing and banning people if your
   role allows it. It cannot leave a room for you.

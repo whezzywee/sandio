@@ -1,18 +1,23 @@
 //! Choosing what to share: a live picture of every window and screen, side by side.
 use super::*;
-use crate::{
-    rubylight::{self, Duplication},
-    sources::{self, Runtime, Target},
-};
-use std::sync::{Mutex, atomic::AtomicBool};
+use crate::sources::{self, Runtime, Target};
+use std::sync::atomic::AtomicBool;
+
+const FRESH: Duration = Duration::from_secs(8);
+const LIMIT: Duration = Duration::from_millis(250);
+const REFRESH: Duration = Duration::from_millis(1500);
+
+pub(super) struct Thumbnail {
+    target: Target,
+    at: Instant,
+    image: Arc<RenderImage>,
+}
 
 pub(super) struct Picker {
-    screens: bool,
+    screens: Arc<AtomicBool>,
     sources: Option<Vec<Source>>,
-    thumbs: Vec<(Target, Arc<RenderImage>)>,
+    failed: Vec<Target>,
     stop: Arc<AtomicBool>,
-    /// Held during a capture. Two captures of one screen can't run together.
-    capture: Arc<Mutex<()>>,
 }
 impl Drop for Picker {
     fn drop(&mut self) {
@@ -21,59 +26,120 @@ impl Drop for Picker {
 }
 enum Found {
     List(Vec<Source>),
-    Picture(Target, Arc<RenderImage>),
+    Picture(Target, Option<Arc<RenderImage>>),
 }
 
-fn look(stop: &AtomicBool, capture: &Mutex<()>, displays: bool, tx: &async_channel::Sender<Found>) {
-    let _runtime = Runtime::start();
-    // Older Windows always outlines what is captured. Take one picture there, not a live one.
-    let mut once: Vec<Target> = vec![];
-    while !stop.load(Ordering::Acquire) {
-        let list = sources::list();
-        let targets: Vec<_> = list.iter().map(|s| s.target).collect();
-        if tx.send_blocking(Found::List(list)).is_err() {
-            return;
-        }
-        for target in targets {
-            if !rubylight::desktop_active()
-                || target.minimized()
-                || (!displays && target.process().is_none())
-                || once.contains(&target)
-            {
-                continue;
-            }
-            let guard = capture.lock().unwrap();
-            if stop.load(Ordering::Acquire) {
-                return;
-            }
-            let mut picture = None;
-            if let Ok(mut source) = Duplication::peek(target) {
-                if source.outlined() {
-                    once.push(target)
-                }
-                // The first surface can take a moment to arrive.
-                for _ in 0..4 {
-                    match source.preview() {
-                        Ok(Some(frame)) => {
-                            picture = Some(frame);
-                            break;
-                        }
-                        Ok(None) if !stop.load(Ordering::Acquire) => {}
-                        _ => break,
+struct Job {
+    target: Target,
+    started: Option<Instant>,
+    last: Option<Instant>,
+    outlined: bool,
+}
+
+fn next_job(jobs: &mut [Job], screens: bool) -> Option<Target> {
+    let job = jobs
+        .iter_mut()
+        .filter(|j| {
+            j.started.is_none() && !j.outlined && (!screens || j.target.process().is_none())
+        })
+        .filter(|j| j.last.is_none_or(|at| at.elapsed() >= REFRESH))
+        .min_by_key(|j| (j.target.process().is_some(), j.last))?;
+    job.started = Some(Instant::now());
+    Some(job.target)
+}
+
+fn look(stop: Arc<AtomicBool>, screens: Arc<AtomicBool>, tx: async_channel::Sender<Found>) {
+    let (work, queue) = crossbeam_channel::bounded::<Target>(4);
+    let (done, results) = crossbeam_channel::unbounded();
+    let mut workers = 0;
+    for _ in 0..4 {
+        let (queue, done, stop) = (queue.clone(), done.clone(), stop.clone());
+        if std::thread::Builder::new()
+            .name("Source thumbnail".into())
+            .spawn(move || {
+                let _runtime = Runtime::start();
+                while let Ok(target) = queue.recv() {
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let shot = crate::screen::thumbnail(target);
+                    if done.send((target, shot)).is_err() {
+                        break;
                     }
                 }
+            })
+            .is_ok()
+        {
+            workers += 1;
+        }
+    }
+    drop(queue);
+    let mut jobs: Vec<Job> = Vec::new();
+    let mut refresh = Instant::now();
+    let mut active = 0;
+    while !stop.load(Ordering::Acquire) {
+        if Instant::now() >= refresh {
+            let list = sources::list();
+            jobs.retain(|j| list.iter().any(|s| s.target == j.target));
+            for source in &list {
+                if !jobs.iter().any(|j| j.target == source.target) {
+                    jobs.push(Job {
+                        target: source.target,
+                        started: None,
+                        last: None,
+                        outlined: false,
+                    });
+                }
             }
-            drop(guard);
-            if let Some(frame) = picture {
-                let image = Arc::new(RenderImage::new([image::Frame::new(frame)]));
-                if tx.send_blocking(Found::Picture(target, image)).is_err() {
+            if tx.send_blocking(Found::List(list)).is_err() {
+                break;
+            }
+            if workers == 0 {
+                for job in jobs {
+                    if tx.send_blocking(Found::Picture(job.target, None)).is_err() {
+                        break;
+                    }
+                }
+                return;
+            }
+            refresh = Instant::now() + REFRESH;
+        }
+        // A driver can stall even before the timed frame wait starts. Leave
+        // that worker alone and let the other slots keep draining the list.
+        for job in &mut jobs {
+            if let Some(started) = job.started
+                && started.elapsed() >= LIMIT
+                && job.last != Some(started)
+            {
+                job.last = Some(started);
+                if tx.send_blocking(Found::Picture(job.target, None)).is_err() {
                     return;
                 }
             }
         }
-        let next = Instant::now() + Duration::from_millis(1500);
-        while Instant::now() < next && !stop.load(Ordering::Acquire) {
-            std::thread::sleep(Duration::from_millis(40));
+        while active < workers {
+            let Some(target) = next_job(&mut jobs, screens.load(Ordering::Acquire)) else {
+                break;
+            };
+            if work.send(target).is_err() {
+                return;
+            }
+            active += 1;
+        }
+        if let Ok((target, shot)) = results.recv_timeout(Duration::from_millis(25)) {
+            active -= 1;
+            if let Some(job) = jobs.iter_mut().find(|j| j.target == target) {
+                job.started = None;
+                job.last = Some(Instant::now());
+                // Older Windows outlines a capture. Avoid flashing it on every refresh.
+                job.outlined = shot.as_ref().is_some_and(|(_, outlined)| *outlined);
+                if tx
+                    .send_blocking(Found::Picture(target, shot.map(|(image, _)| image)))
+                    .is_err()
+                {
+                    break;
+                }
+            }
         }
     }
 }
@@ -81,22 +147,20 @@ fn look(stop: &AtomicBool, capture: &Mutex<()>, displays: bool, tx: &async_chann
 impl Room {
     pub(super) fn open_picker(&mut self, cx: &mut Cx) {
         self.close_picker(cx);
+        self.thumbs.retain(|t| t.at.elapsed() < FRESH);
         let (tx, rx) = async_channel::bounded(2);
         let picker = Picker {
-            screens: self.source.target.process().is_none(),
+            screens: Arc::new(AtomicBool::new(self.source.target.process().is_none())),
             sources: None,
-            thumbs: vec![],
+            failed: vec![],
             stop: Default::default(),
-            capture: Default::default(),
         };
-        let (stop, capture) = (picker.stop.clone(), picker.capture.clone());
+        let (stop, screens) = (picker.stop.clone(), picker.screens.clone());
         let mine = picker.stop.clone();
         self.picker = Some(picker);
-        // A screen that is already shared would show this picker inside itself.
-        let displays = self.live.is_none() || self.live_source.target.process().is_some();
         let started = std::thread::Builder::new()
             .name("Source pictures".into())
-            .spawn(move || look(&stop, &capture, displays, &tx));
+            .spawn(move || look(stop, screens, tx));
         if started.is_err() {
             self.notify("Couldn’t look for windows to share.", cx);
             return;
@@ -109,24 +173,37 @@ impl Room {
                     };
                     match found {
                         Found::List(list) => {
-                            let mut old = vec![];
-                            p.thumbs.retain(|(t, image)| {
-                                let stay = list.iter().any(|s| s.target == *t);
-                                if !stay {
-                                    old.push(image.clone())
+                            let present = |t: Target| list.iter().any(|s| s.target == t);
+                            p.failed.retain(|t| present(*t));
+                            v.thumbs.retain(|thumb| {
+                                if present(thumb.target)
+                                    && !thumb.target.minimized()
+                                    && (thumb.at.elapsed() < FRESH
+                                        || !p.failed.contains(&thumb.target))
+                                {
+                                    return true;
                                 }
-                                stay
+                                cx.drop_image(thumb.image.clone(), None);
+                                false
                             });
                             p.sources = Some(list);
-                            for image in old {
-                                cx.drop_image(image, None)
+                        }
+                        Found::Picture(target, Some(image)) => {
+                            p.failed.retain(|t| *t != target);
+                            let thumb = Thumbnail {
+                                target,
+                                image,
+                                at: Instant::now(),
+                            };
+                            if let Some(slot) = v.thumbs.iter_mut().find(|t| t.target == target) {
+                                cx.drop_image(std::mem::replace(slot, thumb).image, None)
+                            } else {
+                                v.thumbs.push(thumb)
                             }
                         }
-                        Found::Picture(target, image) => {
-                            if let Some(slot) = p.thumbs.iter_mut().find(|(t, _)| *t == target) {
-                                cx.drop_image(std::mem::replace(&mut slot.1, image), None)
-                            } else {
-                                p.thumbs.push((target, image))
+                        Found::Picture(target, None) => {
+                            if !p.failed.contains(&target) {
+                                p.failed.push(target);
                             }
                         }
                     }
@@ -140,26 +217,26 @@ impl Room {
         })
         .detach();
     }
-    /// Ends the previews. Returns once no screen is being captured for them.
     pub(super) fn close_picker(&mut self, cx: &mut Cx) {
-        if let Some(mut p) = self.picker.take() {
-            p.stop.store(true, Ordering::Release);
-            drop(p.capture.lock());
-            for (_, image) in p.thumbs.drain(..) {
-                cx.drop_image(image, None)
+        if self.picker.take().is_some() {
+            for thumb in &self.thumbs {
+                cx.drop_image(thumb.image.clone(), None)
             }
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(FRESH).await;
+                let _ = this.update(cx, |v, _| {
+                    if v.picker.is_none() {
+                        v.thumbs.retain(|t| t.at.elapsed() < FRESH);
+                    }
+                });
+            })
+            .detach();
         }
     }
-    fn source_card(
-        &self,
-        i: usize,
-        s: &Source,
-        picture: Option<&Arc<RenderImage>>,
-        cx: &mut Cx,
-    ) -> AnyElement {
+    fn source_card(&self, i: usize, s: &Source, picker: &Picker, cx: &mut Cx) -> AnyElement {
         let on = s.target == self.source.target;
         let source = s.clone();
-        let minimized = s.target.minimized();
+        let picture = self.thumbs.iter().find(|t| t.target == s.target);
         let art = row()
             .relative()
             .w_full()
@@ -168,13 +245,16 @@ impl Room {
             .rounded(px(13.))
             .bg(rgb(BASE))
             .map(|d| match picture {
-                Some(image) => d.child(
-                    img(image.clone())
+                _ if s.target.minimized() => d.child(text("Minimized", 12.5, GRAY)),
+                Some(thumb) => d.child(
+                    img(thumb.image.clone())
                         .size_full()
                         .rounded(px(13.))
                         .object_fit(ObjectFit::Contain),
                 ),
-                None if minimized => d.child(text("Minimized", 12.5, GRAY)),
+                None if picker.failed.contains(&s.target) => {
+                    d.child(text("Preview unavailable", 12.5, GRAY))
+                }
                 None => d.child(spinner(("source-busy", i), 20., GRAY)),
             })
             .when(on, |d| {
@@ -229,7 +309,8 @@ impl Room {
         let Some(picker) = &self.picker else {
             return col();
         };
-        let app = !picker.screens;
+        let displays = picker.screens.load(Ordering::Acquire);
+        let app = !displays;
         // What was chosen on the other tab isn’t what this page shows.
         let ready = self.source.target.process().is_some() == app;
         let count = |screens: bool| {
@@ -249,16 +330,16 @@ impl Room {
         let tabs = segments(
             "source-kind",
             &[("pop", &windows), ("screen", &screens)],
-            usize::from(picker.screens),
+            usize::from(displays),
             cx,
             |v, i, _, _| {
                 if let Some(p) = &mut v.picker {
-                    p.screens = i == 1
+                    p.screens.store(i == 1, Ordering::Release)
                 }
             },
         );
         let mut grid = div()
-            .id(if picker.screens { "screens" } else { "windows" })
+            .id(if displays { "screens" } else { "windows" })
             .h(px(326.))
             .overflow_y_scroll()
             .flex()
@@ -266,12 +347,11 @@ impl Room {
             .content_start();
         let mut empty = true;
         for (i, s) in picker.sources.iter().flatten().enumerate() {
-            if s.target.process().is_none() != picker.screens {
+            if s.target.process().is_none() != displays {
                 continue;
             }
             empty = false;
-            let picture = picker.thumbs.iter().find(|(t, _)| *t == s.target);
-            grid = grid.child(self.source_card(i, s, picture.map(|(_, p)| p), cx));
+            grid = grid.child(self.source_card(i, s, picker, cx));
         }
         if empty {
             grid = grid.child(
@@ -389,6 +469,16 @@ impl Room {
                         cx,
                         |v, _, _| v.share_audio = !v.share_audio,
                     )))
+                    .when(live, |d| {
+                        d.child(button(
+                            "stop-sharing",
+                            "stop",
+                            "Stop sharing",
+                            RED,
+                            cx,
+                            Self::stop_share,
+                        ))
+                    })
                     .child(
                         button(
                             "go-live",
@@ -416,5 +506,47 @@ impl Room {
                         .px_5(),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Instant, Job, REFRESH, Target, next_job};
+
+    fn job(target: Target) -> Job {
+        Job {
+            target,
+            started: None,
+            last: None,
+            outlined: false,
+        }
+    }
+
+    #[test]
+    fn displays_first_then_windows_without_waiting() {
+        let first = Target::Window { handle: 1, pid: 2 };
+        let next = Target::Window { handle: 2, pid: 2 };
+        let mut jobs = [
+            job(first),
+            job(Target::Primary),
+            job(next),
+            job(Target::Monitor(3)),
+        ];
+        assert_eq!(next_job(&mut jobs, false), Some(Target::Primary));
+        assert_eq!(next_job(&mut jobs, false), Some(Target::Monitor(3)));
+        assert_eq!(next_job(&mut jobs, true), None);
+        assert_eq!(next_job(&mut jobs, false), Some(first));
+        assert_eq!(next_job(&mut jobs, false), Some(next));
+        assert_eq!(next_job(&mut jobs, false), None);
+    }
+
+    #[test]
+    fn skips_recent_and_outlined_sources() {
+        let mut jobs = [job(Target::Primary), job(Target::Monitor(3))];
+        jobs[0].last = Some(Instant::now());
+        jobs[1].outlined = true;
+        assert_eq!(next_job(&mut jobs, true), None);
+        jobs[0].last = Some(Instant::now() - REFRESH);
+        assert_eq!(next_job(&mut jobs, true), Some(Target::Primary));
     }
 }

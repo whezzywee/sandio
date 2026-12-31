@@ -42,7 +42,6 @@ impl Room {
         body: String,
         cx: &mut Cx,
     ) {
-        let generation = self.mesh.generation();
         self.preparing = true;
         cx.spawn(async move |this, cx| {
             let path2 = path.clone();
@@ -52,21 +51,25 @@ impl Room {
                 .await;
             let _ = this.update(cx, |v, cx| {
                 v.preparing = false;
-                if generation != v.mesh.generation() {
-                    return;
-                }
                 let sent = match file {
                     Ok(file) => v.enqueue(key.clone(), body.clone(), Some(file), cx),
                     // Not a picture or clip Sandio can preview. Offer it as a file.
                     Err(_) => {
-                        v.mesh.send_file(path.clone()) > 0
+                        v.mesh.tag() == Some(key.0)
+                            && v.mesh.send_file(path.clone()) > 0
                             && (body.is_empty() || v.enqueue(key.clone(), body.clone(), None, cx))
                     }
                 };
-                if !sent && v.channel.as_ref() == Some(&key) {
-                    v.attachment.get_or_insert(path);
-                    if !body.is_empty() && v.composer.read(cx).content.is_empty() {
-                        v.composer = input::new(cx, "Message this channel", &body);
+                if !sent {
+                    if v.channel.as_ref() == Some(&key) {
+                        v.attachment.get_or_insert(path);
+                        if !body.is_empty() && v.composer.read(cx).content.is_empty() {
+                            v.composer = input::new(cx, "Message this channel", &body);
+                        }
+                    } else if let Some(feed) = v.feeds.get_mut(&key) {
+                        // It waits in that channel.
+                        let input = input::new(cx, "Message this channel", &body);
+                        feed.draft = Some((input, Some(path)));
                     }
                     v.notify(
                         "Could not share this file. Check the original and the connection.",

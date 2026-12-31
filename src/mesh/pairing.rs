@@ -93,17 +93,19 @@ impl Mesh {
         Ok(())
     }
     pub fn devices(&self) -> Vec<Device> {
-        let Some(tag) = self.tag() else { return vec![] };
+        self.tag().map_or_else(Vec::new, |tag| self.devices_in(tag))
+    }
+    pub fn devices_in(&self, tag: Tag) -> Vec<Device> {
         self.book.lock().unwrap().list(tag).cloned().collect()
     }
     pub fn forget_device(&self, d: &Device) -> Result<()> {
         let room = self.room.read().unwrap();
-        ensure!(room.as_ref().map(Room::tag) == Some(d.room));
         self.book
             .lock()
             .unwrap()
             .forget(&self.dir, d.room, Some(d.key))?;
-        if let Some(p) = self.peers.lock().unwrap().get(&peer_id(&d.key))
+        if room.as_ref().map(Room::tag) == Some(d.room)
+            && let Some(p) = self.peers.lock().unwrap().get(&peer_id(&d.key))
             && p.key == d.key
         {
             let _ = p.cmd.try_send(Command::Leave);

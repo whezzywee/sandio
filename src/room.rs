@@ -286,8 +286,12 @@ impl Config {
     pub(crate) fn follow(dir: &Path, rooms: &[Room]) -> Result<()> {
         let _guard = SETTINGS.lock().unwrap();
         let (mut config, _) = Self::read(dir)?;
+        let open = config.room().map(|r| r.secret);
         config.rooms = rooms.to_vec();
-        config.active = config.active.min(rooms.len().saturating_sub(1));
+        config.active = rooms
+            .iter()
+            .position(|r| Some(r.secret) == open)
+            .unwrap_or(0);
         config.store(dir)
     }
     fn store(&self, dir: &Path) -> Result<()> {

@@ -19,6 +19,13 @@ pub(super) struct Library {
     fetching: usize,
 }
 
+impl Library {
+    pub(super) fn forget(&mut self, tag: Tag) {
+        self.totals.retain(|(t, _), _| *t != tag);
+        self.online.remove(&tag);
+    }
+}
+
 enum Edit {
     Create,
     Rename(Item),

@@ -87,7 +87,7 @@ impl Duplication {
     pub fn open(target: crate::sources::Target) -> Result<Self> {
         Self::start(target, false)
     }
-    /// Like `open`, for a glance at a window nobody is sharing.
+    /// Always use WGC here. The live stream may already own desktop duplication.
     pub fn peek(target: crate::sources::Target) -> Result<Self> {
         Self::start(target, true)
     }
@@ -95,7 +95,7 @@ impl Duplication {
         self.capture.as_ref().is_some_and(|c| c.outlined)
     }
     fn start(target: crate::sources::Target, quiet: bool) -> Result<Self> {
-        if target == crate::sources::Target::Primary {
+        if !quiet && target == crate::sources::Target::Primary {
             return Self::new();
         }
         let (mut device, mut context) = (None, None);
@@ -133,7 +133,7 @@ impl Duplication {
     }
     pub fn preview(&mut self) -> Result<Option<image::RgbaImage>> {
         let mut pixels = Vec::new();
-        let Some((w, h)) = self.read_into(&mut pixels, 65, true)? else {
+        let Some((w, h)) = self.read_into(&mut pixels, 120, true)? else {
             return Ok(None);
         };
         Ok(image::RgbaImage::from_raw(w, h, pixels))

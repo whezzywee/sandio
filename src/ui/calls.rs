@@ -1,6 +1,173 @@
 use super::*;
 use crate::spatial::{Mode, Spatial};
 
+#[derive(Default)]
+pub(super) struct LocalShare {
+    target: Option<crate::sources::Target>,
+    image: Option<Arc<RenderImage>>,
+    visible: Arc<std::sync::atomic::AtomicBool>,
+    clock: Rc<PreviewClock>,
+}
+
+#[derive(Default)]
+struct PreviewClock {
+    last: Cell<Option<Instant>>,
+    busy: Cell<bool>,
+}
+impl PreviewClock {
+    fn begin(&self, now: Instant) -> bool {
+        if self.busy.get()
+            || self
+                .last
+                .get()
+                .is_some_and(|at| now.duration_since(at) < Duration::from_millis(500))
+        {
+            return false;
+        }
+        self.last.set(Some(now));
+        self.busy.set(true);
+        true
+    }
+}
+
+impl LocalShare {
+    pub(super) fn prepare(&mut self, target: Option<crate::sources::Target>, cx: &mut Cx) {
+        self.visible.store(false, Ordering::Release);
+        if target != self.target {
+            if let Some(old) = self.image.take() {
+                cx.drop_image(old, None);
+            }
+            *self = Self {
+                target,
+                ..Default::default()
+            };
+        }
+    }
+}
+
+impl Room {
+    fn preview_request(
+        &self,
+        host: Arc<crate::screen::Host>,
+        cx: &mut Cx,
+    ) -> impl IntoElement + use<> {
+        let target = self.live_source.target;
+        let visible = self.local_share.visible.clone();
+        let clock = self.local_share.clock.clone();
+        let room = cx.entity().downgrade();
+        let allowed = self.modal.is_none();
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, w, cx| {
+                if !allowed
+                    || !w.is_visible()
+                    || !w.is_window_active()
+                    || !bounds.intersects(&w.content_mask().bounds)
+                {
+                    return;
+                }
+                visible.store(true, Ordering::Release);
+                if !clock.begin(Instant::now()) {
+                    return;
+                }
+                let demand = visible.clone();
+                let task = cx.background_executor().spawn(async move {
+                    let _runtime = crate::sources::Runtime::start();
+                    if !demand.load(Ordering::Acquire)
+                        || host.stop.load(Ordering::Acquire)
+                        || host.target() != target
+                    {
+                        return None;
+                    }
+                    crate::screen::thumbnail(target).map(|(image, _)| image)
+                });
+                cx.spawn(async move |cx| {
+                    let frame = task.await;
+                    clock.busy.set(false);
+                    if let Some(frame) = frame {
+                        let _ = room.update(cx, |v, cx| {
+                            if Arc::ptr_eq(&visible, &v.local_share.visible)
+                                && visible.load(Ordering::Acquire)
+                            {
+                                if let Some(old) = v.local_share.image.replace(frame) {
+                                    cx.drop_image(old, None);
+                                }
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .detach();
+            },
+        )
+        .absolute()
+        .inset_0()
+        .size_full()
+    }
+
+    fn share_tile(&self, host: Arc<crate::screen::Host>, active: bool, cx: &mut Cx) -> AnyElement {
+        let viewers = host.viewers().len();
+        let request = self.preview_request(host, cx);
+        let chip = || {
+            row()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded(px(8.))
+                .bg(rgb(BASE).opacity(0.87))
+        };
+        col()
+            .id("local-share")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .rounded(px(16.))
+            .bg(rgb(BASE))
+            .cursor_pointer()
+            .when_some(self.local_share.image.clone(), |d, image| {
+                d.child(stage::whole(image, px(16.)))
+            })
+            .child(request)
+            .when(!active, |d| {
+                d.child(
+                    col()
+                        .absolute()
+                        .inset_0()
+                        .items_center()
+                        .justify_center()
+                        .gap_1()
+                        .bg(rgb(BASE).opacity(0.91))
+                        .child(title("You’re still sharing", 16.))
+                        .child(text("This preview is paused to save power.", 13., GRAY)),
+                )
+            })
+            .child(stage::badge("LIVE", false).absolute().top_3().right_3())
+            .child(
+                row()
+                    .absolute()
+                    .left_3()
+                    .right_3()
+                    .bottom_3()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        chip().min_w_0().child(icon("screen", 16., INK)).child(
+                            text(self.config.name.clone(), 13., INK)
+                                .min_w_0()
+                                .truncate(),
+                        ),
+                    )
+                    .child(chip().flex_none().child(icon("eye", 16., INK)).child(text(
+                        viewers.to_string(),
+                        13.,
+                        INK,
+                    ))),
+            )
+            .on_click(cx.listener(|v, _, w, cx| v.show(Panel::Share, w, cx)))
+            .into_any_element()
+    }
+}
+
 /// A large round control with its name below it.
 fn control(
     id: &'static str,
@@ -183,11 +350,15 @@ impl Room {
                             v.show(Panel::Share, w, cx)
                         })
                         .flex_1()
+                        .min_w_0()
+                        .px_2()
                         .h(px(34.)),
                     )
                     .child(
                         button("hangup", "hangup", "Leave", RED, cx, Self::toggle_voice)
                             .flex_1()
+                            .min_w_0()
+                            .px_2()
                             .h(px(34.)),
                     ),
             )
@@ -463,7 +634,7 @@ impl Room {
             });
         self.enter_panel(("seat", key), div().size_full().child(tile))
     }
-    pub(super) fn call_stage(&self, cx: &mut Cx) -> Div {
+    pub(super) fn call_stage(&self, w: &Window, cx: &mut Cx) -> Div {
         let mut people = vec![(None, self.config.name.clone(), self.muted || self.deaf)];
         people.extend(
             self.members
@@ -488,17 +659,22 @@ impl Room {
             })
             .collect();
         let count = people.len() + ringing.len();
-        let columns = match count {
+        let share = self.local_share.target.and_then(|_| self.mesh.host());
+        let tiles = count + usize::from(share.is_some());
+        let columns = match tiles {
             1 => 1,
             2..=4 => 2,
             _ => 3,
         };
-        let rows = count.div_ceil(columns);
+        let rows = tiles.div_ceil(columns);
         let face = if rows == 1 { 104. } else { 68. };
         let mut seats: Vec<AnyElement> = people
             .into_iter()
             .map(|(id, name, muted)| self.seat(id, name, muted, face, cx))
             .collect();
+        if let Some(host) = share {
+            seats.insert(0, self.share_tile(host, w.is_window_active(), cx));
+        }
         for (id, name) in ringing {
             let portrait = self.avatar(Some(id), &name, face, false);
             seats.push(
@@ -1132,5 +1308,22 @@ impl Room {
                 .justify_center()
                 .child(self.enter_panel("incoming", card)),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, Instant, PreviewClock};
+    #[test]
+    fn preview_never_queues_or_catches_up() {
+        let clock = PreviewClock::default();
+        let now = Instant::now();
+        assert!(clock.begin(now));
+        assert!(!clock.begin(now + Duration::from_secs(1)));
+        clock.busy.set(false);
+        assert!(clock.begin(now + Duration::from_secs(1)));
+        clock.busy.set(false);
+        assert!(!clock.begin(now + Duration::from_millis(1499)));
+        assert!(clock.begin(now + Duration::from_millis(1500)));
     }
 }

@@ -452,7 +452,10 @@ impl Source {
         }
     }
     fn check(&self) -> io::Result<()> {
-        if !self.session.active() || self.mesh.generation() != self.generation {
+        // Chat pictures come over the live links of one room. Vault files don't.
+        let moved =
+            matches!(self.origin, Origin::Chat { .. }) && self.mesh.generation() != self.generation;
+        if !self.session.active() || moved {
             return Err(io::Error::other("Media closed"));
         }
         Ok(())
