@@ -74,14 +74,11 @@ Sandio.exe, Sandio-Peer.exe and their signed release record are exchanged. A pin
 
 Setup installs to %LOCALAPPDATA%\Programs\Sandio for the current Windows account. It adds Sandio to Start and offers a desktop shortcut. No administrator account, internet connection or separate runtime download is needed to install. The installer does not change firewall rules. Run setup again to update or repair the app. To uninstall, remove Sandio from Windows Settings under Apps. This leaves the profile, rooms, messages and received files under %LOCALAPPDATA%\Sandio intact.
 
-## Gaming overlay
+## Your own share
 
-While sharing, click **Stream details**. Drag the title strip over a windowed or borderless game. The overlay can appear in the shared desktop. With multiple viewers, click the name to switch between them. **F8** ends screen sharing. The overlay reports stream performance, not a game's rendering rate.
+Your own share shows as a tile in the call, with the number of viewers. Click it to switch or stop. The preview pauses while you use another window, and **Settings > Show what I'm sharing** turns it off. **F8** ends screen sharing from any window.
 
-- **Viewer FPS** counts new picture updates ready for the viewer UI each second. A still desktop sends very few frames.
-- **Latency** measures the smoothed round trip from queueing a frame until its processing acknowledgement, or the age of an older outstanding frame. This includes buffering and processing. It cannot measure the physical display.
-- **Mbps** measures received compressed video bytes per second in megabits. It excludes voice, audio and packet overhead.
-- **Dropped** counts updates merged or superseded on the viewer before UI pickup. **Skipped at source** counts capture opportunities skipped under backpressure or while waiting for a key frame. Counts reset on rewatch. A dash means no fresh sample.
+The line under the name shows the picture height, new pictures a second and the received megabits a second. A still desktop sends very few pictures.
 
 ## Chat media
 
