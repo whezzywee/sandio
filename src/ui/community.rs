@@ -208,11 +208,12 @@ impl Room {
     }
     /// This PC and everyone else who has the room open, however many devices they use.
     pub(super) fn online(&self) -> usize {
-        1 + self
-            .members
-            .keys()
-            .filter(|id| !self.mine(**id) && !self.beside_pc(**id))
-            .count()
+        1 + self.people(self.members.keys().filter(|id| !self.mine(**id)))
+    }
+    /// How many people these connections belong to.
+    pub(super) fn people<'a>(&self, ids: impl Iterator<Item = &'a PeerId>) -> usize {
+        let of = |id: PeerId| self.by_id(id).and_then(|m| peer_id(&m.key)).unwrap_or(id);
+        ids.map(|id| of(*id)).collect::<HashSet<_>>().len()
     }
     /// The same person's other connections.
     pub(super) fn siblings(&self, id: PeerId) -> Vec<PeerId> {

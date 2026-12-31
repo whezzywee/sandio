@@ -78,7 +78,7 @@ private fun Notice(modifier: Modifier) {
     val text = Sandio.notice ?: return
     LaunchedEffect(text) { delay(5000); if (Sandio.notice == text) Sandio.notice = null }
     Box(
-        modifier.safeDrawingPadding().padding(start = 16.dp, end = 16.dp, bottom = 76.dp).clip(RoundedCornerShape(12.dp))
+        modifier.safeDrawingPadding().padding(start = 16.dp, end = 16.dp, bottom = if (Sandio.voice != null) 152.dp else 76.dp).clip(RoundedCornerShape(12.dp))
             .background(Raised).clickable { Sandio.notice = null }.padding(16.dp, 12.dp)
     ) { Label(text, 14.sp, Ink) }
 }

@@ -160,6 +160,14 @@ class Net {
     this.beacons()
   }
 
+  // After sleep, retries may have run out and connections may be dead without notice.
+  search() {
+    for (const s of this.sessions.values()) s.conn.sendKeepAlive()
+    for (const room of this.rooms.values()) {
+      for (const d of room.discoveries) d.refresh().catch(() => {})
+    }
+  }
+
   // Call synchronously on every membership change, including local removal.
   refresh(id) {
     const room = this.rooms.get(id)

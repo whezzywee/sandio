@@ -209,6 +209,11 @@ impl Room {
             }
             let seq = line.seq;
             let name = self.author(line);
+            // Someone who is only here on their phone still has their picture.
+            let face = line.author.map(|a| match self.members.contains_key(&a) {
+                true => a,
+                false => self.holders(line).first().copied().unwrap_or(a),
+            });
             let body = line.data.body.clone();
             let status = match &line.delivery {
                 Some(d) if d.attempts >= 3 && d.at <= Instant::now() => Some(true),
@@ -223,7 +228,7 @@ impl Room {
                 .gap_3()
                 .py_2()
                 .child(div().id(("message-face", seq)).child(self.avatar(
-                    line.author,
+                    face,
                     &name,
                     38.,
                     self.talking.contains(&line.author),

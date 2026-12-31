@@ -226,3 +226,23 @@ test('linked devices on one local DHT', { timeout: 58000 }, async t => {
     t.alike(last(pc, 'room').bans, [friend.key])
   })
 })
+
+test('a linked phone approves someone while the PC is closed', { timeout: 30000 }, async t => {
+  const { bootstrap } = await testnet(3, t)
+  const room = saved()
+  const pc = await new Peer(t, bootstrap, room, 'Owner').create()
+  const friend = await join(pc, new Peer(t, bootstrap, room, 'Friend'))
+  const phone = await blank(t, bootstrap, room)
+  await link(pc, phone)
+  await until(() => phone.me, 'rooms on the phone')
+  await phone.send('room.active')
+  await until(() => phone.link(friend), 'live link')
+  pc.kept = pc.saved
+  await pc.engine.close()
+  const late = await join(phone, new Peer(t, bootstrap, room, 'Late'))
+  await until(() => friend.current.meta.members.length === 3, 'new member at the friend')
+  t.is(late.me.role, 'member')
+  await pc.start([pc.kept], bootstrap)
+  await phone.send('search')
+  await until(() => phone.link(pc) && late.link(pc), 'the PC is back')
+})

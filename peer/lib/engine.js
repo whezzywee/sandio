@@ -28,6 +28,8 @@ class Engine {
     switch (cmd.c) {
       case 'network':
         return this.net.network(cmd)
+      case 'search':
+        return this.net.search()
       case 'dial':
         if (!this.net.lan) throw new Error('LAN disabled')
         return this.net.lan.dial(cmd.addr)

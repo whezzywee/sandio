@@ -75,8 +75,10 @@ object Voice {
     @Volatile private var deafened = false
     val silent get() = quiet || deafened
 
+    private var count = 0; private var peak = 0.0
     fun receive(peer: String, data: ByteArray): Boolean? {
         val f = Mixer.decode(data) ?: return null
+        synchronized(this) { count++; peak = maxOf(peak, kotlin.math.sqrt(f.sumOf { it.toDouble() * it } / f.size)); if (count % 50 == 0) { android.util.Log.i("VoiceTest", "in $count from ${peer.take(6)} loudest ${peak.toInt()}"); peak = 0.0 } }
         if (!deafened) mixer.push(peer, f)
         return Mixer.loud(f)
     }
@@ -163,6 +165,7 @@ object Voice {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             val frame = ShortArray(Mixer.SAMPLES)
             var loudAt = 0L
+            var sent = 0L
             var speaking = false
             while (running) {
                 var n = 0
@@ -176,6 +179,8 @@ object Voice {
                 }
                 val here = channel
                 val now = System.nanoTime()
+                if (java.io.File(Sandio.testDir, "tone").exists()) for (i in frame.indices) frame[i] = (1600 * kotlin.math.sin((sent * 320 + i) * 2 * Math.PI * 440 / 16000)).toInt().toShort()
+                sent++
                 if (!silent && here != null) {
                     val packet = Mixer.encode(frame)
                     for (link in Sandio.links.values) if (link.voiceChannel == here) link.voice(packet)
@@ -197,9 +202,10 @@ object Voice {
         private fun play() {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             val frame = ShortArray(Mixer.SAMPLES)
+            var played = 0
             // The blocking write keeps the pace. Silence is written too, so the delay never grows.
             while (running) {
-                mixer.mix(frame)
+                if (mixer.mix(frame)) { played++; if (played % 50 == 0) android.util.Log.i("VoiceTest", "played $played") }
                 if (out.write(frame, 0, frame.size) < 0) break
             }
             runCatching { out.stop() }

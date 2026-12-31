@@ -180,7 +180,8 @@ Commands (`c`): `init {v:1,home,seed,name,port,lan,bootstrap?,relays?,rooms,acti
 `name {name}`, `dial {addr}`, `history {room,channel,before?,limit}`, `post {room,channel,id,body,media?}`,
 `edit {room,id,body}`, `delete {room,id}`, `channel.add|edit|remove`, `role {room,key,role}`,
 `remove {room,key,ban}`, `unban {room,key}`, `room.name {room,name}`, `invite.reset {room}`,
-`admit {link}` (sent by both sides, each when its own person approved), `link.close {link}`, `network {relays?,lan?}`, `quit`,
+`admit {link}` (sent by both sides, each when its own person approved), `link.close {link}`, `network {relays?,lan?}`,
+`search` (look for peers again now, e.g. when a phone's app is opened), `quit`,
 `device.invite {code}` (PC), `device.join {code,name}` (device), `device.answer {yes}`, `device.cancel`, `device.unlink {key?}`.
 
 Events (`e`): `ready {key}`,

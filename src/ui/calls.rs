@@ -975,10 +975,14 @@ impl Room {
                     )),
             )
         } else if !self.outgoing.is_empty() {
-            let label = if self.outgoing.len() == 1 {
-                self.who(*self.outgoing.iter().next().unwrap())
-            } else {
-                format!("{} people", self.outgoing.len())
+            let label = match self.people(self.outgoing.iter()) {
+                1 => self
+                    .outgoing
+                    .iter()
+                    .find_map(|id| self.by_id(*id))
+                    .map(|m| m.name.clone())
+                    .unwrap_or_else(|| self.who(*self.outgoing.iter().next().unwrap())),
+                n => format!("{n} people"),
             };
             bar.child(icon("phone", 18., GREEN))
                 .child(title(format!("Calling {label}…"), 14.).flex_1().truncate())

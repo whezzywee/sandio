@@ -485,7 +485,7 @@ impl Room {
                 .when(self.text_channel().is_some_and(|c| c.locked), |r| {
                     r.child(icon("lock", 15., GRAY))
                 })
-                .when(!self.members.is_empty(), |r| {
+                .when(self.online() > 1, |r| {
                     r.child(row().gap_1().ml_2().child(dot(GREEN)).child(text(
                         format!("{} online", self.online()),
                         12.,

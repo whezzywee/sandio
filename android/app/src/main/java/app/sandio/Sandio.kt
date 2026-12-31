@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.SystemClock
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Handler
@@ -78,6 +79,7 @@ object Sandio {
     val peers = mutableStateMapOf<String, Peer>()
     val requests = mutableStateListOf<Request>()
     val offers = mutableStateMapOf<Link, Control.Offer>()
+    val testDir get() = app.filesDir
     val transfers = mutableStateListOf<Transfer>()
     val faces = mutableStateMapOf<String, Int>()
     val avatars = mutableStateMapOf<String, Bitmap>()
@@ -157,9 +159,15 @@ object Sandio {
     private val wanted get() = !erasing && phase != Phase.Broken && phase != Phase.Starting &&
         if (store.owner == null) linking else visible || background || voice != null
 
+    private var searched = 0L
     fun show(on: Boolean) {
         visible = on
         if (on) Notices.clearMessages(app)
+        val now = SystemClock.elapsedRealtime()
+        if (on && connected && now - searched > 15_000) {
+            searched = now
+            command(cmd("search"))
+        }
         // Turning the phone or picking a photo is not leaving.
         if (on) update() else main.postDelayed(::update, 60_000)
     }
