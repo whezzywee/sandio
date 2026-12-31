@@ -22,7 +22,7 @@ function pair(mux, spec, start) {
   start()
 }
 
-// A person's own devices. The PC has a list, a linked device has an owner.
+// A person's own devices. The main one, a PC or a phone, has a list. A linked device has an owner.
 class Devices {
   constructor(app, { devices, owner = null }) {
     // An empty list still answers devices that were unlinked while they were offline.
@@ -74,15 +74,15 @@ class Devices {
     return Promise.all([...this.open.values()].map(s => s.offer()))
   }
 
-  async command({ c, code, name: display, yes, key: id }) {
+  async command({ c, code, name: display, yes, key: id, peer, auto }) {
     switch (c) {
       case 'device.invite':
-        if (this.owner) throw new Error('Link other devices from your PC')
+        if (this.owner) throw new Error('Link other devices from your main device')
         if (this.list.length >= LIMIT) throw new Error('Unlink a device first')
-        return this.start(code, this.app.name, false)
+        return this.start(code, this.app.name, false, peer, auto)
       case 'device.join':
         if (this.owner || this.list.length || this.app.rooms.size) throw new Error('Already in use')
-        return this.start(code, display, true)
+        return this.start(code, display, true, peer, auto)
       case 'device.answer':
         if (!this.pairing?.peer) throw new Error('Approval expired')
         return this.pairing.answer(yes === true)
@@ -95,10 +95,11 @@ class Devices {
     }
   }
 
-  start(code, display, device) {
-    if (!secret(code) || !name(display)) throw new Error('Invalid code')
+  start(code, display, device, expected = null, auto = false) {
+    if (!secret(code) || !name(display) || (expected !== null && !key(expected)) ||
+        expected === this.net.key) throw new Error('Invalid code')
     this.pairing?.end()
-    this.pairing = new Pairing(this, bytes(code), display, device)
+    this.pairing = new Pairing(this, bytes(code), display, device, expected, auto === true)
   }
 
   // Trust ends first. Whatever happens to the rest, this device gets no new rooms.
@@ -117,9 +118,9 @@ class Devices {
   }
 
   async leave() {
-    const pc = this.open.get(this.owner.key)
-    // The PC removes this device from every room. Without it, other members hear it from here.
-    if (pc) await pc.dismiss()
+    const main = this.open.get(this.owner.key)
+    // The main one removes this device from every room. Without it, other members hear it from here.
+    if (main) await main.dismiss()
     else for (const room of this.app.rooms.values()) if (room.me) await room.leave().catch(() => {})
     this.erase()
   }
@@ -138,17 +139,22 @@ class Devices {
   }
 }
 
-// One-time code, numbers on both screens, then a lasting link.
+// One-time code, numbers on both screens, then a lasting link. A scanned code also holds the
+// key of the device that shows it, and nobody else is accepted (expected). The device that
+// gives nothing away does not have to be asked (auto). The other one always asks its person.
 class Pairing {
-  constructor(devices, code, display, device) {
+  constructor(devices, code, display, device, expected, auto) {
     this.devices = devices
     this.net = devices.net
     this.name = display
     this.device = device
+    this.expected = expected
+    this.auto = auto
     this.psk = hash(code, 'sandio/link-psk/v1')
     this.topic = hash(code, 'sandio/link-topic/v1')
     this.timer = setTimeout(() => this.end(), 600000)
     this.net.join(PAIR, { inviteTopic: this.topic, join: s => this.listen(s) })
+    if (expected) this.net.seek(expected, true)
   }
 
   event(state, more) {
@@ -156,6 +162,7 @@ class Pairing {
   }
 
   listen({ conn, mux, peer, hold }) {
+    if (this.expected && this.expected !== peer) return
     const spec = { protocol: 'sandio/link/1', id: this.topic }
     pair(mux, spec, () => {
       if (this.ended || conn.destroying) return
@@ -185,6 +192,7 @@ class Pairing {
               this.channel = channel
               this.peer = { key: peer, name: msg.name }
               this.event('check', { name: msg.name, check: hex(proof.check) })
+              if (this.auto) this.answer(true)
             } else if (stage === 'approved') {
               this.remote = true
               stage = this.device ? 'welcome' : null
@@ -235,6 +243,7 @@ class Pairing {
     this.ended = true
     clearTimeout(this.timer)
     this.devices.pairing = null
+    if (this.expected) this.net.seek(this.expected, false)
     // The connection now belongs to the linked devices. Do not drop it with the code.
     this.net.leave(PAIR, linked)
     if (!linked) {
@@ -244,7 +253,7 @@ class Pairing {
   }
 }
 
-// Keeps the rooms on a linked device the same as on the PC.
+// Keeps the rooms on a linked device the same as on the main one.
 class Session {
   constructor(devices, conn, mux, peer) {
     this.devices = devices
@@ -320,7 +329,7 @@ class Session {
     }
   }
 
-  // On the PC: put this device's writer in the log.
+  // On the main device: put the other one's writer in the log.
   async writer({ id, key: community, writer, sig }) {
     const room = this.app.rooms.get(id)
     if (!room?.me || room.key !== community) return
@@ -332,7 +341,7 @@ class Session {
     if (has() && this.current()) json(this.channel, { t: 'added', id })
   }
 
-  // On the device: ask for what is missing, forget what the PC has left.
+  // On the linked device: ask for what is missing, forget what the main one has left.
   async rooms({ ids, rooms }) {
     const { app } = this
     if (!Array.isArray(ids) || !Array.isArray(rooms) || ids.length > 64 || rooms.length > 64 ||

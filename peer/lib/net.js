@@ -66,6 +66,7 @@ class Net {
     this.rooms = new Map()
     this.sessions = new Map()
     this.active = opts.active ?? null
+    this.viewed = null
     this.bind = bind
     this.lan = null
     this.swarm = null
@@ -160,6 +161,13 @@ class Net {
     this.beacons()
   }
 
+  // Goes straight to a device whose key is known, instead of only looking for its topic.
+  seek(peer, on) {
+    if (this.closed || !this.swarm) return
+    if (on) this.swarm.joinPeer(key(peer))
+    else this.swarm.leavePeer(key(peer))
+  }
+
   // After sleep, retries may have run out and connections may be dead without notice.
   search() {
     for (const s of this.sessions.values()) s.conn.sendKeepAlive()
@@ -206,6 +214,23 @@ class Net {
       s.link?.close()
       this.live(s)
     }
+  }
+
+  // Says who has Sandio open in a room that has no live links here.
+  watch(id) {
+    this.viewed = id
+    this.online = null
+    this.presence()
+  }
+
+  presence() {
+    if (this.viewed === null || this.closed) return
+    const room = this.rooms.get(this.viewed)
+    const peers = room ? [...this.sessions.values()].filter(s => s.authorized.has(room)).map(s => s.peer).sort() : []
+    const now = peers.join()
+    if (this.online === now) return
+    this.online = now
+    this.io.event({ e: 'online', room: this.viewed, peers })
   }
 
   accept(conn, path, info) {
@@ -283,6 +308,7 @@ class Net {
       }
       if (!s.authorized.size && !s.joining.size) return this.drop(s)
       this.live(s)
+      this.presence()
     } catch {
       this.drop(s)
     }
@@ -326,6 +352,7 @@ class Net {
     clearTimeout(s.timeout)
     if (this.sessions.get(s.peer) !== s) return
     this.sessions.delete(s.peer)
+    this.presence()
     if (this.closed || !this.swarm || s.route !== 'lan') return
     // A LAN upgrade may have cancelled the swarm's normal retry.
     for (const room of s.authorized) {

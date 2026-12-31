@@ -169,8 +169,9 @@ async function page(view, channel, before, limit = 50) {
 }
 
 async function tails(room, view, channels) {
+  const { net } = room.app
   for (const { id, kind } of channels) {
-    if (kind !== 'text' || room.closed || room.app.net.active !== room.id) continue
+    if (kind !== 'text' || room.closed || (net.active !== room.id && net.viewed !== room.id)) continue
     const { items, order, more } = await page(view, id)
     const prev = room.tails.get(id)
     const next = new Map(items.map(m => [m.id, JSON.stringify(m)]))

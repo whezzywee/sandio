@@ -3,6 +3,7 @@ const { hex, key, name, secret, rank, devices, person, writerOf } = require('./r
 const { read, open, append, page, bans, tails } = require('./rooms')
 const { listen, topics, replicate } = require('./join')
 const Devices = require('./devices')
+const Looks = require('./looks')
 
 function code(value) {
   if (secret(value)) return value
@@ -84,6 +85,7 @@ class Room {
       memberTopic: topic.memberTopic, inviteTopic: topic.inviteTopic,
       members: () => this.meta?.members.flatMap(devices) || [],
       replicate: (conn, mux, peer) => {
+        this.looks.attach(conn, mux)
         return replicate(this.base, conn, mux, writerOf(this.meta, peer))
       },
       join: session => listen(this, session),
@@ -115,6 +117,7 @@ class Room {
     } else {
       this.app.net.refresh(this.id)
     }
+    this.looks?.refresh()
     if (rank(this.me?.role) < 1) {
       for (const join of this.joins.values()) if (join.host) join.close()
     }
@@ -149,6 +152,8 @@ class Room {
     this.pending = null
     this.tails.clear()
     this.me = null
+    this.looks?.close()
+    this.looks = new Looks(this)
     this.refresh(meta)
     base.on('update', () => {
       if (!this.closed && this.base === base) this.publish()
@@ -264,9 +269,10 @@ class Room {
     }
   }
 
-  async close() {
+  async close(forget) {
     this.closed = true
     this.cancel?.()
+    this.looks?.close(forget)
     this.app.net.leave(this.id)
     for (const join of this.joins.values()) join.close()
     await this.loading?.catch(() => {})
@@ -321,7 +327,7 @@ class Community {
     const r = this.rooms.get(id)
     if (!r) return
     this.rooms.delete(id)
-    await r.close()
+    await r.close(true)
     this.share()
   }
 
@@ -355,17 +361,19 @@ class Community {
       }
       return
     }
-    if (c === 'room.active') {
+    if (c === 'room.active' || c === 'room.view') {
       if (room !== null && !r) throw new Error('Unknown room')
-      this.net.activate(id ?? null)
+      // A viewed room shows its messages while the active one keeps the live links.
+      if (c === 'room.active') this.net.activate(id ?? null)
+      else this.net.watch(id ?? null)
       if (!r) return
-      for (const join of r.joins.values()) join.activate()
+      if (c === 'room.active') for (const join of r.joins.values()) join.activate()
       r.tails.clear()
       if (r.me) await r.publish()
       return
     }
     if (this.devices.owner && ['room.add', 'room.create', 'room.upgrade', 'room.leave'].includes(c)) {
-      throw new Error('Add and leave rooms on your PC')
+      throw new Error('Add and leave rooms on your main device')
     }
     const saved = typeof room === 'string' ? { ...cmd, id } : room
     if (c === 'room.add') return this.add(saved, false)
@@ -375,6 +383,10 @@ class Community {
       return this.add(saved, c === 'room.upgrade', cmd.name)
     }
     if (!r) throw new Error('Unknown room')
+    if (c === 'look') {
+      if (!r.looks) throw new Error('Not a member')
+      return r.looks.set(cmd.kind, cmd.data)
+    }
     if (c === 'room.leave') {
       const alone = r.meta?.members.length === 1
       if (r.me?.role === 'owner' && !alone) throw new Error('Make someone else the owner first')
@@ -383,7 +395,7 @@ class Community {
       this.known.delete(id)
       // Closing the room also closes connections, so tell linked devices first.
       await this.devices.changed()
-      await r.close()
+      await r.close(true)
       return
     }
     if (c === 'history') {
