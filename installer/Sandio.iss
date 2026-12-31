@@ -34,9 +34,9 @@ SetupLogging=no
 [Messages]
 WizardSelectTasks=Install Sandio
 SelectTasksDesc=Chat, talk and share on your local network or over the internet.
-SelectTasksLabel2=Sandio will be available from the Start menu for your Windows account. No account is needed.
+SelectTasksLabel2=Sandio will be available from the Start menu for your Windows account.
 FinishedHeadingLabel=Sandio is ready
-FinishedLabel=Close any older copy of Sandio before opening this one.%n%nAlready have a room? Your rooms stay saved. Update everyone, then choose Upgrade room on one PC. Known PCs join it automatically.
+FinishedLabel=Your rooms, messages and settings stay as they are.%n%nVaults need this version on every PC and phone in the room, so ask your friends to update too.
 
 [Tasks]
 Name: "desktopicon"; Description: "Add a desktop shortcut"
