@@ -553,11 +553,12 @@ object Sandio {
             }
         }
     }
-    fun sendFile(uri: Uri) {
+    /** To this person's own PC, or to everyone else who has the room open. */
+    fun sendFile(uri: Uri, own: Boolean) {
         val (raw, size) = Shared.nameOf(app, uri)
-        val to = peers.keys.filter { !isMine(it) }.mapNotNull { links[it] }
+        val to = peers.keys.filter { isMine(it) == own }.mapNotNull { links[it] }
         if (size <= 0) { notice = "This file can’t be read."; return }
-        if (to.isEmpty()) { notice = "Nobody is here to receive it."; return }
+        if (to.isEmpty()) { notice = if (own) "Your PC isn’t here now." else "Nobody is here to receive it."; return }
         val name = repairName(raw, "File")
         to.forEach { l -> l.sendFile(name, size) { requireNotNull(app.contentResolver.openInputStream(uri)) } }
     }

@@ -1,5 +1,8 @@
 package app.sandio
 
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -260,8 +263,12 @@ private fun Banners(open: (Page) -> Unit) {
     for (t in Sandio.transfers.toList()) Banner {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Label("${if (t.sending) "Sending" else "Receiving"} ${t.name}", 13.sp, Ink, lines = 1)
-                LinearProgressIndicator({ t.progress }, Modifier.fillMaxWidth().padding(top = 8.dp), Blue, Raised)
+                Label(when {
+                    !t.sending -> "Receiving ${t.name}"
+                    t.progress <= 0f -> "Waiting for ${if (Sandio.isMine(t.link.peer)) "your PC" else who(t.link.peer)} to accept ${t.name}"
+                    else -> "Sending ${t.name}"
+                }, 13.sp, Ink, lines = 1)
+                LinearProgressIndicator({ t.progress }, Modifier.fillMaxWidth().padding(top = 8.dp), Blue, Raised, drawStopIndicator = {})
             }
             Tap("close", "Cancel transfer") { t.link.cancelTransfer(t.sending) }
         }
@@ -562,6 +569,7 @@ private fun Actions(room: Room, m: Message, close: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Composer(room: Room) {
     val channel = room.channels.firstOrNull { it.id == Sandio.channel } ?: return
@@ -573,7 +581,17 @@ private fun Composer(room: Room) {
     var attach by remember { mutableStateOf(false) }
     var edited by remember { mutableStateOf(TextFieldValue("")) }
     val change = editing
-    LaunchedEffect(change?.id) { change?.let { edited = TextFieldValue(it.body, TextRange(it.body.length)) } }
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(change?.id) {
+        change?.let {
+            edited = TextFieldValue(it.body, TextRange(it.body.length))
+            delay(300) // The menu has to close before the keyboard can open.
+            focus.requestFocus()
+            keyboard?.show()
+        }
+    }
+    BackHandler(change != null || attach) { editing = null; attach = false }
     LaunchedEffect(key) { editing = null }
     val text = if (change != null) edited else drafts[key] ?: TextFieldValue("")
     val picture = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -582,25 +600,29 @@ private fun Composer(room: Room) {
             drafts.remove(key)
         }
     }
-    val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) Sandio.sendFile(it) }
+    var own by rememberSaveable { mutableStateOf(false) }
+    val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) Sandio.sendFile(it, own) }
     Column {
         if (change != null) Row(Modifier.padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Label("Editing your message", 13.sp, Lilac, Modifier.weight(1f))
             Tap("close", "Stop editing") { editing = null }
         }
-        if (attach && change == null) Row(Modifier.padding(10.dp, 4.dp), Arrangement.spacedBy(8.dp)) {
+        if (attach && change == null) FlowRow(Modifier.padding(10.dp, 4.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
             Push("Picture or video", icon = "attach") {
                 attach = false
                 picture.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
             }
-            Push("File to everyone here", icon = "file") { attach = false; file.launch(arrayOf("*/*")) }
+            if (Sandio.peers.keys.any(Sandio::isMine)) {
+                Push("File to my PC", icon = "file") { attach = false; own = true; file.launch(arrayOf("*/*")) }
+            }
+            Push("File to everyone here", icon = "file") { attach = false; own = false; file.launch(arrayOf("*/*")) }
         }
         Row(Modifier.padding(6.dp), verticalAlignment = Alignment.Bottom) {
             if (change == null) Tap("plus", if (attach) "Close attachments" else "Attach", color = Gray) { attach = !attach }
             androidx.compose.foundation.text.BasicTextField(
                 text, { v ->
                     if (v.text.toByteArray().size <= 8192) { if (change != null) edited = v else drafts[key] = v }
-                }, Modifier.weight(1f).semantics { contentDescription = "Message" }, textStyle = TextStyle(Ink, 16.sp), maxLines = 6,
+                }, Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = "Message" }, textStyle = TextStyle(Ink, 16.sp), maxLines = 6,
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(Lilac),
                 keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences)
             ) { field ->
