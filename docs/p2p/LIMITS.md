@@ -1,0 +1,74 @@
+# Limits
+
+## What Sandio depends on
+
+| Needed for | Dependency | Run by | Without it |
+|---|---|---|---|
+| Finding people over the internet | Public HyperDHT bootstrap nodes and other DHT users | Holepunch and the public | Same-network rooms still work |
+| Connecting | Each other's PCs being on at the same time | You | Messages wait until two members overlap |
+| Difficult networks | A relay | Someone you choose | Those two people cannot connect directly |
+
+There is no Sandio account, server, database or storage.
+
+## Connections
+
+What to expect, read from the source of the installed HyperDHT 6.37.0. It has **not** been measured on real routers.
+
+| One side | Other side | Result |
+|---|---|---|
+| Normal home router | Normal home router | Direct |
+| Normal home router | Mobile, carrier-shared or company network that changes ports | Direct, slower to connect |
+| Network that changes ports | Network that changes ports | Needs a relay |
+| Network that blocks UDP | Any | No internet connection. Same-network rooms still work |
+
+- **Sandio does not include a relay.** It accepts relay keys in the connection settings, and a relay is only
+  tried after a direct attempt fails. Someone would have to run a separate program built on Holepunch's
+  `blind-relay` library, on a PC with an open UDP port. This has not been tested end to end.
+- Chat can still arrive through another member both people can reach. Voice, screen sharing and full files
+  need a connection between the two people.
+- At most 64 people can be connected at once. A room can have 256 members and 50 channels.
+- Group voice and screen sharing upload one copy per listener or viewer, so your upload speed sets the limit.
+
+## History and files
+
+- A new message only spreads while at least one member who has it is online with someone who does not.
+- Full pictures, videos and files need the sender online. After the sender restarts Sandio they show
+  **No longer shared**, and only the small preview remains.
+- Messages that arrived while Sandio was closed are not marked unread at the next start.
+- Deleting a message hides its text in the app. The original entry stays in everyone's encrypted log.
+- Leaving a room keeps its encrypted log on your PC.
+- The log only grows. Reopening a room with 2,000 messages took about 0.2 seconds on the test PC.
+
+## Owners and admins
+
+- The approver must have that room open. If no moderator, admin or owner is online, nobody new can join.
+- If the owner loses their PC, nobody can take over. Hand ownership over before replacing a PC, because each
+  PC is its own identity and there is no account to restore.
+- The owner and admins confirm the order of the log. More than half of them have to come online for that. When
+  a room has an owner and one admin, that means both. If the owner bans that only admin, new entries are
+  never confirmed again. The room keeps working and stays quick (0.3 instead of 0.2 seconds to reopen 2,000
+  messages), but the order of messages written at the same moment on different PCs may still shift.
+- Do not restore an old copy of the `communities` folder. It makes your PC contradict what it already
+  sent, and others may then ignore your messages.
+
+## Platform
+
+- Windows 10 or 11, x64 only.
+- Only one copy of Sandio can use local discovery on a PC. A second copy needs its own `--home` and `--port`.
+- VPN adapters are skipped for local discovery. Internet connections may still use them.
+
+## Tested and not tested
+
+Tested on one Windows PC. "Real app" means the finished program with separate profiles.
+
+| Feature | Automated | Real app | Two real networks |
+|---|---|---|---|
+| Create, join, approve, upgrade from 0.10 | Yes | Yes, found through the public DHT | **No** |
+| Chat, edit, delete, channels, roles, bans | Yes | Yes | **No** |
+| Offline messages, restart, reconnect | Yes | Yes | **No** |
+| Pictures and files | Yes | Pictures | **No** |
+| Screen sharing | Yes | Yes, one viewer | **No** |
+| Voice | Packets delivered | Joining only. Nobody has listened to it | **No** |
+| Same network, two PCs | Loopback only | **No** | Does not apply |
+| Relay | Settings only | **No** | **No** |
+| 0.11 installer and signed package | Update logic only | **No** | Does not apply |

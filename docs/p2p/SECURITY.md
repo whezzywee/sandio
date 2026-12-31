@@ -1,0 +1,66 @@
+# Security
+
+Reviewed 2026-12-31 against the 0.11 code by reading the network code and attacking test rooms.
+This was a review by the AI that did much of the work, not an independent audit.
+
+## What protects a room
+
+| Protection | How |
+|---|---|
+| Nobody in between can read or change traffic | Every connection is encrypted and tied to both device keys (Noise). Relays only see encrypted data. |
+| The code alone is not enough to get in | A moderator, admin or the owner must approve each newcomer after comparing numbers. |
+| Roles are enforced | Every PC checks every entry in the log against the same rules. The author is the feed's owner, never a name in the message. |
+| Removed people lose access | Members drop their connection and stop sharing the log with them at once. |
+| History on disk is encrypted | The room key is stored in settings protected by Windows for your account. |
+| Remote control needs your consent | Only the viewer you allow can control, on the regular desktop only. F8 stops it. |
+| Received files are contained | Names are checked, existing files are never replaced, and Windows marks them as downloaded. |
+| Updates are signed | Both programs must match a signature made with the release key. |
+
+## What others can see
+
+- **Anyone with the room code** can find the internet addresses and device keys of members who are online,
+  and can ask to join. They cannot read messages.
+- **Members** see each other's internet addresses, as in any direct connection.
+- **HyperDHT nodes** see that some address uses an opaque topic, not the room's name or contents.
+- **Anyone who connects to your PC** can see opaque ids for your other rooms. With such an id they can find
+  who is online there, but not enter or read anything.
+- **People on your local network** can see that you use Sandio and an opaque id per room.
+- **Someone using your Windows account** can read everything Sandio can.
+
+## Found and fixed in this review
+
+| Problem | Effect | Fix |
+|---|---|---|
+| The approval numbers came straight from the connection's handshake | Someone holding the code could sit between two people and search for a pair of handshakes with equal numbers. At the measured hashing speed that takes about a second, so comparing numbers would not have caught them | Both sides now commit to a random value before showing it, so there is nothing to search |
+| One specially made log entry from a member ended the engine with an error | Every member's engine would stop, and stop again after each restart, for all their rooms | The faulty member's feed is ignored from that entry on. The room works and they can be banned |
+
+Both have permanent tests in [community.test.js](../../peer/test/community.test.js). The first problem was
+calculated from the design. The second was reproduced: the old engine stopped, the fixed one did not.
+
+## Attacks tried that did no harm
+
+- Undecodable, empty, random, very deeply nested or wrongly typed log entries, and a future format version
+- Entries pointing at feeds that do not exist, impossible batch sizes, and false confirmations from an admin
+- 24 rounds of random data from a stranger who knows the code
+- A wrong code, a random value that differs from the one committed to, and ordinary members trying to admit people or change roles
+
+## Known and accepted
+
+| Risk | Who could do it | What to do |
+|---|---|---|
+| Filling the 64 connection slots or the approval list, so others cannot join | Anyone with the code | Reset the invite |
+| Rejoining after a ban with a new device key | A banned person who has the code | Reset the invite after a ban. They still need approval |
+| Making the log very large | A member | Ban them. The log does not shrink |
+| Hiding a message by reusing its id with an older-looking entry. Found by reading, not reproduced | A member with a modified app | Ban them. They cannot fake who wrote a message |
+| Claiming a false time on their own message | A member with a modified app | Order in the room does not depend on it |
+| Keeping what they already received | A removed member | Nothing can take it back. The room key does not change after a removal |
+| Stopping the log from being confirmed, see [LIMITS.md](LIMITS.md) | An admin | Only make people you trust admins |
+| Copying a member's name or picture | A member | Check the role and the member list |
+
+## If something goes wrong
+
+- **The code leaked:** open **Invite people** and choose **Reset invite code**.
+- **Someone unwanted joined:** remove and ban them, then reset the invite.
+- **A PC was stolen:** ban that device from every room and reset the invites. If it was the owner's PC, its
+  role cannot be taken away, so start a new room.
+- **The release key leaked:** stop using updates from other members and install a build with a new key.
