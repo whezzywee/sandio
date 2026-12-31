@@ -61,6 +61,7 @@ object Screen {
     fun close() {
         val link = watching ?: return
         watching = null
+        Sandio.main.post { Sandio.attach() }
         link.tell(Control.packet("Watch", false))
         viewer?.stop()
         viewer = null

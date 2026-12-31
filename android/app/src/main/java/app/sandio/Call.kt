@@ -91,7 +91,9 @@ fun VoiceBar(room: Room?, open: () -> Unit) {
         ) {
             Bars()
             Column(Modifier.weight(1f)) {
-                Title(room?.channels?.firstOrNull { it.id == id }?.name ?: "Voice", 14.sp, lines = 1)
+                val place = if (Sandio.apart) "Return to ${room?.name ?: "call"}"
+                    else room?.channels?.firstOrNull { it.id == id }?.name ?: "Voice"
+                Title(place, 14.sp, lines = 1)
                 val speaking = others.filter { it.speaking }.map { who(it.key) } + if (Sandio.talking) listOf("You") else emptyList()
                 Label(
                     if (speaking.isNotEmpty()) speaking.distinct().joinToString(", ") + if (speaking.distinct() == listOf("You")) " are speaking" else " speaking"

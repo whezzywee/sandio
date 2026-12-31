@@ -80,7 +80,20 @@ class Store(private val app: Context) {
     val seed: String get() = state.getString("seed")
     val old: ByteArray get() = state.getString("old").unhex(32)!!
     val owner: JSONObject? get() = state.optJSONObject("owner")
+    // A new phone has neither field. Even an empty list identifies a main device.
+    var devices: JSONArray?
+        get() = state.optJSONArray("devices")
+        set(value) { state.put("devices", value) }
     val rooms: JSONArray get() = state.optJSONArray("rooms") ?: JSONArray()
+    fun room(id: String): JSONObject? {
+        val list = rooms
+        for (i in 0 until list.length()) {
+            val room = list.getJSONObject(i)
+            if (room.optString("id") == id) return room
+        }
+        return null
+    }
+
     var name: String
         get() = state.optString("name")
         set(v) { state.put("name", v) }
@@ -91,4 +104,17 @@ class Store(private val app: Context) {
         get() = state.optBoolean("background", true)
         set(v) { state.put("background", v) }
     val blocked: JSONArray get() = state.optJSONArray("blocked") ?: JSONArray().also { state.put("blocked", it) }
+}
+
+/** Keep the original secret and last good keys through invite changes and failed opens. */
+fun updateRoom(saved: JSONObject, event: JSONObject): Boolean {
+    if (event.optString("state") != "open" || saved.optString("id") != event.optString("room")) return false
+    val key = event.optString("key").takeIf { it.unhex(32) != null } ?: return false
+    val enc = event.optString("enc").takeIf { it.unhex(32) != null } ?: return false
+    val name = cleanName(event.optString("name"), "Home")
+    val invite = event.optString("invite").takeIf { it.unhex(10) != null }
+    if (!saved.optBoolean("joining") && saved.optString("name") == name &&
+        saved.optString("key") == key && saved.optString("enc") == enc && (saved.opt("invite") as? String) == invite) return false
+    saved.put("name", name).put("key", key).put("enc", enc).put("joining", false).put("invite", invite)
+    return true
 }

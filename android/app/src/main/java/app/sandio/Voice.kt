@@ -61,6 +61,8 @@ class Mixer {
 object Voice {
     private const val RATE = 16000
     private val mixer = Mixer()
+    @Volatile var room: String? = null
+        private set
     @Volatile var channel: String? = null
         private set
     @Volatile private var session: Session? = null
@@ -83,18 +85,20 @@ object Voice {
     fun remove(peer: String) = mixer.remove(peer)
 
     /** Needs the microphone permission. Returns false when the phone's sound is not available. */
-    fun join(app: Context, to: String): Boolean {
-        if (channel == to) return true
+    fun join(app: Context, inRoom: String, to: String): Boolean {
+        if (channel == to && room == inRoom) return true
         mixer.clear()
         if (session == null) {
             session = try { Session(app).also { it.start() } } catch (_: Exception) { return false }
         }
+        room = inRoom
         channel = to
         return true
     }
 
     fun leave() {
         channel = null
+        room = null
         session?.stop()
         session = null
         mixer.clear()
@@ -178,7 +182,7 @@ object Voice {
                 val now = System.nanoTime()
                 if (!silent && here != null) {
                     val packet = Mixer.encode(frame)
-                    for (link in Sandio.links.values) if (link.voiceChannel == here) link.voice(packet)
+                    for (link in Sandio.links.values) if (link.room == room && link.voiceChannel == here) link.voice(packet)
                     if (Mixer.loud(frame)) loudAt = now
                 }
                 val on = !silent && loudAt != 0L && now - loudAt < 350_000_000

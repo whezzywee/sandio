@@ -212,6 +212,7 @@ fun RoomTile(name: String, id: String, size: Dp) {
     val (a, b) = hues[(id.take(2).toIntOrNull(16) ?: 0) % hues.size]
     Box(Modifier.size(size).background(Brush.linearGradient(listOf(Color(a), Color(b))), RoundedCornerShape(size / 3)), Alignment.Center) {
         Title(name.trim().take(1).uppercase(), (size.value * 0.42f).sp, color = Color.White)
+        RoomPicture(id, false, Modifier.matchParentSize().clip(RoundedCornerShape(size / 3)))
     }
 }
 
@@ -250,7 +251,7 @@ val Grouped = VisualTransformation { text ->
 fun Avatar(id: String?, size: Dp, speaking: Boolean = false, dim: Boolean = false) {
     val key = id ?: "me"
     val mine = id == null || Sandio.room?.me == id
-    val img = Sandio.avatars[key] ?: if (mine) Sandio.avatars["me"] else null
+    val img = if (mine) Sandio.avatars["me"] else Sandio.avatars[key]
     val glow by animateFloatAsState(if (speaking) 1f else 0f, spring(0.6f, 400f), label = "speaking")
     val m = Modifier.size(size).drawBehind {
         if (glow > 0.01f) {

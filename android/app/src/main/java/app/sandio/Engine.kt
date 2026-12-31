@@ -7,6 +7,7 @@ import java.io.DataInputStream
 import java.io.File
 import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -18,6 +19,7 @@ class Engine(private val app: Context, private val events: (Engine, JSONObject) 
     private val out = LinkedBlockingQueue<ByteArray>(1024)
     private val serial = AtomicInteger()
     private val replies = ConcurrentHashMap<Int, (JSONObject) -> Unit>()
+    private val waiting = ConcurrentHashMap.newKeySet<CompletableFuture<JSONObject>>()
     private val links = HashMap<Int, Link>()
     private lateinit var process: Process
     @Volatile var stopped = false
@@ -66,6 +68,8 @@ class Engine(private val app: Context, private val events: (Engine, JSONObject) 
         } catch (e: Exception) {
             if (!stopped) Log.w(TAG, "Engine connection ended: ${e.javaClass.simpleName}")
         }
+        stopped = true
+        waiting.forEach { it.cancel(false) }
         links.values.toList().forEach(Link::disconnect)
         links.clear()
         process.destroy()
@@ -89,9 +93,24 @@ class Engine(private val app: Context, private val events: (Engine, JSONObject) 
     fun command(o: JSONObject, reply: ((JSONObject) -> Unit)? = null) {
         val n = serial.incrementAndGet()
         if (reply != null) replies[n] = reply
-        val sent = !stopped && send(frame(0, null, o.put("n", n).toString().toByteArray()), 6000)
+        val sent = try {
+            !stopped && send(frame(0, null, o.put("n", n).toString().toByteArray()), 6000)
+        } catch (_: InterruptedException) { false }
         if (!sent && reply != null && replies.remove(n) != null) {
             reply(JSONObject().put("ok", false).put("error", "Sandio isn’t connected"))
+        }
+    }
+
+    /** Only for worker threads. A read may wait for a device to come online. */
+    fun request(o: JSONObject): JSONObject {
+        val answer = CompletableFuture<JSONObject>()
+        waiting.add(answer)
+        try {
+            command(o) { answer.complete(it) }
+            return answer.get(45, TimeUnit.SECONDS).also { check(it.optBoolean("ok")) }
+        } finally {
+            waiting.remove(answer)
+            replies.remove(o.optInt("n"))
         }
     }
 

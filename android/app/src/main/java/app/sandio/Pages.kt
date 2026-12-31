@@ -2,6 +2,7 @@ package app.sandio
 
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.graphics.SurfaceTexture
 import android.graphics.drawable.AnimatedImageDrawable
@@ -89,7 +90,7 @@ private fun Zoom(tap: () -> Unit, grown: (Boolean) -> Unit = {}, content: @Compo
 }
 
 @Composable
-private fun Fullscreen(awake: Boolean) {
+internal fun Fullscreen(awake: Boolean) {
     val activity = LocalActivity.current ?: return
     DisposableEffect(Unit) {
         activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
@@ -226,33 +227,41 @@ fun Viewer(first: Media, close: () -> Unit) {
 }
 
 @Composable
-private fun MediaView(room: String, media: Media, author: String, active: Boolean, tap: () -> Unit, grown: (Boolean) -> Unit, got: (File) -> Unit) {
+internal fun MediaView(
+    room: String, media: Media, author: String, active: Boolean, tap: () -> Unit,
+    grown: (Boolean) -> Unit = {}, source: VaultReader? = null, preview: Bitmap? = null, got: (File) -> Unit = {}
+) {
     val app = LocalContext.current
     var progress by remember { mutableFloatStateOf(0f) }
     var file by remember { mutableStateOf<File?>(null) }
     var picture by remember { mutableStateOf<Drawable?>(null) }
     var failed by remember { mutableStateOf(false) }
-    DisposableEffect(media.id) {
-        val f = Fetcher(room, media) { Sandio.holders(author) }
-        Sandio.work.execute {
-            val data = runCatching { f.load(app.applicationContext) { p -> Sandio.main.post { progress = p } } }.getOrNull()
-            val img = if (data == null || media.kind == Kind.Video) null else runCatching {
-                ImageDecoder.decodeDrawable(ImageDecoder.createSource(data)) { d, info, _ ->
+    val stream = source != null && media.kind == Kind.Video
+    DisposableEffect(media.id, source) {
+        val f = if (source == null) Fetcher(room, media) { Sandio.holders(author) } else null
+        val task = if (stream) null else Sandio.work.submit {
+            fun report(p: Float) { Sandio.main.post { progress = p } }
+            val data = runCatching { f?.load(app.applicationContext, ::report) }.getOrNull()
+            val img = if (media.kind == Kind.Video) null else runCatching {
+                val encoded = if (source != null) streamPicture(source, ::report)
+                    else ImageDecoder.createSource(requireNotNull(data))
+                ImageDecoder.decodeDrawable(encoded) { d, info, _ ->
+                    if (source != null) checkPicture(info)
                     val scale = 2560f / maxOf(info.size.width, info.size.height)
                     if (scale < 1) d.setTargetSize(maxOf(1, (info.size.width * scale).toInt()), maxOf(1, (info.size.height * scale).toInt()))
                 }
             }.getOrNull()
             Sandio.main.post {
-                if (f.cancelled) return@post
+                if (f?.cancelled == true) return@post
                 file = data
                 if (data != null) got(data)
                 picture = img
-                failed = data == null || (img == null && media.kind != Kind.Video)
+                failed = if (media.kind == Kind.Video) data == null else img == null
             }
         }
-        onDispose { f.cancelled = true }
+        onDispose { f?.cancelled = true; task?.cancel(true) }
     }
-    val before = Stills.ready["$room-${media.id}"] ?: remember(media.id) { if (media.poster.isEmpty()) null else previewOf(media.poster, 320) }
+    val before = preview ?: Stills.ready["$room-${media.id}"] ?: remember(media.id) { if (media.poster.isEmpty()) null else previewOf(media.poster, 320) }
     Box(Modifier.fillMaxSize()) {
         val f = file
         val still = @Composable {
@@ -265,6 +274,7 @@ private fun MediaView(room: String, media: Media, author: String, active: Boolea
                     (picture as? AnimatedImageDrawable)?.start()
                 }
             }
+            stream && active && !failed -> StreamVideo(source, tap) { failed = true }
             f != null && media.kind == Kind.Video && active && !failed -> AndroidView({ c ->
                 VideoView(c).apply {
                     setMediaController(MediaController(c).also { it.setAnchorView(this) })
@@ -279,7 +289,8 @@ private fun MediaView(room: String, media: Media, author: String, active: Boolea
                     Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(24.dp, 64.dp).background(Color(0xdd14141b), RoundedCornerShape(24.dp)).padding(18.dp, 12.dp),
                     Arrangement.spacedBy(11.dp), Alignment.CenterVertically
                 ) {
-                    if (failed) Label("The full ${if (media.kind == Kind.Video) "video" else "picture"} is on the sender’s device. Try again when they’re online.", 14.sp, Ink)
+                    if (failed && source != null) Label("Couldn’t open this file. Try again when someone with a copy is online, or save it to your phone.", 14.sp, Ink)
+                    else if (failed) Label("The full ${if (media.kind == Kind.Video) "video" else "picture"} is on the sender’s device. Try again when they’re online.", 14.sp, Ink)
                     else {
                         CircularProgressIndicator({ progress }, Modifier.size(20.dp), Accent, 2.5.dp, Raised)
                         Label("Getting the full ${if (media.kind == Kind.Video) "video" else "picture"}, ${pretty(media.size)}", 14.sp, Ink)
@@ -335,7 +346,7 @@ private fun Info(icon: String, name: String, hint: String, action: String, color
 }
 
 @Composable
-fun You() {
+fun You(signIn: () -> Unit) {
     var sure by remember { mutableStateOf(false) }
     var stored by remember { mutableLongStateOf(-1L) }
     var blocked by remember { mutableIntStateOf(Sandio.blockedCount) }
@@ -349,12 +360,13 @@ fun You() {
         Column(Modifier.padding(16.dp, 8.dp).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)), Arrangement.spacedBy(10.dp)) {
             Column(Modifier.padding(8.dp, 0.dp, 8.dp, 8.dp)) {
                 Title(Sandio.name, 28.sp, lines = 1)
-                Label("Change your name and picture on your PC.", 14.sp)
+                if (!Sandio.primary) Label("Change your name and picture on your main device.", 14.sp)
             }
+            if (Sandio.primary) Account(signIn)
             Option("wifi", "Stay connected", "For notifications while Sandio is closed. There’s no server that could wake your phone, so it uses some battery.", Sandio.background) { Sandio.keepRunning(it) }
             if (stored > 0) Info("image", "Pictures you sent", "${pretty(stored)} on this phone. Friends get the full picture from here. If you clear them, new friends only see small previews.", "Clear") { Shared.clear(); stored = 0 }
             if (blocked > 0) Info("lock", "Blocked join requests", "$blocked blocked on this phone.", "Unblock all") { Sandio.unblockAll(); blocked = 0 }
-            Info("leave", "Unlink this phone", "Removes your rooms and messages from this phone. They stay on your PC.", if (sure) "Unlink and erase?" else "Unlink", if (sure) Red else Raised) {
+            if (!Sandio.primary) Info("leave", "Unlink this phone", "Removes your rooms and messages from this phone. They stay on your PC.", if (sure) "Unlink and erase?" else "Unlink", if (sure) Red else Raised) {
                 if (sure) Sandio.unlink() else sure = true
             }
             Label("Sandio ${BuildConfig.VERSION_NAME}", 12.sp, modifier = Modifier.padding(8.dp))

@@ -13,6 +13,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -97,7 +98,7 @@ private fun Broken() = Column(
 ) {
     Badge("wifi", 60.dp)
     Title("Sandio’s saved data can’t be read", 24.sp)
-    Label("Your rooms and messages are still on your PC. Start over here, then link this phone again. Unlink the old one on your PC.", 15.sp)
+    Label("Starting over erases this phone’s account, rooms and messages. If another device holds your account, you can link this phone again.", 15.sp)
     Push("Start over", color = Accent) { Sandio.startOver() }
 }
 
@@ -113,72 +114,104 @@ fun seconds(from: Long): Long {
 fun clock(s: Long) = if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 
 @Composable
-private fun Linking() {
-    var code by rememberSaveable { mutableStateOf("") }
-    var device by rememberSaveable { mutableStateOf(cleanName(Build.MODEL ?: "", "Phone")) }
-    val focus = LocalFocusManager.current
+fun CodeEntry(code: String, hint: String, change: (String) -> Unit) {
+    Entry(code, { change(Code.tidy(it)) }, hint, Modifier.fillMaxWidth(),
+        style = TextStyle(Sand, 21.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold),
+        keys = KeyboardOptions(KeyboardCapitalization.Characters, autoCorrectEnabled = false), visual = Grouped)
+    if (code.length >= 16 && Code.parse(code) == null) Label("Check the code. It should have 16 letters and numbers.", 14.sp, Rose)
+}
+
+@Composable
+private fun Linking(close: (() -> Unit)? = null) {
+    val primary = close != null
+    var step by rememberSaveable { mutableIntStateOf(if (primary) 2 else 0) }
     val pair = Sandio.pairing
-    val step = if (pair != null) 2 else if (Sandio.linking) 1 else 0
-    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())) {
+    val at = if (pair != null) 4 else if (Sandio.linking) 3 else step
+    fun back() {
+        if (Sandio.linking) Sandio.cancelLink() else if (close != null) close() else step = 0
+    }
+    BackHandler(at != 0) { back() }
+    Column(Modifier.fillMaxSize().background(Base).imePadding().verticalScroll(rememberScrollState())) {
         Box {
-            Dusk(Modifier.fillMaxWidth().height(if (step == 0) 270.dp else 190.dp).animateContentSize())
+            Dusk(Modifier.fillMaxWidth().height(if (at == 0) 270.dp else 125.dp).animateContentSize())
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.6f to Color.Transparent, 1f to Base)))
             Row(Modifier.statusBarsPadding().padding(24.dp, 18.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                Image(painterResource(R.drawable.mark), null, Modifier.size(34.dp))
+                if (at == 0) Image(painterResource(R.drawable.mark), null, Modifier.size(34.dp))
+                else Tap("left", "Back", onClick = ::back)
                 Title("Sandio", 21.sp)
             }
         }
-        AnimatedContent(step, Modifier.padding(horizontal = 24.dp).navigationBarsPadding(), {
-            (slideInHorizontally(spring(0.85f, 380f)) { if (targetState > initialState) it / 3 else -it / 3 } + fadeIn()) togetherWith fadeOut(tween(120))
-        }, label = "step") { at ->
-            Column(Modifier.fillMaxWidth().padding(bottom = 28.dp), Arrangement.spacedBy(16.dp)) {
-                when (at) {
-                    0 -> {
-                        Title("Be yourself on\nthis phone", 32.sp)
-                        Label("Link it to Sandio on your PC. You’ll have the same name, rooms and messages on both.", 15.sp)
-                        Step("1", "On your PC, open Settings, then Your phone.")
-                        Step("2", "Choose Link a phone and type the code here.")
-                        Entry(
-                            code, { code = Code.tidy(it) }, "Code from your PC", Modifier.fillMaxWidth(),
-                            style = TextStyle(Sand, 21.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold),
-                            keys = KeyboardOptions(KeyboardCapitalization.Characters, autoCorrectEnabled = false), visual = Grouped
-                        )
-                        Entry(device, { device = it.take(32) }, "Name of this phone", Modifier.fillMaxWidth())
-                        val bytes = Code.parse(code)
-                        Push("Link this phone", Modifier.fillMaxWidth(), "mobile", Accent, bytes != null) {
-                            focus.clearFocus()
-                            Sandio.link(bytes!!, device)
-                        }
-                    }
-                    1 -> {
-                        val waited = seconds(Sandio.since)
-                        Box(Modifier.fillMaxWidth(), Alignment.Center) { Waves(170.dp, 72.dp) { Badge("screen", 72.dp) } }
-                        Title("Looking for your PC…", 26.sp)
-                        Label(
-                            if (waited < 20) "This usually takes a few seconds. Keep the code open on your PC."
-                            else "Still looking. Check that the code is still on your PC’s screen and that both devices are online.", 15.sp
-                        )
-                        Steps(listOf("Connect to the network", "Find your PC", "Compare the numbers", "Get your rooms"), if (Sandio.connected) 1 else 0, waited)
-                        Push("Cancel", Modifier.fillMaxWidth()) { Sandio.cancelLink() }
-                    }
-                    else -> {
-                        Title("Same numbers on your PC?", 27.sp)
-                        Label("Continue only if “${pair?.name ?: "your PC"}” shows exactly these numbers.", 15.sp)
-                        Digits(pair?.numbers ?: "")
-                        if (pair?.accepted == true) Row(
-                            Modifier.fillMaxWidth().background(Accent.copy(alpha = 0.1f), RoundedCornerShape(16.dp)).padding(16.dp),
-                            Arrangement.spacedBy(12.dp), Alignment.CenterVertically
-                        ) {
-                            Spin(18.dp)
-                            Label("Now confirm on your PC. Your rooms follow right after.", 15.sp, Sand)
-                        } else {
-                            Push("Numbers match", Modifier.fillMaxWidth(), "check", Accent) { Sandio.answerPair(true) }
-                            Push("They don’t match", Modifier.fillMaxWidth()) { Sandio.answerPair(false) }
-                        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).navigationBarsPadding().padding(bottom = 28.dp), Arrangement.spacedBy(16.dp)) {
+            when (at) {
+                0 -> {
+                    Title("Welcome to Sandio", 32.sp)
+                    Label("Talk and share with your friends directly. Your account stays on your own devices.", 15.sp)
+                    Push("Create an account", Modifier.fillMaxWidth(), "plus", Accent) { step = 1 }
+                    Push("I have Sandio on my PC", Modifier.fillMaxWidth(), "screen") { step = 2 }
+                }
+                1 -> {
+                    Title("Create an account", 28.sp)
+                    Label("Choose the name people see in your rooms. You can add a picture later under You.", 15.sp)
+                    NameEntry("", "Your name", "Create an account", Sandio::createAccount)
+                }
+                2 -> SignIn(primary)
+                3 -> {
+                    val waited = seconds(Sandio.since)
+                    Title("Looking for your PC…", 26.sp)
+                    Label(if (waited < 20) "Keep the code open on your PC." else "Check the code and make sure both devices are online.", 15.sp)
+                    Steps(listOf("Connect to the network", "Find your PC", "Compare the numbers", "Link devices"), if (Sandio.connected) 1 else 0, waited)
+                    Push("Cancel", Modifier.fillMaxWidth()) { back() }
+                }
+                else -> if (pair != null) {
+                    Title(if (primary) "Sign in on ${pair.name}?" else "Same numbers on your PC?", 26.sp)
+                    Label(if (primary) "This device will have access to all your rooms. Continue only if it shows these numbers."
+                        else "Check that ${pair.name} shows exactly these numbers.", 15.sp)
+                    Digits(pair.numbers)
+                    if (pair.accepted) {
+                        Label(if (primary) "Waiting for your PC…" else "Now confirm on your PC.", 15.sp, Sand)
+                        Push("Cancel", Modifier.fillMaxWidth()) { back() }
+                    } else {
+                        Push("Numbers match", Modifier.fillMaxWidth(), "check", Accent) { Sandio.answerPair(true) }
+                        Push("They don’t match", Modifier.fillMaxWidth()) { Sandio.answerPair(false) }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SignIn(primary: Boolean) {
+    var code by remember { mutableStateOf("") }
+    var device by rememberSaveable { mutableStateOf(cleanName(Build.MODEL ?: "", "Phone")) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val focus = LocalFocusManager.current
+    Title(if (primary) "Sign in on a PC" else "Link this phone", 28.sp)
+    if (primary) Step("1", "On your PC, choose Sign in with your phone.")
+    else {
+        Step("1", "In Sandio on your PC, open Settings and choose Link a phone.")
+        Entry(device, { device = it.take(64) }, "Name of this phone", Modifier.fillMaxWidth())
+    }
+    Step("2", "Scan the QR code or type the code shown on your PC.")
+    ScanCode { text ->
+        val ticket = Ticket.parse(text)
+        problem = when {
+            ticket == null -> "That isn’t a Sandio sign-in code."
+            primary && !ticket.joining -> "This code would link your phone to another account. Choose Sign in on the new PC instead."
+            !primary && ticket.joining -> "This PC needs a phone with its own account. To use your PC’s account here, choose Link a phone on your main PC."
+            else -> {
+                focus.clearFocus()
+                Sandio.link(ticket.code, device, ticket)
+                null
+            }
+        }
+    }
+    problem?.let { Label(it, 15.sp, Rose) }
+    CodeEntry(code, "Code from your PC") { code = it }
+    val bytes = Code.parse(code)
+    Push("Use typed code", Modifier.fillMaxWidth(), enabled = bytes != null) {
+        focus.clearFocus()
+        bytes?.let { Sandio.link(it.hex(), device) }
     }
 }
 
@@ -208,7 +241,7 @@ private fun Step(n: String, text: String) = Row(verticalAlignment = Alignment.Ce
 @Composable
 fun Digits(text: String) = Box(
     Modifier.fillMaxWidth().background(Base, RoundedCornerShape(18.dp)).border(1.dp, Line, RoundedCornerShape(18.dp)).padding(8.dp, 18.dp), Alignment.Center
-) { Text(text, color = Sand, fontSize = 25.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, maxLines = 1) }
+) { Text(text, color = Sand, fontSize = 25.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center) }
 
 // Home
 
@@ -222,6 +255,7 @@ private fun Modifier.covered(on: Boolean) = if (on) clearAndSetSemantics {} else
 private fun Home() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var chat by rememberSaveable { mutableStateOf(false) }
+    var vault by rememberSaveable(Sandio.active) { mutableStateOf<String?>(null) }
     var stage by rememberSaveable { mutableStateOf(false) }
     var page by remember { mutableStateOf<Page?>(null) }
     var person by remember { mutableStateOf<Member?>(null) }
@@ -232,37 +266,53 @@ private fun Home() {
             ask.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
+    var signIn by rememberSaveable { mutableStateOf(false) }
     val room = Sandio.room
+    val live = Sandio.liveRoom
+    val stageCall = {
+        if (Sandio.apart) {
+            chat = false
+            tab = 0
+            Sandio.returnToCall()
+        }
+        stage = true
+    }
     val ready = room?.open == true && Sandio.channel != null
+    val folder = room?.takeIf { it.open }?.channels?.firstOrNull { it.kind == "vault" && it.id == vault }
+    LaunchedEffect(folder, vault) { if (folder == null) vault = null }
     LaunchedEffect(Sandio.voice) { stage = Sandio.voice != null }
     LaunchedEffect(ready, Sandio.active) { if (!ready) chat = false }
     val join = rememberVoice()
     val push = spring<IntOffset>(0.9f, 420f)
 
     val calling = Sandio.incoming != null
-    val top = calling || page != null
-    Column(Modifier.fillMaxSize().covered(top || chat || stage).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+    val top = calling || page != null || signIn || Sandio.linking
+    Column(Modifier.fillMaxSize().covered(top || chat || stage || folder != null).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
         BackHandler(tab != 0) { tab = 0 }
         AnimatedContent(tab, Modifier.weight(1f), {
             val way = if (targetState > initialState) 1 else -1
             (slideInHorizontally(spring(0.9f, 500f)) { way * it / 8 } + fadeIn(tween(200))) togetherWith fadeOut(tween(110))
         }, label = "tab") {
             when (it) {
-                0 -> Chats(room, { id -> Sandio.channel = id; chat = true }, { id -> if (Sandio.voice == id) stage = true else join { Sandio.joinVoice(id) } }, { m -> person = m }) { p -> page = p }
+                0 -> Chats(room, { id -> Sandio.channel = id; chat = true }, { vault = it },
+                    { id -> if (Sandio.voice == id) stage = true else join { Sandio.joinVoice(id) } }, { m -> person = m }) { p -> page = p }
                 1 -> People(room) { m -> person = m }
-                else -> You()
+                else -> You { signIn = true }
             }
         }
-        VoiceBar(room) { stage = true }
+        VoiceBar(live, stageCall)
         Bar(tab) { tab = it }
     }
     AnimatedVisibility(chat && ready, Modifier.covered(top || stage), enter = slideInHorizontally(push) { it }, exit = slideOutHorizontally(tween(210)) { it }) {
         BackHandler { chat = false }
-        if (room != null) ChatPage(room, { chat = false }, { stage = true }, { id -> join { Sandio.joinVoice(id) } }) { page = it }
+        if (room != null) ChatPage(room, { chat = false }, stageCall, { id -> join { Sandio.joinVoice(id) } }) { page = it }
     }
-    AnimatedVisibility(stage && Sandio.voice != null && room != null, Modifier.covered(top), enter = slideInVertically(push) { it } + fadeIn(), exit = slideOutVertically(tween(230)) { it } + fadeOut()) {
+    if (room != null && folder != null) key(room.id, folder.id) {
+        Box(Modifier.covered(top || stage)) { VaultPage(room, folder, stageCall) { vault = null } }
+    }
+    AnimatedVisibility(stage && Sandio.voice != null && live != null, Modifier.covered(top), enter = slideInVertically(push) { it } + fadeIn(), exit = slideOutVertically(tween(230)) { it } + fadeOut()) {
         BackHandler { stage = false }
-        if (room != null) Stage(room, { stage = false }, { stage = false; if (ready) chat = true }) { page = it }
+        if (live != null) Stage(live, { stage = false }, { stage = false; vault = null; if (ready) chat = true }) { page = it }
     }
     AnimatedContent(page, Modifier.covered(calling), transitionSpec = {
         (fadeIn(tween(200)) + scaleIn(spring(0.85f, 420f), 0.92f)) togetherWith (fadeOut(tween(160)) + scaleOut(tween(160), 0.95f)) using null
@@ -276,6 +326,10 @@ private fun Home() {
     val m = person
     if (m != null && room != null) ModalBottomSheet({ person = null }, containerColor = Panel, dragHandle = null) {
         Card(room, m) { person = null; page = it }
+    }
+    if (!calling && Sandio.primary && (signIn || Sandio.linking)) {
+        LaunchedEffect(Sandio.linking) { if (Sandio.linking) signIn = false }
+        Linking { signIn = false }
     }
     Incoming { join { Sandio.hangUp(true) } }
 }
@@ -308,7 +362,9 @@ private fun Bar(tab: Int, go: (Int) -> Unit) {
 }
 
 /** People with this room open. A person with two devices counts once. */
-fun present(room: Room): List<Member> = room.members.filter { m -> m.key != room.me && m.keys.any { it in Sandio.peers } }
+fun present(room: Room): List<Member> = room.members.filter { m ->
+    m.key != room.me && m.keys.any { if (Sandio.apart) it in Sandio.here else it in Sandio.peers }
+}
 
 /** Looking for people takes a few seconds. After that, nobody is likely to be there. */
 @Composable
@@ -342,23 +398,33 @@ fun Presence(room: Room?) {
     }
 }
 
-fun who(device: String) = Sandio.room?.person(device)?.name ?: Sandio.peers[device]?.name ?: "Someone"
+fun who(device: String) = Sandio.liveRoom?.person(device)?.name ?: Sandio.peers[device]?.name ?: "Someone"
 
 @Composable
 private fun Chats(
-    room: Room?, open: (String) -> Unit, talk: (String) -> Unit, show: (Member) -> Unit, page: (Page) -> Unit
+    room: Room?, open: (String) -> Unit, vault: (String) -> Unit, talk: (String) -> Unit, show: (Member) -> Unit, page: (Page) -> Unit
 ) = LazyColumn(
     Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
     contentPadding = PaddingValues(bottom = 16.dp)
 ) {
     item(key = "head") {
+        var menu by remember(room?.id) { mutableStateOf(false) }
+        if (room != null) key(room.id) { RoomMenu(room, menu) { menu = false } }
         Box(Modifier.fillMaxWidth()) {
             Dusk(Modifier.matchParentSize())
+            if (room != null) RoomPicture(room.id, true, Modifier.matchParentSize())
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent, Base.copy(alpha = 0.5f), Base))))
             Column(Modifier.statusBarsPadding().padding(bottom = 6.dp)) {
-                if (Sandio.order.size > 1) Rooms()
+                if (Sandio.order.size > 1 || Sandio.primary && room != null) Rooms { menu = true }
                 Column(Modifier.padding(20.dp, if (Sandio.order.size > 1) 22.dp else 58.dp, 20.dp, 8.dp), Arrangement.spacedBy(3.dp)) {
-                    Title(room?.name ?: "Sandio", 32.sp, lines = 1)
+                    if (room == null) Title("Sandio", 32.sp) else Row(
+                        Modifier.combinedClickable(onClick = { menu = true }, onLongClick = { menu = true }).padding(vertical = 4.dp),
+                        Arrangement.spacedBy(10.dp), Alignment.CenterVertically
+                    ) {
+                        RoomTile(room.name, room.id, 44.dp)
+                        Title(room.name, 28.sp, Modifier.weight(1f, false), lines = 1)
+                        Sym("chevron", 20.dp, Ink)
+                    }
                     if (Sandio.order.isNotEmpty()) Presence(room)
                 }
             }
@@ -366,7 +432,9 @@ private fun Chats(
     }
     item(key = "banners") { Banners(page) }
     if (room?.open != true) {
-        item(key = "status") { Status(room, Modifier.fillParentMaxHeight(0.62f)) }
+        item(key = "status") {
+            Status(room, if (Sandio.primary) Modifier else Modifier.fillParentMaxHeight(0.62f))
+        }
         return@LazyColumn
     }
     val here = present(room)
@@ -376,7 +444,7 @@ private fun Chats(
                 Modifier.width(74.dp).press(RoundedCornerShape(20.dp)) { show(m) }.padding(4.dp, 8.dp), Arrangement.spacedBy(7.dp), Alignment.CenterHorizontally
             ) {
                 Box {
-                    Avatar(m.key, 54.dp, m.keys.any { Sandio.peers[it]?.speaking == true })
+                    Avatar(m.key, 54.dp, !Sandio.apart && m.keys.any { Sandio.peers[it]?.speaking == true })
                     Box(Modifier.align(Alignment.BottomEnd).background(Base, CircleShape).padding(3.dp)) { Dot(Green, 10.dp) }
                 }
                 Label(m.name, 13.sp, Ink, lines = 1)
@@ -384,7 +452,7 @@ private fun Chats(
         }
     }
     item(key = "chat") { Head("Chat") }
-    items(room.channels.filter { !it.voice }, { "#" + it.id }) { c ->
+    items(room.channels.filter { it.kind == "text" }, { "#" + it.id }) { c ->
         val feed = Sandio.feeds[room.id to c.id]
         val last = feed?.lines?.lastOrNull { !it.deleted }
         val unread = feed?.unread == true
@@ -410,19 +478,38 @@ private fun Chats(
             }
         }
     }
+    if (room.channels.any { it.kind == "vault" }) item(key = "vaults") { Head("Vaults") }
+    items(room.channels.filter { it.kind == "vault" }, { "#" + it.id }) { c ->
+        Row(Modifier.animateItem().fillMaxWidth().padding(horizontal = 12.dp).press(RoundedCornerShape(20.dp)) { vault(c.id) }
+            .padding(10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+            Badge("vault", 50.dp)
+            Column(Modifier.weight(1f)) {
+                Title(c.name, 16.sp, lines = 1)
+                Label(Vaults.total(room.id, c.id) ?: "Shared files", lines = 1)
+            }
+            if (c.locked) Sym("lock", 18.dp, Gray)
+            Sym("right", color = Gray)
+        }
+    }
+    if (Sandio.apart) {
+        item(key = "apart") { Head("Return to ${Sandio.liveRoom?.name ?: "your room"} for voice and direct files.") }
+        return@LazyColumn
+    }
     if (room.channels.any { it.voice }) item(key = "voice") { Head("Voice") }
     items(room.channels.filter { it.voice }, { "#" + it.id }) { c -> VoiceCard(room, c, Modifier.animateItem()) { talk(c.id) } }
 }
 
 @Composable
-private fun Rooms() = Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(16.dp, 10.dp, 16.dp, 0.dp), Arrangement.spacedBy(8.dp)) {
+private fun Rooms(menu: () -> Unit) = Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(16.dp, 10.dp, 16.dp, 0.dp), Arrangement.spacedBy(8.dp)) {
+    if (Sandio.primary) AddRoom()
     for (id in Sandio.order) {
         val on = id == Sandio.active
         val name = Sandio.rooms[id]?.name ?: "Room"
         val fill by animateColorAsStateOf(if (on) Raised else Side)
-        val news = !on && Sandio.feeds.any { it.key.first == id && it.value.unread }
+        val news = !on && (Sandio.feeds.any { it.key.first == id && it.value.unread } ||
+            Sandio.requests.any { it.link.room == id } || Sandio.offers.keys.any { it.room == id })
         Row(
-            Modifier.press(RoundedCornerShape(18.dp), fill) { Sandio.select(id) }.animateContentSize(spring(0.8f, 500f)).padding(7.dp),
+            Modifier.press(RoundedCornerShape(18.dp), fill) { if (on) menu() else Sandio.select(id) }.animateContentSize(spring(0.8f, 500f)).padding(7.dp),
             Arrangement.spacedBy(9.dp), Alignment.CenterVertically
         ) {
             RoomTile(name, id, 34.dp)
@@ -437,20 +524,30 @@ private fun Status(room: Room?, modifier: Modifier) {
     val waited = seconds(Sandio.since)
     val none = Sandio.order.isEmpty()
     val (icon, head, body) = when {
+        none && Sandio.primary -> Triple("home", "Your first room", "Start a room for your friends or enter a code to join theirs.")
         none && waited < 20 -> Triple("radar", "Getting your rooms…", "")
         none -> Triple("home", "No rooms yet", "Create or join a room on your PC. It appears here by itself while both are connected.")
+        room?.state == "removed" && Sandio.primary -> Triple("leave", "You’re no longer in this room", "Tap the room name to leave, then ask for a new code.")
         room?.state == "removed" -> Triple("leave", "You’re no longer in this room", "Leave it on your PC, or ask for a new code there.")
         room?.state == "failed" -> Triple("wifi", "This room couldn’t be opened", room.error ?: "Your other rooms are fine.")
         room?.state == "legacy" -> Triple("home", "This room is from an older Sandio", "Upgrade it on your PC first.")
-        room == null || room.state == "joining" -> Triple("radar", "Getting your rooms…", "")
+        room?.state == "joining" || room?.state == "pending" -> Triple("radar", "Joining your room…",
+            if (Sandio.apart) "Finish your call to compare numbers." else "Ask a moderator to open the room. Compare numbers before you join.")
+        room == null -> Triple("radar", "Getting your rooms…", "")
         else -> Triple("radar", "Opening your room…", "")
     }
     val busy = icon == "radar"
     Column(modifier.fillMaxWidth().padding(32.dp), Arrangement.spacedBy(12.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
         if (busy) Waves(180.dp, 76.dp) { Badge(icon, 76.dp) } else Badge(icon, 76.dp)
         Title(head, 22.sp)
-        val more = if (!busy) body else if (waited < 15) "This usually takes a few seconds." else "Keep Sandio open on your PC for a moment. ${clock(waited)}"
+        val more = when {
+            !busy || body.isNotEmpty() -> body
+            waited < 15 -> "This usually takes a few seconds."
+            Sandio.primary -> "Still opening the room. ${clock(waited)}"
+            else -> "Keep Sandio open on your PC for a moment. ${clock(waited)}"
+        }
         Text(more, color = Gray, fontSize = 15.sp, textAlign = TextAlign.Center, lineHeight = 21.sp)
+        if (none && Sandio.primary) AddRoom(first = true)
     }
 }
 
@@ -464,18 +561,18 @@ fun Banners(open: (Page) -> Unit) = Column(Modifier.fillMaxWidth().animateConten
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Badge("invite", 42.dp)
                 Column {
-                    Title("Someone wants to join", 16.sp)
+                    Title(if (Sandio.room?.open == true) "Someone wants to join" else "Join this room?", 16.sp)
                     Label("Approve only if they see these numbers too.", 13.sp)
                 }
             }
             Digits(r.numbers)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Push("Block", Modifier.weight(1f)) { Sandio.answer(r, false) }
+                Push(if (Sandio.room?.open == true) "Block" else "Decline", Modifier.weight(1f)) { Sandio.answer(r, false) }
                 Push("Numbers match", Modifier.weight(1.7f), "check", Accent) { Sandio.answer(r, true) }
             }
         }
     }
-    Sandio.offers.entries.firstOrNull()?.let { (link, o) ->
+    Sandio.offers.entries.firstOrNull { it.key.room == Sandio.active }?.let { (link, o) ->
         Banner {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Badge("file", 42.dp)
@@ -507,7 +604,7 @@ fun Banners(open: (Page) -> Unit) = Column(Modifier.fillMaxWidth().animateConten
             Tap("close", "Cancel transfer", color = Gray) { t.link.cancelTransfer(t.sending) }
         }
     }
-    Sandio.peers.values.firstOrNull { it.live }?.let { p ->
+    if (!Sandio.apart) Sandio.peers.values.firstOrNull { it.live }?.let { p ->
         Banner {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Badge("screen", 42.dp)
@@ -562,6 +659,7 @@ private fun People(room: Room?, show: (Member) -> Unit) {
 }
 
 private fun state(room: Room, m: Member): String {
+    if (Sandio.apart) return if (m.key == room.me || m.keys.any { it in Sandio.here }) "Online" else "Offline"
     if (m.key == room.me) return Sandio.voice?.let { id -> "In " + (room.channels.firstOrNull { it.id == id }?.name ?: "voice") } ?: "On this phone"
     val devices = m.keys.mapNotNull { Sandio.peers[it] }
     if (devices.isEmpty()) return "Offline"
@@ -577,7 +675,7 @@ private fun Person(room: Room, m: Member, here: Boolean, modifier: Modifier, cli
     Arrangement.spacedBy(14.dp), Alignment.CenterVertically
 ) {
     val me = room.me == m.key
-    val speaking = if (me) Sandio.talking else m.keys.any { Sandio.peers[it]?.speaking == true }
+    val speaking = if (Sandio.apart) false else if (me) Sandio.talking else m.keys.any { Sandio.peers[it]?.speaking == true }
     Box {
         Avatar(m.key, 48.dp, speaking, !here)
         if (here) Box(Modifier.align(Alignment.BottomEnd).background(Base, CircleShape).padding(3.dp)) { Dot(Green, 9.dp) }
@@ -609,7 +707,7 @@ private fun Card(room: Room, m: Member, page: (Page) -> Unit) = Column(Modifier.
             Sym("mobile", 17.dp, Gray)
             Label(d.name, 14.sp, lines = 1)
         }
-        m.keys.firstOrNull { Sandio.peers[it]?.live == true }?.let { k ->
+        if (!Sandio.apart) m.keys.firstOrNull { Sandio.peers[it]?.live == true }?.let { k ->
             Push("Watch their screen", Modifier.fillMaxWidth(), "screen", Accent) { Sandio.links[k]?.let { page(Page.Watch(it)) } }
         }
     }

@@ -201,7 +201,7 @@ class Link private constructor(
         val hello = JSONObject().put("v", VERSION).put("instance", SecureRandom().nextLong() ushr 1)
             .put("media_v3", true).put("media_v4", true).put("video_feedback", true).put("extras", true)
             .put("release", JSONObject.NULL).put("name", Sandio.name).put("room", Sandio.roomName(room))
-            .put("voice", Voice.channel ?: JSONObject.NULL).put("muted", Voice.silent).put("live", JSONObject.NULL)
+            .put("voice", Voice.channel.takeIf { room == Voice.room } ?: JSONObject.NULL).put("muted", Voice.silent).put("live", JSONObject.NULL)
         send(Control.packet("Hello", hello))
         val first = checkNotNull(packet(6000))
         val h = Control.read(first.also { check(it[0].toInt() == 0) }) as Control.Hello
@@ -241,7 +241,7 @@ class Link private constructor(
 
     private fun spoken(data: ByteArray) {
         val here = Voice.channel
-        if (!greeted || data[0].toInt() != 1 || here == null || here != voiceChannel) return
+        if (room != Voice.room || !greeted || data[0].toInt() != 1 || here == null || here != voiceChannel) return
         val loud = Voice.receive(peer, data) ?: return
         if (loud) {
             loudAt = System.nanoTime()

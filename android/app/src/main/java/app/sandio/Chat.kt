@@ -108,7 +108,7 @@ fun ChatPage(room: Room, close: () -> Unit, stage: () -> Unit, talk: (String) ->
                 Title(channel?.name ?: room.name, 18.sp, lines = 1)
                 Presence(room)
             }
-            room.channels.firstOrNull { it.voice }?.let { v ->
+            if (!Sandio.apart) room.channels.firstOrNull { it.voice }?.let { v ->
                 val inside = Sandio.voice != null
                 val busy = Sandio.peers.values.any { it.voice == v.id }
                 Tap("headphones", if (inside) "Open the call" else "Join voice", Modifier.padding(end = 6.dp), fill = if (inside || busy) Green else Panel, size = 44.dp) {
@@ -118,7 +118,7 @@ fun ChatPage(room: Room, close: () -> Unit, stage: () -> Unit, talk: (String) ->
         }
         Banners(page)
         Messages(room, Modifier.weight(1f), page)
-        VoiceBar(room, stage)
+        VoiceBar(Sandio.liveRoom, stage)
         Composer(room)
     }
 }
@@ -196,10 +196,10 @@ private fun Line(room: Room, m: Message, joined: Boolean, menu: () -> Unit, look
     val hold = { touch.performHapticFeedback(HapticFeedbackType.LongPress); menu() }
     Row(
         Modifier.fillMaxWidth().combinedClickable(onLongClick = hold, onLongClickLabel = "Message options") {
-            if (m.sending == Sending.Failed) Sandio.retry(m.id)
+            menu()
         }.padding(16.dp, if (joined) 2.dp else 10.dp, 16.dp, 2.dp)
     ) {
-        val speaking = room.members.firstOrNull { it.key == m.author }?.keys?.any { Sandio.peers[it]?.speaking == true } == true
+        val speaking = !Sandio.apart && room.members.firstOrNull { it.key == m.author }?.keys?.any { Sandio.peers[it]?.speaking == true } == true
         if (joined) Spacer(Modifier.width(40.dp)) else Avatar(m.author, 40.dp, speaking)
         Column(Modifier.padding(start = 12.dp).weight(1f)) {
             if (!joined) Row(verticalAlignment = Alignment.CenterVertically) {
@@ -217,7 +217,7 @@ private fun Line(room: Room, m: Message, joined: Boolean, menu: () -> Unit, look
             }
             when (m.sending) {
                 Sending.Waiting -> Row(Modifier.padding(top = 3.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) { Spin(11.dp, Gray); Label("Sending…", 12.sp) }
-                Sending.Failed -> Label("Not sent. Tap to try again.", 13.sp, Rose)
+                Sending.Failed -> Label("Not sent. Tap for options.", 13.sp, Rose)
                 null -> {}
             }
         }
@@ -274,7 +274,7 @@ private fun Picture(room: Room, media: Media, m: Message, hold: () -> Unit, look
 private var editing by mutableStateOf<Message?>(null)
 
 @Composable
-private fun Choice(icon: String, text: String, color: Color = Ink, click: () -> Unit) = Row(
+fun Choice(icon: String, text: String, color: Color = Ink, click: () -> Unit) = Row(
     Modifier.fillMaxWidth().press(RoundedCornerShape(18.dp), onClick = click).padding(10.dp, 8.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically
 ) {
     Badge(icon, 42.dp, if (color == Ink) Sand else color)
@@ -295,6 +295,7 @@ private fun Actions(room: Room, m: Message, close: () -> Unit) {
                 Label(m.body.ifEmpty { "${date(m.ts)}, ${time(m.ts)}" }, 13.sp, lines = 1)
             }
         }
+        if (m.sending == Sending.Failed) Choice("send", "Try again") { Sandio.retry(m.id); close() }
         if (m.body.isNotEmpty()) Choice("copy", "Copy text") {
             app.getSystemService(android.content.ClipboardManager::class.java)
                 .setPrimaryClip(android.content.ClipData.newPlainText("Message", m.body))
@@ -366,8 +367,8 @@ private fun Composer(room: Room) {
                 attach = false
                 picture.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
             }
-            if (Sandio.peers.keys.any(Sandio::isMine)) Way("screen", "File to my PC") { attach = false; own = true; file.launch(arrayOf("*/*")) }
-            Way("users", "File to all") { attach = false; own = false; file.launch(arrayOf("*/*")) }
+            if (!Sandio.apart && Sandio.peers.keys.any(Sandio::isMine)) Way("screen", "File to my PC") { attach = false; own = true; file.launch(arrayOf("*/*")) }
+            if (!Sandio.apart) Way("users", "File to all") { attach = false; own = false; file.launch(arrayOf("*/*")) }
         }
         val edge by animateColorAsStateOf(if (focused) Accent.copy(alpha = 0.6f) else Line)
         Row(

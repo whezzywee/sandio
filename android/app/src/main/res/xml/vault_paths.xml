@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-path name="downloads" path="Download/Sandio/" />
+    <files-path name="saved" path="Sandio/" />
+    <files-path name="uploads" path="../no_backup/peer/vaults/" />
+</paths>

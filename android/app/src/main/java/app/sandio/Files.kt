@@ -92,20 +92,23 @@ object Shared {
         exif.saveAttributes()
     }
 
-    private fun poster(f: File, clip: Boolean): String {
+    fun poster(f: File, clip: Boolean, vault: Boolean = false): String {
         val img = if (clip) MediaMetadataRetriever().use {
             it.setDataSource(f.path)
             requireNotNull(it.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 640, 640))
         } else ImageDecoder.decodeBitmap(ImageDecoder.createSource(f)) { d, info, _ ->
+            if (vault) checkPicture(info)
             val scale = 560f / maxOf(info.size.width, info.size.height)
             if (scale < 1) d.setTargetSize(maxOf(1, (info.size.width * scale).toInt()), maxOf(1, (info.size.height * scale).toInt()))
             d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }
-        for ((w, h, q) in listOf(Triple(320, 180, 78), Triple(280, 158, 70), Triple(200, 112, 60), Triple(120, 68, 56))) {
+        val sizes = if (vault) listOf(Triple(480, 480, 82), Triple(384, 384, 62), Triple(240, 240, 52))
+            else listOf(Triple(320, 180, 78), Triple(280, 158, 70), Triple(200, 112, 60), Triple(120, 68, 56))
+        for ((w, h, q) in sizes) {
             val scale = minOf(w.toFloat() / img.width, h.toFloat() / img.height, 1f)
             val small = Bitmap.createScaledBitmap(img, maxOf(1, (img.width * scale).toInt()), maxOf(1, (img.height * scale).toInt()), true)
             val bytes = ByteArrayOutputStream().also { small.compress(Bitmap.CompressFormat.JPEG, q, it) }.toByteArray()
-            if (bytes.size <= 15000) return Base64.encodeToString(bytes, Base64.NO_WRAP)
+            if (bytes.size <= (if (vault) 65536 else 15000)) return Base64.encodeToString(bytes, Base64.NO_WRAP)
         }
         return ""
     }
@@ -116,6 +119,12 @@ object Shared {
         }
         return "" to -1
     }
+}
+
+fun checkPicture(info: ImageDecoder.ImageInfo) {
+    val (w, h) = info.size.width to info.size.height
+    require(w in 1..12288 && h in 1..12288 && w.toLong() * h <= 32L shl 20)
+    require(info.mimeType in setOf("image/jpeg", "image/png", "image/webp", "image/gif", "image/heif", "image/avif"))
 }
 
 /** Small previews come from other people. Look at the header before decoding. */
@@ -185,7 +194,7 @@ class Fetcher(private val room: String, private val media: Media, private val ho
         val part = File.createTempFile("get", null, dir)
         try {
             for (link in holders()) {
-                if (from(link, part, progress)) {
+                if (link.room == room && from(link, part, progress)) {
                     check(part.renameTo(done))
                     trim(dir, done)
                     return done

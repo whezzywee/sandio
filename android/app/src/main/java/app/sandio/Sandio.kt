@@ -24,13 +24,21 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 data class Device(val key: String, val name: String)
+private fun devices(list: JSONArray?) = (0 until (list?.length() ?: 0)).mapNotNull { i ->
+    val d = list?.optJSONObject(i) ?: return@mapNotNull null
+    val key = d.optString("key").takeIf { it.unhex(32) != null } ?: return@mapNotNull null
+    Device(key, cleanName(d.optString("name"), "Device"))
+}
+
 data class Member(val key: String, val name: String, val role: String, val devices: List<Device>) {
     val keys get() = listOf(key) + devices.map { it.key }
 }
-data class Channel(val id: String, val name: String, val voice: Boolean, val locked: Boolean)
+data class Channel(val id: String, val name: String, val kind: String, val locked: Boolean) {
+    val voice get() = kind == "voice"
+}
 data class Room(
     val id: String, val name: String, val state: String, val role: String?, val me: String?,
-    val members: List<Member>, val channels: List<Channel>, val error: String?
+    val members: List<Member>, val channels: List<Channel>, val error: String?, val invite: String? = null
 ) {
     val open get() = state == "open"
     fun person(device: String) = members.firstOrNull { device in it.keys }
@@ -69,12 +77,27 @@ object Sandio {
     var phase by mutableStateOf(Phase.Starting)
     var pairing by mutableStateOf<Check?>(null)
     var linking by mutableStateOf(false)
+        private set
+    private var automatic = false
+    var primary by mutableStateOf(false)
+        private set
+    var linked by mutableStateOf(emptyList<Device>())
+        private set
     var connected by mutableStateOf(false)
     var online by mutableStateOf(false)
     var notice by mutableStateOf<String?>(null)
     val rooms = mutableStateMapOf<String, Room>()
     var order by mutableStateOf(listOf<String>())
+    // Chat follows the selection. Live links stay with a call or transfer until it ends.
     var active by mutableStateOf<String?>(null)
+        private set
+    var live by mutableStateOf<String?>(null)
+        private set
+    val apart get() = live != active
+    val liveRoom get() = live?.let(rooms::get)
+    var here by mutableStateOf(emptySet<String>())
+        private set
+    val looks = mutableStateMapOf<String, RoomLook>()
     var channel by mutableStateOf<String?>(null)
     val feeds = mutableStateMapOf<Pair<String, String>, Feed>()
     val peers = mutableStateMapOf<String, Peer>()
@@ -100,7 +123,7 @@ object Sandio {
         private set
 
     val links = ConcurrentHashMap<String, Link>()
-    @Volatile var name = ""
+    var name by mutableStateOf("")
         private set
     @Volatile var key = ""
         private set
@@ -108,7 +131,8 @@ object Sandio {
         private set
     @Volatile private var blocked = setOf<String>()
 
-    private var engine: Engine? = null
+    @Volatile var engine: Engine? = null
+        private set
     private var stopping = false
     private var erasing = false
     private var failures = 0
@@ -152,11 +176,32 @@ object Sandio {
         profile?.let { look(null, it) }
         order = (0 until store.rooms.length()).map { store.rooms.getJSONObject(it).getString("id") }
         active = store.active?.takeIf { it in order } ?: order.firstOrNull()
-        phase = if (store.owner == null) Phase.Link else Phase.Ready
+        live = active
+        primary = store.owner == null && store.devices != null
+        linked = devices(store.devices)
+        phase = if (primary || store.owner != null) Phase.Ready else Phase.Link
         update()
     }
 
-    /** Deletes a state that can't be read. The person links again from the PC. */
+    fun createAccount(display: String) {
+        if (phase != Phase.Link || linking || !validName(display)) return
+        store.name = display
+        store.devices = JSONArray()
+        if (!save()) {
+            store.devices = null
+            store.name = ""
+            return
+        }
+        name = display
+        primary = true
+        phase = Phase.Ready
+        update()
+    }
+
+    private fun save() = runCatching { store.save() }.onFailure {
+        notice = "Couldn’t save changes on this phone. Check your free space."
+    }.isSuccess
+
     fun startOver() {
         store.erase()
         File(app.noBackupFilesDir, "profile").delete()
@@ -166,7 +211,7 @@ object Sandio {
     // Engine
 
     private val wanted get() = !erasing && phase != Phase.Broken && phase != Phase.Starting &&
-        if (store.owner == null) linking else visible || background || voice != null
+        if (phase == Phase.Link) linking else visible || background || voice != null || linking
 
     private var searched = 0L
     fun show(on: Boolean) {
@@ -187,7 +232,7 @@ object Sandio {
     fun update() {
         val e = engine
         if (wanted && e == null && !stopping) start() else if (!wanted && e != null) stop()
-        Background.update(app, store.owner != null && phase == Phase.Ready && (background || voice != null))
+        Background.update(app, !erasing && phase == Phase.Ready && (background || voice != null))
     }
 
     private fun start() {
@@ -195,8 +240,8 @@ object Sandio {
         for (i in 0 until store.rooms.length()) rooms.put(store.rooms.getJSONObject(i))
         val init = JSONObject().put("c", "init").put("v", 1).put("home", store.peerDir.path).put("seed", store.seed)
             .put("name", name.ifEmpty { "Phone" }).put("port", 42638).put("lan", true).put("relays", JSONArray())
-            .put("rooms", rooms).put("active", active ?: JSONObject.NULL)
-        store.owner?.let { init.put("owner", it) }
+            .put("rooms", rooms).put("active", live ?: JSONObject.NULL).put("cache", 536870912)
+        if (primary) init.put("devices", store.devices) else store.owner?.let { init.put("owner", it) }
         testNetwork?.let { t -> t.keys().forEach { init.put(it, t.get(it)) } }
         multicast?.takeIf { !it.isHeld }?.acquire()
         val e = Engine(app, { from, o -> main.post { if (engine === from) event(o) } }, { main.post { ended(it) } })
@@ -220,8 +265,11 @@ object Sandio {
     private fun restart() { if (engine != null) stop() }
 
     private fun ended(e: Engine) {
+        Vaults.disconnected()
         connected = false
         online = false
+        here = emptySet()
+        adding.clear()
         peers.clear()
         requests.clear()
         offers.clear()
@@ -246,7 +294,10 @@ object Sandio {
 
     private fun command(o: JSONObject, done: ((Boolean, JSONObject) -> Unit)? = null) {
         val e = engine
-        if (e == null) { done?.invoke(false, JSONObject()); return }
+        if (e == null) {
+            if (done == null) notice = "Sandio isn’t connected." else done(false, JSONObject())
+            return
+        }
         e.command(o) { r ->
             main.post {
                 val ok = r.optBoolean("ok")
@@ -258,62 +309,105 @@ object Sandio {
 
     private fun event(o: JSONObject) {
         when (o.getString("e")) {
-            "ready" -> { key = o.getString("key"); connected = true; failures = 0; since = SystemClock.elapsedRealtime() }
+            "ready" -> {
+                key = o.getString("key")
+                connected = true
+                failures = 0
+                since = SystemClock.elapsedRealtime()
+                if (apart) view(active)
+            }
+            "devices" -> if (primary) {
+                store.devices = o.getJSONArray("devices")
+                linked = devices(store.devices)
+                save()
+            }
+            "look" -> roomLook(o)?.let { looks[o.getString("room")] = it }
+            "online" -> if (apart && active == o.optString("room")) {
+                val a = o.getJSONArray("peers")
+                here = (0 until a.length()).map { a.optString(it) }.filter { it.unhex(32) != null }.toSet()
+            }
             "net" -> online = o.optBoolean("dht")
             "note" -> notice = o.getString("text")
-            "owner" -> {
+            "owner" -> if (!primary) {
                 store.state.put("owner", JSONObject().put("key", o.getString("key")).put("topic", o.getString("topic")))
                 name = cleanName(o.getString("name"), "Me")
                 store.name = name
-                store.save()
+                save()
             }
-            "rooms" -> saveRooms(o.getJSONArray("rooms"))
+            "rooms" -> if (!primary) saveRooms(o.getJSONArray("rooms"))
             "pair" -> pair(o)
-            "unlinked" -> erase()
+            "unlinked" -> if (!primary) erase()
             "room" -> room(o)
             "messages" -> messages(o)
+            "vault", "vault.job", "vault.online" -> Vaults.event(o)
         }
     }
 
     // Linking
 
-    fun link(code: ByteArray, device: String) {
+    fun link(code: String, device: String, ticket: Ticket? = null) {
+        if (linking || store.owner != null) return
+        val request = deviceRequest(primary, code, device, ticket) ?: return
+        automatic = request.optBoolean("auto")
         linking = true
         since = SystemClock.elapsedRealtime()
         update()
-        command(cmd("device.join").put("code", code.hex()).put("name", cleanName(device, "Phone"))) { ok, r ->
-            if (!ok) { linking = false; notice = r.optString("error").ifEmpty { "That didn’t work." }; update() }
+        command(request) { ok, r ->
+            if (!ok) {
+                linking = false
+                notice = r.optString("error").ifEmpty { "Couldn’t start linking. Try again." }
+                update()
+            }
         }
     }
+
     fun answerPair(yes: Boolean) {
-        pairing = if (yes) pairing?.copy(accepted = true) else null
-        command(cmd("device.answer").put("yes", yes))
+        val check = pairing ?: return
+        if (!linking || check.accepted) return
+        pairing = check.copy(accepted = true)
+        command(cmd("device.answer").put("yes", yes)) { ok, _ -> if (!ok) cancelLink() }
     }
+
     fun cancelLink() {
         if (!linking) return
-        linking = false
-        pairing = null
-        command(cmd("device.cancel")) { _, _ -> update() }
+        command(cmd("device.cancel")) { _, _ ->
+            linking = false
+            pairing = null
+            update()
+        }
     }
+
     private fun pair(o: JSONObject) {
+        if (!linking) return
         when (o.getString("state")) {
-            "check" -> o.getString("check").unhex(6)?.let { pairing = Check(o.optString("name"), numbers(it), false) }
+            "check" -> {
+                val check = o.optString("check").unhex(6) ?: return cancelLink()
+                pairing = Check(cleanName(o.optString("name"), "Device"), numbers(check), automatic)
+            }
             "done" -> {
                 linking = false
                 pairing = null
                 phase = Phase.Ready
+                if (primary) notice = "Device linked."
                 since = SystemClock.elapsedRealtime()
                 update()
             }
-            else -> if (linking) {
+            else -> {
                 linking = false
                 pairing = null
-                notice = "That code has ended. Show a new one on your PC."
+                notice = "Linking ended. Show a new code to try again."
                 update()
             }
         }
     }
-    fun unlink() = command(cmd("device.unlink")) { _, _ -> erase() }
+
+    fun unlink() {
+        if (store.owner != null) command(cmd("device.unlink")) { _, _ -> erase() }
+    }
+
+    fun unlink(device: Device) {
+        if (primary && device in linked) command(cmd("device.unlink").put("key", device.key))
+    }
 
     private fun erase() {
         if (erasing) return
@@ -321,8 +415,9 @@ object Sandio {
         leaveVoice(null)
         Screen.close()
         rooms.clear(); feeds.clear(); order = emptyList(); active = null; channel = null
-        avatars.clear(); faces.clear()
+        avatars.clear(); faces.clear(); looks.clear()
         Stills.clear()
+        Vaults.clear()
         if (engine != null) stop() else if (!stopping) { erasing = false; startOver() }
         Background.update(app, false)
     }
@@ -334,56 +429,151 @@ object Sandio {
         order = (0 until list.length()).map { list.getJSONObject(it).getString("id") }
         rooms.keys.filter { it !in order }.forEach { id ->
             rooms.remove(id)
+            looks.remove(id)
+            Vaults.forget(id)
             feeds.keys.filter { it.first == id }.forEach(feeds::remove)
         }
-        store.save()
-        if (active !in order) select(order.firstOrNull())
+        save()
+        if (active !in order) select(live?.takeIf { it in order } ?: order.firstOrNull())
+        if (live !in order) {
+            leaveVoice(null)
+            attach()
+        }
+    }
+
+    private val adding = mutableMapOf<String, JSONObject>()
+
+    fun addRoom(display: String, code: ByteArray? = null) {
+        if (!primary || (code == null && !validName(display))) return
+        val secret = code ?: ByteArray(10).also(SecureRandom()::nextBytes)
+        val id = roomId(secret)
+        val hex = secret.hex()
+        val existing = order.firstOrNull { it == id || store.room(it)?.optString("invite") == hex }
+        if (existing != null) return select(existing)
+        if (id in adding) return
+        if (order.size + adding.size >= 12) {
+            notice = "Leave a room before adding another."
+            return
+        }
+        val title = if (code == null) display else "Room " + Code.format(code).take(4)
+        val saved = JSONObject().put("id", id).put("secret", hex).put("name", title).put("joining", code != null)
+        adding[id] = saved
+        val request = if (code == null) cmd("room.create").put("name", title) else cmd("room.add")
+        command(request.put("room", saved)) { ok, reply ->
+            adding.remove(id)
+            if (ok) select(id) else notice = reply.optString("error").ifEmpty { "Couldn’t open that room." }
+        }
+    }
+
+    // The first room event precedes the reply.
+    private fun record(r: Room, o: JSONObject) {
+        val new = adding.remove(r.id)
+        val saved = new ?: store.room(r.id) ?: return
+        val changed = updateRoom(saved, o)
+        if (new != null) saveRooms(store.rooms.put(saved)) else if (changed) save()
+    }
+
+    fun invite(room: Room): String? {
+        val secret = room.invite?.unhex(10) ?: store.room(room.id)?.optString("secret")?.unhex(10) ?: return null
+        return Code.format(secret)
+    }
+
+    fun leaveRoom(id: String) {
+        if (!primary || id !in order) return
+        command(cmd("room.leave").put("room", id)) { ok, reply ->
+            if (ok) {
+                val list = JSONArray()
+                order.filter { it != id }.forEach { list.put(store.room(it)) }
+                saveRooms(list)
+            } else notice = reply.optString("error").ifEmpty { "Couldn’t leave that room." }
+        }
+    }
+
+    fun handOver(id: String, member: Member) {
+        if (rooms[id]?.role == "owner" && member.key != rooms[id]?.me) {
+            command(cmd("role").put("room", id).put("key", member.key).put("role", "owner"))
+        }
+    }
+
+    fun renameRoom(id: String, display: String) {
+        if (validName(display)) administer(id, cmd("room.name").put("name", display))
+    }
+
+    fun addChannel(id: String, display: String, kind: String) {
+        if (!validName(display) || kind !in listOf("text", "voice", "vault")) return
+        val channel = ByteArray(16).also(SecureRandom()::nextBytes).hex()
+        administer(id, cmd("channel.add").put("id", channel).put("name", display)
+            .put("kind", kind).put("locked", false))
+    }
+
+    fun setLook(id: String, kind: String, data: String?) {
+        administer(id, cmd("look").put("kind", kind).put("data", data ?: JSONObject.NULL))
+    }
+
+    private fun administer(id: String, request: JSONObject) {
+        val room = rooms[id] ?: return
+        if (room.open && rank(room.role) >= 2) command(request.put("room", id))
     }
 
     fun select(id: String?) {
-        if (active != id) {
-            leaveVoice(null)
-            Screen.close()
-        }
+        if (active == id || (id != null && id !in order)) return
         active = id
         since = SystemClock.elapsedRealtime()
         channel = id?.let(rooms::get)?.let(::firstChannel)
         store.active = id
-        runCatching { store.save() }
-        command(cmd("room.active").put("room", id ?: JSONObject.NULL))
+        save()
+        if (busy) view(if (apart) id else null) else attach()
         if (reading) read()
     }
-    private fun firstChannel(r: Room) = r.channels.firstOrNull { !it.voice }?.id
+
+    private val busy get() = voice != null || transfers.isNotEmpty() || Screen.watching != null
+
+    private fun view(id: String?) {
+        here = emptySet()
+        command(cmd("room.view").put("room", id ?: JSONObject.NULL))
+    }
+
+    fun attach() {
+        if (erasing || !apart || (busy && live in order)) return
+        view(null)
+        live = active
+        peers.clear()
+        command(cmd("room.active").put("room", live ?: JSONObject.NULL))
+    }
+
+    fun returnToCall() {
+        if (apart) select(live)
+    }
+
+    private fun firstChannel(r: Room) = r.channels.firstOrNull { it.kind == "text" }?.id
 
     private fun room(o: JSONObject) {
-        val id = o.getString("room")
+        val id = o.optString("room").takeIf { it.unhex(8) != null } ?: return
         fun list(k: String) = o.optJSONArray(k)?.let { a -> (0 until a.length()).map(a::getJSONObject) } ?: emptyList()
         val r = Room(
             id, cleanName(o.optString("name"), "Home"), o.getString("state"),
             if (o.isNull("role")) null else o.getString("role"), if (o.isNull("me")) null else o.getString("me"),
             list("members").map { m ->
-                val d = m.optJSONArray("devices") ?: JSONArray()
-                Member(m.getString("key"), m.getString("name"), m.getString("role"),
-                    (0 until d.length()).map(d::getJSONObject).map { Device(it.getString("key"), it.getString("name")) })
+                Member(m.getString("key"), cleanName(m.optString("name"), "Guest"), m.getString("role"),
+                    devices(m.optJSONArray("devices")))
             },
-            list("channels").map { Channel(it.getString("id"), it.getString("name"), it.getString("kind") == "voice", it.optBoolean("locked")) },
-            o.optString("error").ifEmpty { null }
+            list("channels").filter { validChannel(it.optString("id")) && it.optString("kind") in listOf("text", "voice", "vault") }.map {
+                Channel(it.getString("id"), cleanName(it.optString("name"), "Channel"), it.getString("kind"), it.optBoolean("locked"))
+            },
+            o.optString("error").ifEmpty { null },
+            o.optString("invite").takeIf { it.unhex(10) != null }
         )
-        if (id !in order && phase != Phase.Ready) return
+        if (primary && id !in order && id !in adding) return
+        if (phase != Phase.Ready && id !in order) return
         rooms[id] = r
-        r.person(key)?.let { mine ->
-            if (mine.name != name) {
-                name = mine.name
-                store.name = name
-                runCatching { store.save() }
-                links.values.forEach { it.tell(Control.packet("Name", name)) }
-            }
-        }
-        if (id == active) {
-            if (r.channels.none { it.id == channel && !it.voice }) channel = firstChannel(r)
-            if (voice != null && (!r.open || r.channels.none { it.id == voice && it.voice })) leaveVoice("That voice channel is gone.")
+        if (primary) record(r, o)
+        else r.members.firstOrNull { it.key == r.me }?.let { localName(it.name) }
+        if (id == active && r.channels.none { it.id == channel && it.kind == "text" }) channel = firstChannel(r)
+        if (id == live && voice != null && (!r.open || r.channels.none { it.id == voice && it.voice })) {
+            leaveVoice("That voice channel is gone.")
         }
     }
+
     fun roomName(id: String) = rooms[id]?.name ?: ""
     val room get() = active?.let(rooms::get)
 
@@ -480,8 +670,9 @@ object Sandio {
 
     /** The sender's connected devices. The picture is on one of them. */
     fun holders(author: String): List<Link> {
+        if (apart) return emptyList()
         val keys = room?.members?.firstOrNull { it.key == author }?.keys ?: return emptyList()
-        return keys.mapNotNull { if (it in peers) links[it] else null }
+        return keys.mapNotNull { if (it in peers) links[it]?.takeIf { link -> link.room == active } else null }
     }
 
     // People
@@ -500,7 +691,7 @@ object Sandio {
         }
     }
     fun joined(link: Link, h: Control.Hello) = main.post {
-        if (links[link.peer] === link) peers[link.peer] = Peer(link.peer, h.name, h.voice, h.muted, h.live, link.route)
+        if (links[link.peer] === link && link.room == live) peers[link.peer] = Peer(link.peer, h.name, h.voice, h.muted, h.live, link.route)
     }
     private fun peer(key: String, f: (Peer) -> Peer) { main.post { peers[key]?.let { peers[key] = f(it) } } }
     fun renamed(key: String, name: String) = peer(key) { it.copy(name = name) }
@@ -511,6 +702,34 @@ object Sandio {
     fun live(link: Link, on: Boolean) {
         peer(link.peer) { it.copy(live = on) }
         if (!on) main.post { if (Screen.watching === link) { Screen.close(); notice = "The shared screen has ended." } }
+    }
+
+    fun rename(display: String) {
+        if (!primary || !validName(display)) return
+        command(cmd("name").put("name", display)) { ok, reply ->
+            if (ok) localName(display) else notice = reply.optString("error").ifEmpty { "Couldn’t change your name." }
+        }
+    }
+
+    private fun localName(display: String) {
+        if (name == display) return
+        name = display
+        store.name = display
+        save()
+        links.values.forEach { it.tell(Control.packet("Name", display)) }
+    }
+
+    fun changePicture(avatar: String) {
+        if (!primary) return
+        val data = JSONObject().put("avatar", avatar).toString().toByteArray()
+        try {
+            File(app.noBackupFilesDir, "profile").writeBytes(data)
+            profile = data
+            look(null, data)
+            links.values.forEach { it.post { sendProfile() } }
+        } catch (_: Exception) {
+            notice = "Couldn’t save your picture."
+        }
     }
 
     fun profileOf(peer: String, data: ByteArray) {
@@ -526,11 +745,11 @@ object Sandio {
     }
     private fun look(peer: String?, data: ByteArray) {
         val o = runCatching { JSONObject(String(data)) }.getOrNull() ?: return
-        val img = o.optString("avatar").takeIf { it.isNotEmpty() }?.let { previewOf(it, 256) }
+        val img = (o.opt("avatar") as? String)?.takeIf { it.length in 1..2_000_000 }?.let { previewOf(it, 256) }
         val face = o.optInt("face").takeIf { it in 0..5 } ?: 0
         main.post {
             // Kept for the person, so their messages keep their face after they leave.
-            val id = if (peer == null) "me" else room?.person(peer)?.key ?: peer
+            val id = if (peer == null) "me" else liveRoom?.person(peer)?.key ?: peer
             faces[id] = face
             if (img != null) avatars[id] = img else avatars.remove(id)
         }
@@ -542,14 +761,14 @@ object Sandio {
         else { requests.remove(r); if (requests.isEmpty()) Notices.clear(app, Notices.REQUEST) }
     }
     fun answer(r: Request, yes: Boolean) {
-        if (!yes) {
+        if (!yes && rooms[r.link.room]?.open == true) {
             blocked = blocked + r.peer
             store.blocked.put(r.peer)
             runCatching { store.save() }
         }
         requests.remove(r)
         r.answer.complete(yes)
-        if (yes) notice = "Approved here. Now they confirm on their PC."
+        if (yes) notice = "Numbers confirmed. Waiting for the room to update."
     }
     val blockedCount get() = blocked.size
     fun unblockAll() {
@@ -573,6 +792,7 @@ object Sandio {
             if (i < 0) transfers.add(t) else transfers[i] = t
         } else {
             if (i >= 0) transfers.removeAt(i)
+            attach()
             notice = when {
                 ok && sending -> "$name was sent."
                 ok -> "$name is in Downloads, in the Sandio folder."
@@ -582,25 +802,26 @@ object Sandio {
     }
     /** To this person's own PC, or to everyone else who has the room open. */
     fun sendFile(uri: Uri, own: Boolean) {
+        if (apart) return
         val (raw, size) = Shared.nameOf(app, uri)
-        val to = peers.keys.filter { isMine(it) == own }.mapNotNull { links[it] }
+        val to = peers.keys.filter { isMine(it) == own }.mapNotNull { links[it]?.takeIf { link -> link.room == active } }
         if (size <= 0) { notice = "This file can’t be read."; return }
         if (to.isEmpty()) { notice = if (own) "Your PC isn’t here now." else "Nobody is here to receive it."; return }
         val name = repairName(raw, "File")
         to.forEach { l -> l.sendFile(name, size) { requireNotNull(app.contentResolver.openInputStream(uri)) } }
     }
-    fun isMine(device: String) = room?.let { it.person(device)?.key == it.me } == true
+    fun isMine(device: String) = liveRoom?.let { it.person(device)?.key == it.me } == true
 
     // Voice
 
     fun joinVoice(id: String) {
         val r = room ?: return
-        if (!r.open || r.channels.none { it.id == id && it.voice }) return
+        if (apart || !r.open || r.channels.none { it.id == id && it.voice }) return
         // Android only allows the microphone to a service that says so, and only from an open app.
         voice = id
         voiceSince = SystemClock.elapsedRealtime()
         Background.update(app, true)
-        if (!Voice.join(app, id)) { voice = null; notice = "The microphone isn’t available."; update(); return }
+        if (!Voice.join(app, r.id, id)) { voice = null; notice = "The microphone isn’t available."; update(); return }
         announce()
         Background.update(app, true)
         if (peers.values.any { it.voice == id && isMine(it.key) }) notice = "Your PC is in this channel too. Leave it there if you hear an echo."
@@ -611,19 +832,20 @@ object Sandio {
         talking = false
         Voice.leave()
         announce()
+        attach()
         if (why != null) notice = why
         update()
     }
     fun announce() {
         val p = Link.voicePacket(Voice.channel, Voice.silent)
-        links.values.forEach { it.tell(p) }
+        links.values.filter { it.room == live }.forEach { it.tell(p) }
     }
     fun mute() { if (Voice.deaf) Voice.deafen(false).also { Voice.mute(false) } else Voice.mute(!Voice.muted); announce() }
     fun deafen() { Voice.deafen(!Voice.deaf); announce() }
 
     fun calling(link: Link, signal: String) = main.post {
         when (signal) {
-            "Ring" -> if (voice != null || incoming != null) link.tell(Control.packet("Calling", "Decline")) else {
+            "Ring" -> if (apart || link.room != active || voice != null || incoming != null) link.tell(Control.packet("Calling", "Decline")) else {
                 incoming = link
                 // On screen, the call page rings instead.
                 if (!visible) Notices.call(app, peers[link.peer]?.name ?: "Someone")

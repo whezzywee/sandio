@@ -2,8 +2,50 @@ package app.sandio
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.json.JSONObject
 
 class WireTest {
+    @Test fun roomIds() {
+        assertEquals("ceb0851012742a3a", roomId(ByteArray(10)))
+        assertEquals("89067bba9cdf045b", roomId(ByteArray(10) { it.toByte() }))
+        assertEquals("c1d9abad0e40d03e", roomId(ByteArray(10) { -1 }))
+        assertThrows(IllegalArgumentException::class.java) { roomId(ByteArray(9)) }
+    }
+
+    @Test fun formattedCodes() {
+        assertEquals("000G-40R4-0M30-E209", Code.format(ByteArray(10) { it.toByte() }))
+        assertEquals("ZZZZ-ZZZZ-ZZZZ-ZZZZ", Code.format(ByteArray(10) { -1 }))
+        repeat(256) { offset ->
+            val bytes = ByteArray(10) { (offset + 29 * it).toByte() }
+            assertArrayEquals(bytes, Code.parse(Code.format(bytes).lowercase().replace('-', ' ')))
+        }
+        assertThrows(IllegalArgumentException::class.java) { Code.format(ByteArray(11)) }
+        assertNull(Code.parse("0".repeat(14) + "ß"))
+    }
+
+    @Test fun roomKeysSurviveNewInvitesAndFailedOpens() {
+        val secret = ByteArray(10) { it.toByte() }
+        val id = roomId(secret)
+        val room = JSONObject().put("id", id).put("secret", secret.hex()).put("joining", true)
+        val event = JSONObject().put("room", id).put("state", "pending").put("name", "Studio")
+        assertFalse(updateRoom(room, event))
+        assertTrue(room.getBoolean("joining"))
+        val key = "12".repeat(32)
+        val enc = "34".repeat(32)
+        event.put("state", "open").put("key", key).put("enc", enc)
+        assertTrue(updateRoom(room, event))
+        assertFalse(room.getBoolean("joining"))
+        assertEquals("Studio", room.getString("name"))
+        val invite = "ab".repeat(10)
+        assertTrue(updateRoom(room, event.put("invite", invite)))
+        assertFalse(updateRoom(room, event.put("state", "failed").put("key", JSONObject.NULL)))
+        assertEquals(id, room.getString("id"))
+        assertEquals(secret.hex(), room.getString("secret"))
+        assertEquals(key, room.getString("key"))
+        assertEquals(enc, room.getString("enc"))
+        assertEquals(invite, room.getString("invite"))
+    }
+
     @Test fun codes() {
         val bytes = ByteArray(10) { (it * 29 + 7).toByte() }
         // The same encoding as Room::code() on the PC: five bits a letter, high bits first.

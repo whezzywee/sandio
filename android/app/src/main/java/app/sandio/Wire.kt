@@ -2,6 +2,7 @@ package app.sandio
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import org.bouncycastle.crypto.digests.Blake2sDigest
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -38,11 +39,29 @@ fun String.unhex(size: Int): ByteArray? {
 object Code {
     private const val LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
+    fun format(secret: ByteArray): String {
+        require(secret.size == 10)
+        var bits = 0
+        var count = 0
+        return buildString {
+            for (b in secret) {
+                bits = (bits shl 8) or (b.toInt() and 255)
+                count += 8
+                while (count >= 5) {
+                    count -= 5
+                    append(LETTERS[(bits ushr count) and 31])
+                }
+            }
+        }.chunked(4).joinToString("-")
+    }
+
     fun parse(text: String): ByteArray? {
         val out = ByteArray(10)
         var n = 0
-        for (c in text.uppercase()) {
-            if (c == '-' || c.isWhitespace()) continue
+        for (ch in text) {
+            if (ch == '-' || ch == ' ') continue
+            if (ch.code > 127) return null
+            val c = ch.uppercaseChar()
             val v = LETTERS.indexOf(if (c == 'O') '0' else if (c == 'I' || c == 'L') '1' else c)
             if (v < 0 || n >= 16) return null
             for (bit in 0 until 5) {
@@ -56,19 +75,52 @@ object Code {
         return out.takeIf { n == 16 }
     }
 
-    /** Only the letters and digits. The dashes are drawn, so typing never moves the cursor. */
-    fun tidy(text: String) = text.uppercase().filter { it in 'A'..'Z' || it in '0'..'9' }.take(16)
+    /** Keep an extra character so pasting a longer code cannot silently select another room. */
+    fun tidy(text: String) = text.filter { it != ' ' && it != '-' }.take(17)
+        .map { if (it in 'a'..'z') it.uppercaseChar() else it }.joinToString("")
+}
+
+fun roomId(secret: ByteArray): String {
+    require(secret.size == 10)
+    val input = "sandio/beacon/v3".toByteArray() + secret
+    val digest = Blake2sDigest(256)
+    digest.update(input, 0, input.size)
+    return ByteArray(32).also { digest.doFinal(it, 0) }.copyOf(8).hex()
+}
+
+data class Ticket(val code: String, val peer: String, val joining: Boolean) {
+    companion object {
+        private val pattern = Regex("SANDIO:1:([A-F0-9]{20}):([A-F0-9]{64}):([JI])")
+
+        fun parse(text: String): Ticket? {
+            val (code, peer, kind) = pattern.matchEntire(text)?.destructured ?: return null
+            return Ticket(code.lowercase(), peer.lowercase(), kind == "J")
+        }
+    }
+}
+
+/** Only a scan pins the other key. Only a joining phone can skip its own confirmation. */
+fun deviceRequest(primary: Boolean, code: String, device: String, ticket: Ticket?): JSONObject? {
+    if (code.unhex(10) == null) return null
+    if (ticket != null && (ticket.joining != primary || ticket.code != code || ticket.peer.unhex(32) == null)) return null
+    val request = JSONObject().put("c", if (primary) "device.invite" else "device.join").put("code", code)
+    if (!primary) request.put("name", cleanName(device, "Phone"))
+    if (ticket != null) {
+        request.put("peer", ticket.peer)
+        if (!primary) request.put("auto", true)
+    }
+    return request
 }
 
 /** The twelve digits that people compare on two screens. */
 fun numbers(check: ByteArray): String {
     var v = 0L
     for (b in check) v = v shl 8 or (b.toLong() and 255)
-    val d = "%012d".format(v % 1_000_000_000_000)
+    val d = (v % 1_000_000_000_000).toString().padStart(12, '0')
     return d.chunked(4).joinToString("  ")
 }
 
-private fun unsafe(c: Int) = Character.isISOControl(c) || c in 0x202a..0x202e ||
+internal fun unsafe(c: Int) = Character.isISOControl(c) || c in 0x202a..0x202e ||
     c in 0x2066..0x2069 || c in 0xd800..0xdfff
 
 fun cleanName(text: String, fallback: String): String {
