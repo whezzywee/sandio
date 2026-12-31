@@ -157,8 +157,10 @@ direct, direct over relay. Packets are the existing `mesh.rs` packets.
 
 ## 7. LAN fallback
 
-UDP beacon and TCP on 42638 move into the engine with the existing rules (private on-link
-addresses, no tunnels, TTL 1). The TCP stream is wrapped in `@hyperswarm/secret-stream` with
+UDP beacon and TCP on 42638 move into the engine with the existing rules: private on-link
+addresses only, no tunnel adapters by name, both checked again for every accepted or dialled
+TCP connection. TTL 1 applies to the UDP beacon only. Bare has no TCP TTL option, and TTL was
+never the security boundary: the authenticated handshake is. The TCP stream is wrapped in `@hyperswarm/secret-stream` with
 the same identity, so a LAN connection and a DHT connection are handled by the same code.
 This keeps rooms working with no internet at all.
 
@@ -182,3 +184,7 @@ Measured with the pinned versions in `peer/package.json`:
   With `'pipe'` the Node parent blocks, and any testnet it hosts blocks with it.
 - Bare has no `process`, `Buffer` or `require('crypto')` globals. Use `b4a`, `hypercore-crypto` and `bare-*` modules.
 - Node 26 and npm are on PATH. `npx brittle-node` and `npx brittle-bare` run tests.
+- `bare-os` `networkInterfaces()` returns address, netmask, cidr and `internal`, but no link state.
+- `bare-dgram` sockets support `setBroadcast` and `setTTL`. `bare-tcp` sockets have `setNoDelay` and `setKeepAlive`, not TTL.
+- Secret stream over `bare-tcp` works. There `trySend` is a **silent no-op**, so LAN voice must use the ordered channel.
+- Hyperswarm `relayThrough` accepts a function `(force, swarm)`. Return a relay only when `force` is true, so a relay is used only after a direct attempt fails.
