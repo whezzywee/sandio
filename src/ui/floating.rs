@@ -341,7 +341,13 @@ impl Render for Mini {
                     cx,
                     Action::Mic,
                     if muted { "mute" } else { "mic" },
-                    if muted { "Unmute" } else { "Mute" },
+                    if self.pip {
+                        ""
+                    } else if muted {
+                        "Unmute"
+                    } else {
+                        "Mute"
+                    },
                     if muted { MUTED } else { RAISED },
                 ))
                 .child(self.control(
@@ -366,9 +372,9 @@ impl Render for Mini {
                     Action::Sound,
                     if r.stream_muted { "silent" } else { "voice" },
                     if r.stream_muted {
-                        "Unmute stream"
+                        "Sound on"
                     } else {
-                        "Mute stream"
+                        "Sound off"
                     },
                     RAISED,
                 ))

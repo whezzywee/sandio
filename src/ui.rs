@@ -1518,7 +1518,7 @@ impl Room {
             }
             Panel::Spatial => {
                 body = self.sound_panel(cx);
-                "Spatial audio"
+                "3D sound"
             }
             Panel::Devices => {
                 let devices = self.mesh.devices();

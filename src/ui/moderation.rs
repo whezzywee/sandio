@@ -324,6 +324,7 @@ impl Room {
             ];
             let mut list = col()
                 .w(px(300.))
+                .text_left()
                 .gap_3()
                 .p_4()
                 .rounded(px(18.))

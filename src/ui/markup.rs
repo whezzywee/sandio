@@ -422,31 +422,21 @@ impl Room {
         }))
     }
     pub(super) fn edit_profile(&self, w: &Window, cx: &mut Cx) -> Div {
-        let mut tabs = row().gap_2();
-        for (id, label, code) in [
-            ("visual", "Appearance", false),
-            ("markup", "HTML & CSS", true),
-        ] {
-            tabs = tabs.child(
-                button(
-                    id,
-                    "",
-                    label,
-                    if self.styling == code { ACCENT } else { RAISED },
-                    cx,
-                    move |v, w, cx| {
-                        v.styling = code;
-                        v.edit_css = false;
-                        if code {
-                            v.html.focus_handle(cx).focus(w, cx)
-                        } else {
-                            v.name.focus_handle(cx).focus(w, cx)
-                        }
-                    },
-                )
-                .flex_1(),
-            )
-        }
+        let tabs = segments(
+            "profile-kind",
+            &[("image", "Appearance"), ("detail", "HTML & CSS")],
+            usize::from(self.styling),
+            cx,
+            |v, i, w, cx| {
+                v.styling = i == 1;
+                v.edit_css = false;
+                if v.styling {
+                    v.html.focus_handle(cx).focus(w, cx)
+                } else {
+                    v.name.focus_handle(cx).focus(w, cx)
+                }
+            },
+        );
         let mut left = col().w(px(450.)).gap_3().child(tabs);
         if self.styling {
             let mut examples = row().gap_2();
