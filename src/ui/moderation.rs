@@ -1,0 +1,334 @@
+use super::*;
+
+fn label(role: &str) -> &'static str {
+    match role {
+        "owner" => "Owner",
+        "admin" => "Admin",
+        "moderator" => "Moderator",
+        _ => "Member",
+    }
+}
+
+impl Room {
+    pub(super) fn by_id(&self, id: PeerId) -> Option<&peer::Member> {
+        self.community()?
+            .members
+            .iter()
+            .find(|m| peer_id(&m.key) == Some(id))
+    }
+    pub(super) fn role_of(&self, id: PeerId) -> Option<&'static str> {
+        self.by_id(id)
+            .map(|m| label(&m.role))
+            .filter(|r| *r != "Member")
+    }
+    fn target(&self) -> Option<&peer::Member> {
+        let key = self.person_key.as_ref()?;
+        self.open()?.members.iter().find(|m| m.key == *key)
+    }
+    pub(super) fn offline_members(&self) -> Vec<(PeerId, &peer::Member)> {
+        let me = peer::hex(&self.mesh.key);
+        self.open().map_or(vec![], |r| {
+            r.members
+                .iter()
+                .filter(|m| m.key != me)
+                .filter_map(|m| Some((peer_id(&m.key)?, m)))
+                .filter(|(id, _)| !self.members.contains_key(id))
+                .collect()
+        })
+    }
+    fn act(&mut self, f: impl Fn(&Mesh, Tag, &str) -> anyhow::Result<u64>, cx: &mut Cx) -> bool {
+        let Some((tag, key)) = self.mesh.tag().zip(self.person_key.clone()) else {
+            return false;
+        };
+        let sent = f(&self.mesh, tag, &key);
+        self.command(sent, cx)
+    }
+    pub(super) fn member_panel(&self, cx: &mut Cx) -> Div {
+        let mut body = self.person_card(cx);
+        let Some(member) = self.target() else {
+            return body;
+        };
+        let (mine, theirs) = (self.level(), rank(&member.role));
+        body = body.child(
+            row()
+                .gap_2()
+                .child(icon("users", 18., LILAC))
+                .child(title(label(&member.role), 14.).flex_1())
+                .when(
+                    !self
+                        .members
+                        .keys()
+                        .any(|id| peer_id(&member.key) == Some(*id)),
+                    |r| r.child(text("Offline", 13., GRAY)),
+                ),
+        );
+        if mine >= 3 && mine > theirs {
+            let mut roles = row().p_1().gap_1().bg(rgb(SIDE)).rounded_lg();
+            for role in ["member", "moderator", "admin"] {
+                if rank(role) >= mine {
+                    continue;
+                }
+                let on = member.role == role;
+                roles = roles.child(
+                    button(
+                        SharedString::from(format!("role-{role}")),
+                        "",
+                        label(role),
+                        if on { RAISED } else { SIDE },
+                        cx,
+                        move |v, _, cx| {
+                            if !on {
+                                v.act(|m, tag, key| m.set_role(tag, key, role), cx);
+                            }
+                        },
+                    )
+                    .flex_1(),
+                );
+            }
+            body = body.child(roles);
+        }
+        if mine >= 2 && mine > theirs {
+            body = body.child(
+                row()
+                    .gap_2()
+                    .justify_end()
+                    .when(mine == 4, |r| {
+                        r.child(button(
+                            "make-owner",
+                            "",
+                            "Make owner",
+                            RAISED,
+                            cx,
+                            |v, w, cx| v.show(Panel::Handover, w, cx),
+                        ))
+                    })
+                    .child(self.careful(
+                        "remove-member".into(),
+                        "Remove",
+                        "Remove them?",
+                        cx,
+                        |v, w, cx| {
+                            if v.act(|m, tag, key| m.remove_member(tag, key, false), cx) {
+                                v.close(w, cx)
+                            }
+                        },
+                    ))
+                    .child(self.careful(
+                        "ban-member".into(),
+                        "Ban",
+                        "Ban them?",
+                        cx,
+                        |v, w, cx| {
+                            if v.act(|m, tag, key| m.remove_member(tag, key, true), cx) {
+                                v.close(w, cx)
+                            }
+                        },
+                    )),
+            );
+        }
+        body
+    }
+    pub(super) fn handover(&self, cx: &mut Cx) -> Div {
+        let name = self
+            .target()
+            .map_or("this person".into(), |m| m.name.clone());
+        col()
+            .gap_3()
+            .child(text(
+                format!("{name} will own this room and you’ll become an admin. Only they can give it back."),
+                14.,
+                GRAY,
+            ))
+            .child(
+                row()
+                    .gap_2()
+                    .justify_end()
+                    .child(button("keep-owner", "", "Cancel", RAISED, cx, Self::close))
+                    .child(button("give-owner", "", "Make owner", RED, cx, |v, w, cx| {
+                        if v.act(|m, tag, key| m.set_role(tag, key, "owner"), cx) {
+                            v.close(w, cx)
+                        }
+                    })),
+            )
+    }
+    pub(super) fn ban_list(&self, cx: &mut Cx) -> Div {
+        let Some(room) = self
+            .open()
+            .filter(|r| self.level() >= 2 && !r.bans.is_empty())
+        else {
+            return col();
+        };
+        let devices = self.mesh.devices();
+        let mut list = col().id("bans").gap_1().max_h(px(150.)).overflow_y_scroll();
+        for (i, key) in room.bans.iter().take(200).enumerate() {
+            let name = devices
+                .iter()
+                .find(|d| peer::hex(&d.key) == *key)
+                .map_or_else(
+                    || format!("Device {}", &key[..8.min(key.len())]),
+                    |d| d.name.clone(),
+                );
+            let key = key.clone();
+            list = list.child(
+                row()
+                    .gap_2()
+                    .child(text(name, 14., INK).flex_1().min_w_0().truncate())
+                    .child(
+                        button(("unban", i), "", "Unban", RAISED, cx, move |v, _, cx| {
+                            if let Some(tag) = v.mesh.tag() {
+                                let sent = v.mesh.unban(tag, &key);
+                                v.command(sent, cx);
+                            }
+                        })
+                        .h(px(28.)),
+                    ),
+            );
+        }
+        col()
+            .w_full()
+            .gap_2()
+            .child(title(format!("Banned   {}", room.bans.len()), 14.))
+            .child(list)
+    }
+    pub(super) fn leave_dialog(&self, cx: &mut Cx) -> Div {
+        let others = self.open().is_some_and(|r| r.members.len() > 1);
+        if self.level() == 4 && others {
+            return col()
+                .gap_3()
+                .child(text(
+                    "You own this room. Open someone’s profile in the people list and choose Make owner, then you can leave.",
+                    14.,
+                    GRAY,
+                ))
+                .child(
+                    row()
+                        .justify_end()
+                        .child(button("stay", "", "Close", RAISED, cx, Self::close)),
+                );
+        }
+        let warning = if !others && self.level() == 4 {
+            "Nobody else is in this room, so its messages can’t be recovered from anyone. Saved files stay in your inbox."
+        } else {
+            "You’ll need the code and a new approval to come back. Saved files stay in your inbox."
+        };
+        col().gap_3().child(text(warning, 14., GRAY)).child(
+            row()
+                .gap_2()
+                .justify_end()
+                .child(button("cancel", "", "Cancel", RAISED, cx, Self::close))
+                .child(button("leave", "", "Leave room", RED, cx, |v, w, cx| {
+                    let Some(tag) = v.config.room().map(NetworkRoom::tag) else {
+                        return;
+                    };
+                    if let Err(e) = v.mesh.forget_room(tag) {
+                        v.notify(e.to_string(), cx);
+                        return;
+                    }
+                    v.select_text(None, w, cx);
+                    v.rooms.remove(&tag);
+                    v.feeds.retain(|(t, _), _| *t != tag);
+                    v.config.rooms.remove(v.config.active);
+                    v.config.active = 0;
+                    v.switch(w, cx)
+                })),
+        )
+    }
+    /// Shown instead of the chat until this PC is an approved member.
+    pub(super) fn room_status(&self, cx: &mut Cx) -> AnyElement {
+        let room = self.community();
+        let state = room.map_or("", |r| r.state.as_str());
+        let (sym, head, body) = match state {
+            _ if self.offline => (
+                "wifi",
+                "Connections are paused",
+                "Sandio’s connection service stopped. It restarts by itself in a moment.".into(),
+            ),
+            "legacy" => (
+                "home",
+                "This room is from an older Sandio",
+                "If a friend has already upgraded it, wait here and you’ll join them. Otherwise one of you upgrades it once and becomes the owner.".into(),
+            ),
+            "joining" => (
+                "radar",
+                "Looking for this room…",
+                if self.dht || !self.addresses.is_empty() {
+                    "A moderator, admin or the owner needs to have this room open to let you in.".into()
+                } else {
+                    "Connecting. Check that this PC is online.".to_owned()
+                },
+            ),
+            "pending" => (
+                "users",
+                "Waiting for approval",
+                "Check that both PCs show the same numbers, then approve on both.".into(),
+            ),
+            "removed" => (
+                "leave",
+                "You’re no longer in this room",
+                "Leave it here, then ask for the current code if you’d like to come back.".into(),
+            ),
+            "failed" => (
+                "help",
+                "This room couldn’t be opened",
+                room.and_then(|r| r.error.clone())
+                    .unwrap_or_else(|| "Its saved messages can’t be read. Your other rooms are fine.".into()),
+            ),
+            _ => ("radar", "Opening room…", String::new()),
+        };
+        let mut actions = row().gap_2().mt_2();
+        if state == "legacy" && !self.offline {
+            actions = actions.child(self.careful(
+                "upgrade".into(),
+                "Upgrade room",
+                "Upgrade as owner?",
+                cx,
+                |v, _, cx| {
+                    if let Some((tag, name)) = v.config.room().map(|r| (r.tag(), r.name.clone())) {
+                        let sent = v.mesh.upgrade_room(tag, &name);
+                        v.command(sent, cx);
+                    }
+                },
+            ));
+        }
+        if matches!(state, "legacy" | "joining") {
+            actions = actions.child(button(
+                "status-help",
+                "wifi",
+                "Connection help",
+                PANEL,
+                cx,
+                |v, w, cx| v.show(Panel::Help, w, cx),
+            ));
+        }
+        if matches!(state, "removed" | "failed" | "joining") {
+            actions = actions.child(button(
+                "status-leave",
+                "leave",
+                "Leave",
+                PANEL,
+                cx,
+                |v, w, cx| v.show(Panel::Leave, w, cx),
+            ));
+        }
+        col()
+            .flex_1()
+            .min_h_0()
+            .justify_center()
+            .items_center()
+            .child(
+                self.enter_panel(
+                    SharedString::from(format!("status-{state}")),
+                    col()
+                        .max_w(px(460.))
+                        .items_center()
+                        .text_center()
+                        .gap_3()
+                        .child(icon(sym, 32., LILAC))
+                        .child(title(head, 22.))
+                        .child(text(body, 14., GRAY))
+                        .child(actions),
+                ),
+            )
+            .into_any_element()
+    }
+}

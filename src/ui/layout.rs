@@ -47,7 +47,7 @@ impl Room {
                     .child(title("Your people.", 37.).line_height(px(43.)))
                     .child(div().flex_1())
                     .child(row().gap_2().child(icon("wifi", 18., LILAC)).child(text(
-                        "Same Wi-Fi or Ethernet · No account needed",
+                        "Online or at home · No account needed",
                         14.,
                         INK,
                     ))),
@@ -131,6 +131,7 @@ impl Room {
     }
     pub(super) fn show_person(&mut self, id: Option<PeerId>, w: &mut Window, cx: &mut Cx) {
         self.selected = id;
+        self.person_key = id.and_then(|id| self.by_id(id)).map(|m| m.key.clone());
         self.show(
             if id.is_some() {
                 Panel::Person
@@ -143,16 +144,24 @@ impl Room {
     }
     fn person(&self, id: PeerId, m: &Member, cx: &mut Cx) -> impl IntoElement {
         let speaking = self.talking.contains(&Some(id)) && m.voice && !m.muted;
-        let state = if m.voice && self.config.spatial.volume(id) == 0 {
-            "Muted for you"
+        let elsewhere = (m.voice && !self.same_voice(id))
+            .then(|| self.voices.get(&id))
+            .flatten()
+            .and_then(|v| self.open()?.channels.iter().find(|c| c.id == *v))
+            .map(|c| format!("In {}", c.name));
+        let state: SharedString = if let Some(channel) = elsewhere {
+            channel.into()
+        } else if m.voice && self.config.spatial.volume(id) == 0 {
+            "Muted for you".into()
         } else if !m.voice {
-            "Online"
+            self.role_of(id)
+                .map_or("Online".into(), |r| format!("Online · {r}").into())
         } else if m.muted {
-            "Muted"
+            "Muted".into()
         } else if speaking {
-            "Speaking"
+            "Speaking".into()
         } else {
-            "In voice"
+            "In voice".into()
         };
         let main = row()
             .id(("member", id as usize))
@@ -225,13 +234,73 @@ impl Room {
     }
     pub(super) fn sidebar(&self, cx: &mut Cx) -> Div {
         let name = self.config.room().unwrap().name.clone();
-        let mut people = div().id("people").flex_1().min_h_0().overflow_y_scroll();
+        let online = self.members.len() + usize::from(self.open().is_some());
+        let away = self.offline_members();
+        let mut people = div()
+            .id("people")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(self.channel_list(cx))
+            .child(
+                row()
+                    .mt_4()
+                    .mb_1()
+                    .px_2()
+                    .child(
+                        text(format!("PEOPLE   {online}"), 12., GRAY).font_weight(FontWeight::BOLD),
+                    )
+                    .child(div().flex_1())
+                    .child(icon("wifi", 15., if self.offline { RED } else { GREEN }))
+                    .child(text(format!(" {}", self.connection()), 12., GRAY)),
+            );
         for (&id, m) in &self.members {
             people = people
                 .child(self.enter_panel(("new-person", id), div().child(self.person(id, m, cx))))
         }
         if self.members.is_empty() {
-            people = people.child(text("Waiting for others to join", 13., GRAY).px_2().mt_2())
+            people = people.child(
+                text("Nobody else is here right now", 13., GRAY)
+                    .px_2()
+                    .mt_2(),
+            )
+        }
+        if !away.is_empty() {
+            people = people.child(
+                text(format!("OFFLINE   {}", away.len()), 12., GRAY)
+                    .font_weight(FontWeight::BOLD)
+                    .px_2()
+                    .mt_3()
+                    .mb_1(),
+            );
+        }
+        for (id, m) in away {
+            people = people.child(
+                row()
+                    .id(("away", id as usize))
+                    .h(px(44.))
+                    .px_1()
+                    .gap_2()
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(PANEL)))
+                    .child(
+                        div()
+                            .opacity(0.5)
+                            .child(self.avatar(Some(id), &m.name, 34., false)),
+                    )
+                    .child(
+                        text(m.name.clone(), 14., GRAY)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .children(self.role_of(id).map(|r| text(r, 12., GRAY)))
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.show_person(Some(id), w, cx);
+                        cx.notify()
+                    })),
+            )
         }
         let me = row()
             .id("my-profile")
@@ -301,19 +370,6 @@ impl Room {
                 cx,
                 |v, w, cx| v.show(Panel::Invite, w, cx),
             ))
-            .child(
-                row()
-                    .mt_4()
-                    .mb_1()
-                    .px_2()
-                    .child(
-                        text(format!("PEOPLE   {}", self.members.len() + 1), 12., GRAY)
-                            .font_weight(FontWeight::BOLD),
-                    )
-                    .child(div().flex_1())
-                    .child(icon("wifi", 15., GREEN))
-                    .child(text(" LAN", 12., GRAY)),
-            )
             .child(people)
             .child(
                 button("inbox", "folder", "Received files", SIDE, cx, Self::inbox).justify_start(),
@@ -351,7 +407,10 @@ impl Room {
         )
     }
     pub(super) fn header(&self, cx: &mut Cx) -> Div {
-        let count = self.members.values().filter(|m| m.voice).count() + usize::from(self.joined);
+        let voice = self
+            .voice_choice()
+            .map(|c| (c.name.clone(), self.in_voice(&c.id)));
+        let count = voice.as_ref().map_or(0, |v| v.1);
         let mut bar = row()
             .h(px(64.))
             .flex_none()
@@ -374,7 +433,13 @@ impl Room {
                     col()
                         .flex_1()
                         .min_w_0()
-                        .child(title("Room call", 17.))
+                        .child(
+                            title(
+                                voice.as_ref().map_or("Room call".into(), |v| v.0.clone()),
+                                17.,
+                            )
+                            .truncate(),
+                        )
                         .child(text(
                             format!("{count} in voice   ·   {}", self.voice_time()),
                             13.,
@@ -391,7 +456,17 @@ impl Room {
                         .bg(rgb(0x2b2c51))
                         .child(icon("hash", 19., LILAC)),
                 )
-                .child(title("General", 17.))
+                .child(
+                    title(
+                        self.text_channel()
+                            .map_or(String::new(), |c| c.name.clone()),
+                        17.,
+                    )
+                    .truncate(),
+                )
+                .when(self.text_channel().is_some_and(|c| c.locked), |r| {
+                    r.child(icon("lock", 15., GRAY))
+                })
                 .when(!self.members.is_empty(), |r| {
                     r.child(row().gap_1().ml_2().child(dot(GREEN)).child(text(
                         format!("{} online", self.members.len() + 1),
@@ -412,7 +487,7 @@ impl Room {
                         v.neutral.focus(w, cx);
                     },
                 ));
-            } else if self.incoming.is_none() {
+            } else if self.incoming.is_none() && voice.is_some() {
                 let label = if count > 0 {
                     format!("Join voice ({count})")
                 } else {
@@ -431,6 +506,7 @@ impl Room {
         }
         if self.outgoing.is_empty()
             && self.incoming.is_none()
+            && voice.is_some()
             && self.members.values().any(|m| !m.voice)
         {
             bar = bar.child(button(
@@ -468,6 +544,19 @@ impl Room {
         }
     }
     pub(super) fn compose(&self, w: &Window, cx: &mut Cx) -> Div {
+        if !self.writable() {
+            return row()
+                .mx_5()
+                .mb_5()
+                .mt_2()
+                .p_3()
+                .gap_2()
+                .flex_none()
+                .rounded(px(13.))
+                .bg(rgb(PANEL))
+                .child(icon("lock", 16., GRAY))
+                .child(text("Only moderators and up can write here.", 14., GRAY));
+        }
         let mut box_ = col()
             .mx_5()
             .mb_5()
@@ -510,7 +599,7 @@ impl Room {
                                     if crate::attachment::kind(path).is_some() {
                                         "Streams from this PC. Others can save the original."
                                     } else {
-                                        "Send will offer this file to everyone in the room."
+                                        "Send will offer this file to everyone online now."
                                     },
                                     12.,
                                     GRAY,

@@ -352,7 +352,7 @@ const SAMPLES: [(&str, &str, &str); 4] = [
     ),
     (
         "Mint",
-        "<h1>Player two</h1><p>Always up for a game.</p><small>Available on LAN</small>",
+        "<h1>Player two</h1><p>Always up for a game.</p><small>Available to play</small>",
         "body{background:#103232;padding:14px;border-radius:16px} h1{color:#74f1c0} small{color:#9fc7c1;font-style:italic}",
     ),
     ("Clear", "", ""),

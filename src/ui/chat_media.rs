@@ -1,9 +1,20 @@
 use super::*;
-use crate::attachment::{Kind, Local, Player, Post, Source};
+use crate::attachment::{Info, Kind, Local, Player, Post, Source};
 
 pub(super) struct Card {
-    post: Post,
+    pub post: Post,
     poster: Option<Arc<Image>>,
+}
+impl Card {
+    pub fn new(info: Info, local: Option<Arc<Local>>) -> Self {
+        let poster = info
+            .thumbnail()
+            .map(|b| Arc::new(Image::from_bytes(ImageFormat::Jpeg, b)));
+        Self {
+            post: Post { info, local },
+            poster,
+        }
+    }
 }
 pub(super) struct Active {
     pub seq: usize,
@@ -19,20 +30,14 @@ impl Drop for Active {
     }
 }
 impl Room {
-    pub(super) fn post_media(&mut self, peer: Option<u64>, post: Post) {
-        let name = peer
-            .map(|id| self.who(id))
-            .unwrap_or_else(|| self.config.name.clone());
-        self.add(peer, name, post.info.name.clone(), false);
-        let poster = post
-            .info
-            .thumbnail()
-            .map(|b| Arc::new(Image::from_bytes(ImageFormat::Jpeg, b)));
-        self.lines.back_mut().unwrap().media = Some(Card { post, poster });
-    }
-    pub(super) fn share_media(&mut self, path: PathBuf, cx: &mut Cx) {
+    pub(super) fn share_media(
+        &mut self,
+        path: PathBuf,
+        key: (Tag, String),
+        body: String,
+        cx: &mut Cx,
+    ) {
         let generation = self.mesh.generation();
-        self.attachment = None;
         self.preparing = true;
         cx.spawn(async move |this, cx| {
             let path2 = path.clone();
@@ -41,27 +46,27 @@ impl Room {
                 .spawn(async move { Local::open(path2) })
                 .await;
             let _ = this.update(cx, |v, cx| {
+                v.preparing = false;
                 if generation != v.mesh.generation() {
                     return;
                 }
-                v.preparing = false;
-                match file {
-                    Ok(file) if v.mesh.post(file.clone()) > 0 => v.post_media(
-                        None,
-                        Post {
-                            info: file.info.clone(),
-                            local: Some(file),
-                        },
-                    ),
-                    _ => {
-                        if v.mesh.send_file(path.clone()) == 0 {
-                            v.attachment.get_or_insert(path);
-                            v.notify(
-                                "Could not share this file. Check the original and the connection.",
-                                cx,
-                            );
-                        }
+                let sent = match file {
+                    Ok(file) => v.enqueue(key.clone(), body.clone(), Some(file), cx),
+                    // Not a picture or clip Sandio can preview. Offer it as a file.
+                    Err(_) => {
+                        v.mesh.send_file(path.clone()) > 0
+                            && (body.is_empty() || v.enqueue(key.clone(), body.clone(), None, cx))
                     }
+                };
+                if !sent && v.channel.as_ref() == Some(&key) {
+                    v.attachment.get_or_insert(path);
+                    if !body.is_empty() && v.composer.read(cx).content.is_empty() {
+                        v.composer = input::new(cx, "Message this channel", &body);
+                    }
+                    v.notify(
+                        "Could not share this file. Check the original and the connection.",
+                        cx,
+                    );
                 }
                 cx.notify()
             });
@@ -77,7 +82,7 @@ impl Room {
         }
     }
     fn open_media(&mut self, seq: usize, save: bool, cx: &mut Cx) {
-        let Some(line) = self.lines.iter().find(|l| l.seq == seq) else {
+        let Some(line) = self.lines().iter().find(|l| l.seq == seq) else {
             return;
         };
         let Some(card) = &line.media else { return };
@@ -117,7 +122,7 @@ impl Room {
                         } else if session.stop.load(Ordering::Acquire) {
                             "Save cancelled."
                         } else {
-                            "Original unavailable. Ask the sender to share again."
+                            "Original unavailable. The sender may be offline or no longer have it."
                         },
                         cx,
                     );
@@ -134,7 +139,7 @@ impl Room {
         self.stop_media(cx);
         if seq == self.seq {
             self.scroll.scroll_to_bottom();
-        } else if let Some(i) = self.lines.iter().position(|l| l.seq == seq) {
+        } else if let Some(i) = self.lines().iter().position(|l| l.seq == seq) {
             self.scroll.scroll_to_item(i);
         }
         let view = cx.new(|_| stage::Playback::default());
@@ -148,30 +153,60 @@ impl Room {
         });
         let (tx, rx) = async_channel::bounded(2);
         let handle = std::thread::spawn(move || src.play(tx));
-        cx.spawn(async move|this,cx|{
-            while let Ok(image)=rx.recv().await{
-                let keep=this.update(cx,|v,cx|{
-                    let Some(p)=v.playing.as_mut().filter(|p|Arc::ptr_eq(&p.session,&session))else{return false;};
-                    p.view.update(cx,|layer,cx|{
-                        if let Some(old)=layer.frame.replace(image){cx.drop_image(old,None);}
-                        cx.notify()
-                    });
-                    if !p.ready{p.ready=true;cx.notify();}
-                    true
-                }).unwrap_or(false);
-                if !keep{return;}
+        cx.spawn(async move |this, cx| {
+            while let Ok(image) = rx.recv().await {
+                let keep = this
+                    .update(cx, |v, cx| {
+                        let Some(p) = v
+                            .playing
+                            .as_mut()
+                            .filter(|p| Arc::ptr_eq(&p.session, &session))
+                        else {
+                            return false;
+                        };
+                        p.view.update(cx, |layer, cx| {
+                            if let Some(old) = layer.frame.replace(image) {
+                                cx.drop_image(old, None);
+                            }
+                            cx.notify()
+                        });
+                        if !p.ready {
+                            p.ready = true;
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    return;
+                }
             }
-            let result=cx.background_executor().spawn(async move{handle.join().is_ok_and(|r|r.is_ok())}).await;
-            let _=this.update(cx,|v,cx|{
-                let Some(p)=v.playing.as_mut().filter(|p|Arc::ptr_eq(&p.session,&session))else{return};
-                if result && p.ready{p.finished=true;session.sound.stop();}
-                else{
+            let result = cx
+                .background_executor()
+                .spawn(async move { handle.join().is_ok_and(|r| r.is_ok()) })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                let Some(p) = v
+                    .playing
+                    .as_mut()
+                    .filter(|p| Arc::ptr_eq(&p.session, &session))
+                else {
+                    return;
+                };
+                if result && p.ready {
+                    p.finished = true;
+                    session.sound.stop();
+                } else {
                     v.stop_media(cx);
-                    v.notify("Can’t preview this media. Check the sender is online or save the original.",cx);
+                    v.notify(
+                        "Can’t open this. The sender may be offline or no longer have the file.",
+                        cx,
+                    );
                 }
                 cx.notify()
             });
-        }).detach();
+        })
+        .detach();
     }
     pub(super) fn lightbox(&self, cx: &mut Cx) -> Div {
         let mut frame = div()
@@ -184,7 +219,7 @@ impl Room {
             .p_6()
             .bg(rgba(0x06070bef));
         if let Some(active) = self.playing.as_ref()
-            && let Some(line) = self.lines.iter().find(|l| l.seq == active.seq)
+            && let Some(line) = self.lines().iter().find(|l| l.seq == active.seq)
             && let Some(card) = &line.media
         {
             frame =
@@ -205,7 +240,9 @@ impl Room {
             .playing
             .as_ref()
             .filter(|p| p.seq == seq && p.wide == wide);
-        let online = line.author.is_none_or(|id| self.members.contains_key(&id));
+        // The log keeps the thumbnail. The file itself stays on the author's PC.
+        let online = card.post.local.is_some()
+            || line.author.is_some_and(|id| self.members.contains_key(&id));
         let saving = self.saving.as_ref().is_some_and(|(s, _)| *s == seq);
         let mut bar = row()
             .gap_2()
@@ -360,7 +397,16 @@ impl Room {
                         16.,
                         INK,
                     ))
-                    .child(title(if online { action } else { "Sender offline" }, 14.)),
+                    .child(title(
+                        if online {
+                            action
+                        } else if line.author.is_none() {
+                            "No longer shared"
+                        } else {
+                            "Sender offline"
+                        },
+                        14.,
+                    )),
             );
         }
         col()
@@ -380,7 +426,7 @@ impl Room {
                     .h(px(34.))
                     .gap_2()
                     .child(text(tag, 11., LILAC).font_weight(FontWeight::BOLD))
-                    .child(title(line.body.clone(), 13.).flex_1().min_w_0().truncate()),
+                    .child(title(info.name.clone(), 13.).flex_1().min_w_0().truncate()),
             )
             .child(
                 div()

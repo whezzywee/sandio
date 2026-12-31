@@ -140,6 +140,7 @@ pub struct Config {
     pub reduce_motion: bool,
     pub noise_suppression: bool,
     pub lan_updates: bool,
+    pub relays: Option<Vec<String>>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -157,6 +158,7 @@ impl Default for Config {
             reduce_motion: false,
             noise_suppression: true,
             lan_updates: true,
+            relays: None,
         }
     }
 }

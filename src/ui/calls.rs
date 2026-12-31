@@ -46,7 +46,7 @@ impl Room {
     fn speakers(&self) -> Vec<PeerId> {
         self.members
             .iter()
-            .filter(|(_, m)| m.voice)
+            .filter(|(id, m)| m.voice && self.same_voice(**id))
             .map(|(id, _)| *id)
             .collect()
     }
@@ -295,7 +295,7 @@ impl Room {
         people.extend(
             self.members
                 .values()
-                .filter(|m| m.voice)
+                .filter(|m| m.voice && self.same_voice(m.id))
                 .map(|m| (Some(m.id), m.name.clone(), m.muted)),
         );
         let count = people.len();
@@ -840,8 +840,11 @@ impl Room {
             .map(|m| m.id)
             .collect();
         if !self.joined {
-            self.auto_leave = !self.members.values().any(|m| m.voice);
-            self.toggle_voice(w, cx)
+            self.auto_leave = !self.members.keys().any(|id| self.same_voice(*id));
+            self.toggle_voice(w, cx);
+            if !self.joined {
+                return;
+            }
         }
         for id in people {
             if self.mesh.call_signal(id, CallSignal::Ring) {
@@ -850,18 +853,16 @@ impl Room {
         }
         if self.outgoing.is_empty() {
             self.end_unanswered();
-            self.notify(
-                "Calling needs Sandio 0.3 on the other PC. You can still join voice.",
-                cx,
-            );
+            self.notify("Couldn’t ring anyone. You can still join voice.", cx);
         } else {
             self.ring_start = Some(Instant::now())
         }
     }
     fn end_unanswered(&mut self) {
         self.ring_start = None;
-        if self.auto_leave && !self.members.values().any(|m| m.voice) {
-            self.mesh.voice(false);
+        if self.auto_leave && !self.members.keys().any(|id| self.same_voice(*id)) {
+            self.mesh.voice_channel(None);
+            self.voice = None;
             self.joined = false;
             self.call_since = None;
         }

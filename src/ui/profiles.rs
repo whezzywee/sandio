@@ -519,7 +519,7 @@ impl Room {
                 row()
                     .gap_2()
                     .child(icon("signal", 18., LILAC))
-                    .child(title("Verified LAN updates", 14.).flex_1())
+                    .child(title("Verified updates from friends", 14.).flex_1())
                     .child(button(
                         "local-updates",
                         "",
@@ -575,7 +575,7 @@ impl Room {
             .child(button(
                 "paired",
                 "screen",
-                "Paired PCs",
+                "Saved devices",
                 RAISED,
                 cx,
                 |v, w, cx| v.show(Panel::Devices, w, cx),

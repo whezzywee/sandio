@@ -51,7 +51,6 @@ pub enum CallSignal {
     Cancel,
 }
 pub enum Event {
-    Media(PeerId, crate::attachment::Info),
     Calling(PeerId, CallSignal),
     Tested(PeerId, u64, f64),
     Addresses(Vec<Ipv4Addr>),
@@ -61,7 +60,6 @@ pub enum Event {
     Profile(PeerId, Profile),
     RoomName(String),
     Note(String),
-    Text(PeerId, String),
     Voice(PeerId, bool, bool),
     /// Our own call ended without us asking (device lost, no microphone).
     VoiceLost,
@@ -85,11 +83,9 @@ pub enum Event {
 }
 
 pub enum Command {
-    Media(Arc<crate::attachment::Local>),
     Fetch(u64, u64, Sender<Vec<u8>>),
     Measure(u64),
     Leave,
-    Text(String),
     Name(String),
     Profile(Profile),
     Calling(CallSignal),
@@ -126,13 +122,11 @@ enum Control {
         muted: bool,
         live: Option<Preset>,
     },
-    Media(crate::attachment::Info),
     Fetch(u64, u64, u64),
     Report(screen::Report),
     Ping,
     ProbeEnd(u64),
     ProbeAck(u64),
-    Text(String),
     Name(String),
     Profile(Profile),
     Calling(CallSignal),
@@ -176,7 +170,6 @@ struct Peer {
     key: Key,
     motion: Arc<Mutex<Motion>>,
     compatible: bool,
-    extras: bool,
     generation: u64,
     cmd: Sender<Command>,
     out: Outbox,
@@ -198,6 +191,7 @@ pub struct Mesh {
     name: Mutex<String>,
     profile: Mutex<Profile>,
     peers: Mutex<HashMap<PeerId, Peer>>,
+    published: Mutex<HashMap<u64, std::sync::Weak<crate::attachment::Local>>>,
     channel: Mutex<Option<String>>,
     devices: Mutex<Arc<voice::Devices>>,
     voice_stop: Mutex<Option<Arc<AtomicBool>>>,
@@ -255,6 +249,7 @@ impl Mesh {
             name: Mutex::new(name),
             profile: Mutex::default(),
             peers: Mutex::default(),
+            published: Mutex::default(),
             channel: Mutex::default(),
             devices: Mutex::default(),
             voice_stop: Mutex::default(),
@@ -327,6 +322,7 @@ impl Mesh {
             .as_ref()
             .and_then(|r| self.saved_room(r.tag()))
             .or_else(|| room.clone());
+        self.published.lock().unwrap().clear();
         self.generation.fetch_add(1, Ordering::AcqRel);
         drop(current);
         for p in self.peers.lock().unwrap().values() {
@@ -368,20 +364,20 @@ impl Mesh {
                 && p.cmd.try_send(Command::Calling(signal)).is_ok()
         })
     }
-    pub fn text(&self, s: String) -> usize {
-        self.broadcast(|| Command::Text(s.clone()))
-    }
-    pub fn post(&self, file: Arc<crate::attachment::Local>) -> usize {
-        self.peers
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|p| {
-                p.generation == self.generation()
-                    && p.extras
-                    && p.cmd.try_send(Command::Media(file.clone())).is_ok()
-            })
-            .count()
+    // Resolve fetches against the active log, including on links opened after the post.
+    pub fn publish_media<'a>(
+        &self,
+        room: &Room,
+        files: impl Iterator<Item = &'a Arc<crate::attachment::Local>>,
+    ) {
+        let current = self.room.read().unwrap();
+        if current
+            .as_ref()
+            .is_some_and(|r| r.tag() == room.tag() && r.key == room.key)
+        {
+            *self.published.lock().unwrap() =
+                files.map(|f| (f.info.id, Arc::downgrade(f))).collect();
+        }
     }
     pub fn media_chunk(&self, id: u64, key: u64, offset: u64) -> Option<Vec<u8>> {
         let (tx, rx) = bounded(1);
@@ -782,6 +778,7 @@ impl Mesh {
         let send = |msg: Control| out.send(control(&msg));
         let current = self.room.read().unwrap();
         ensure!(generation == self.generation());
+        let community = current.as_ref().and_then(|r| r.key.clone());
         let room_name = current.as_ref().map(|r| r.name.clone());
         // A volunteer relay should not carry whole releases.
         let updates = link.route != "relay";
@@ -835,8 +832,6 @@ impl Mesh {
         let mut pointer_tick = crossbeam_channel::never::<Instant>();
         let voice_flag = Arc::new(Mutex::new(remote_voice.clone()));
         let slot = Arc::new(VideoSlot::new(video_feedback));
-        // Only locally posted handles are reachable. Dropping the chat line revokes access.
-        let mut published = HashMap::<u64, std::sync::Weak<crate::attachment::Local>>::new();
         let mut reads = HashMap::<u64, (Sender<Vec<u8>>, Instant)>::new();
         let mut serial = 0u64;
         let mut reporting = Instant::now();
@@ -850,7 +845,6 @@ impl Mesh {
                 id,
                 Peer {
                     compatible: media_v3,
-                    extras,
                     key: link.peer,
                     endpoint: link.endpoint.clone(),
                     motion: motion.clone(),
@@ -912,8 +906,10 @@ impl Mesh {
         let heartbeat = tick(Duration::from_secs(2));
         let fast = tick(Duration::from_millis(150));
         let mut assembler = screen::Assembler::default();
-        let mut update =
-            crate::updates::Exchange::new(self.updates.clone(), if updates { release } else { None });
+        let mut update = crate::updates::Exchange::new(
+            self.updates.clone(),
+            if updates { release } else { None },
+        );
         let mut measuring: Option<(u64, Instant)> = None;
         let mut access: Option<u64> = None;
         let (mut speaking, mut loud_at) = (false, Instant::now());
@@ -1013,7 +1009,6 @@ impl Mesh {
                         send(Control::ProbeEnd(round))?;
                     }
                     Command::Leave => return Ok(()),
-                    Command::Text(s) => send(Control::Text(s))?,
                     Command::Name(s) => send(Control::Name(s))?,
                     Command::Profile(p) => send_profile(p)?,
                     Command::Calling(signal) => {
@@ -1056,13 +1051,6 @@ impl Mesh {
                                 send(Control::Input(serial, p))?;
                             }
                             send(Control::Input(serial, input))?;
-                        }
-                    }
-                    Command::Media(file) => {
-                        if extras {
-                            published.retain(|_, v| v.strong_count() > 0);
-                            published.insert(file.info.id, Arc::downgrade(&file));
-                            send(Control::Media(file.info.clone()))?;
                         }
                     }
                     Command::Fetch(key, offset, tx) => {
@@ -1309,16 +1297,25 @@ impl Mesh {
                         _ => anyhow::bail!("Unknown packet"),
                     }
                     match serde_json::from_slice::<Control>(&data[1..])? {
-                        Control::Media(info) => {
-                            if extras && info.valid() {
-                                self.emit_at(generation, Event::Media(id, info));
-                            }
-                        }
                         Control::Fetch(key, offset, seq) => {
                             if extras {
                                 let mut packet = vec![12];
                                 packet.extend(seq.to_le_bytes());
-                                if let Some(file) = published.get(&key).and_then(|f| f.upgrade())
+                                let file = {
+                                    let current = self.room.read().unwrap();
+                                    ensure!(
+                                        generation == self.generation()
+                                            && current.as_ref().is_some_and(
+                                                |r| r.tag() == tag && r.key == community
+                                            )
+                                    );
+                                    self.published
+                                        .lock()
+                                        .unwrap()
+                                        .get(&key)
+                                        .and_then(|f| f.upgrade())
+                                };
+                                if let Some(file) = file
                                     && let Ok(data) = file.read(offset)
                                 {
                                     packet.extend(data);
@@ -1339,10 +1336,6 @@ impl Mesh {
                             }
                         }
                         Control::Hello { .. } | Control::Ping => {}
-                        Control::Text(s) if s.len() <= 8192 => {
-                            self.emit_at(generation, Event::Text(id, s))
-                        }
-                        Control::Text(_) => {}
                         Control::Profile(p) => {
                             if media_v3 && p.valid() {
                                 self.emit_at(generation, Event::Profile(id, p));
@@ -1638,8 +1631,7 @@ mod tests {
             let original = std::fs::read(&path).unwrap();
             let f = Local::open(path).unwrap();
             assert!(f.info.thumbnail().is_some());
-            assert_eq!(a.mesh.post(f.clone()), 1);
-            b.wait(|e| matches!(e,Event::Media(id,i) if *id==ana && i.id==f.info.id));
+            a.mesh.publish_media(&room, std::iter::once(&f));
             let post = Post {
                 info: f.info.clone(),
                 local: None,
@@ -1683,6 +1675,16 @@ mod tests {
             }
             let saved = src(Arc::default()).save().unwrap();
             assert_eq!(std::fs::read(saved).unwrap(), original);
+            let later = Node::new("Cy", &room);
+            link(&a, &later);
+            a.id_of("Cy");
+            let author = later.id_of("Ana");
+            assert_eq!(
+                later.mesh.media_chunk(author, f.info.id, 0).unwrap(),
+                original[..PART.min(original.len())]
+            );
+            later.mesh.set_room(None);
+            a.wait(|e| matches!(e, Event::Left(_)));
             drop(f);
             assert!(src(Arc::default()).read_exact(&mut [0; 16]).is_err());
         }
@@ -1772,7 +1774,10 @@ mod tests {
         wait_for(|| a.mesh.pairing().is_some() && b.mesh.pairing().is_some());
         let check = a.mesh.pairing().unwrap().check;
         assert_eq!(check, b.mesh.pairing().unwrap().check);
-        assert_eq!(a.mesh.text("before pairing".into()), 0);
+        assert_eq!(
+            a.mesh.broadcast(|| Command::Name("before pairing".into())),
+            0
+        );
         a.mesh.answer(check, true).unwrap();
         assert_eq!(a.mesh.online(), 0);
         assert!(a.mesh.devices().is_empty());
@@ -1785,8 +1790,8 @@ mod tests {
         assert_eq!(a.id_of("New name"), before);
         let aid = b.id_of("Ana");
         assert!(a.mesh.pairing().is_none() && b.mesh.pairing().is_none());
-        assert_eq!(a.mesh.text("after update".into()), 1);
-        b.wait(|e| matches!(e,Event::Text(id,t) if *id==aid && t=="after update"));
+        assert_eq!(a.mesh.broadcast(|| Command::Name("after update".into())), 1);
+        b.wait(|e| matches!(e,Event::Renamed(id,t) if *id==aid && t=="after update"));
         let stranger = Node::new("New name", &room);
         connect_pair(&a, &stranger);
         wait_for(|| a.mesh.pairing().is_some() && stranger.mesh.pairing().is_some());
@@ -1823,9 +1828,9 @@ mod tests {
         c.id_of("Ana");
         c.id_of("Ben");
         assert_eq!(a.mesh.online(), 2);
-        assert_eq!(a.mesh.text("hey 🎧".into()), 2);
-        b.wait(|e| matches!(e, Event::Text(from, m) if *from == ana && m == "hey 🎧"));
-        c.wait(|e| matches!(e, Event::Text(_, m) if m == "hey 🎧"));
+        assert_eq!(a.mesh.broadcast(|| Command::Name("hey 🎧".into())), 2);
+        b.wait(|e| matches!(e, Event::Renamed(from, m) if *from == ana && m == "hey 🎧"));
+        c.wait(|e| matches!(e, Event::Renamed(_, m) if m == "hey 🎧"));
         // Voice state is announced, not audio (no sound devices in CI).
         a.mesh.mute(true);
         b.mesh.set_name("Benny".into());
@@ -1869,10 +1874,10 @@ mod tests {
         // Check the outbound gate independently of the inbound gate.
         *b.mesh.channel.lock().unwrap() = Some("voice".into());
         a.mesh.send_voice(&stop, &packet);
-        a.mesh.text("marker".into());
+        a.mesh.broadcast(|| Command::Name("marker".into()));
         b.wait(|event| {
             assert!(!matches!(event, Event::Speaking(Some(_), true)));
-            matches!(event,Event::Text(_,s) if s=="marker")
+            matches!(event,Event::Renamed(_,s) if s=="marker")
         });
         announce(&b.mesh, "voice");
         a.wait(|e| matches!(e, Event::Voice(id,true,_) if *id==bob));
@@ -1955,18 +1960,18 @@ mod tests {
         a.id_of("Ben");
         b.id_of("Ana");
         let generation = a.mesh.generation();
-        b.mesh.text("sent in Den".into());
+        b.mesh.broadcast(|| Command::Name("sent in Den".into()));
         a.mesh.set_room(Some(second.clone()));
         assert_ne!(generation, a.mesh.generation());
-        assert_eq!(a.mesh.text("only in Loft".into()), 0);
+        assert_eq!(a.mesh.broadcast(|| Command::Name("only in Loft".into())), 0);
         b.wait(|e| matches!(e, Event::Left(_)));
         a.wait(|e| matches!(e, Event::Left(_)));
         b.mesh.set_room(Some(second));
         link(&a, &b);
         a.id_of("Ben");
         b.id_of("Ana");
-        assert_eq!(a.mesh.text("new chat".into()), 1);
-        b.wait(|e| matches!(e,Event::Text(_,msg) if msg=="new chat"));
+        assert_eq!(a.mesh.broadcast(|| Command::Name("new chat".into())), 1);
+        b.wait(|e| matches!(e,Event::Renamed(_,msg) if msg=="new chat"));
     }
 
     #[test]
@@ -1985,8 +1990,8 @@ mod tests {
         for _ in 0..2 {
             a.wait(|e| matches!(e,Event::Tested(_,91,n) if *n>0.));
         }
-        assert_eq!(a.mesh.text("after".into()), 2);
-        b.wait(|e| matches!(e,Event::Text(_,s) if s=="after"));
+        assert_eq!(a.mesh.broadcast(|| Command::Name("after".into())), 2);
+        b.wait(|e| matches!(e,Event::Renamed(_,s) if s=="after"));
     }
     #[test]
     fn jpeg_feedback_survives_rewatch_and_file_transfer() {
@@ -2313,7 +2318,7 @@ mod tests {
         );
         a.mesh.stop_live();
         b.wait(|e| matches!(e, Event::WatchEnded));
-        b.mesh.text("still connected".into());
-        a.wait(|e| matches!(e, Event::Text(_, s) if s == "still connected"));
+        b.mesh.broadcast(|| Command::Name("still connected".into()));
+        a.wait(|e| matches!(e, Event::Renamed(_, s) if s == "still connected"));
     }
 }

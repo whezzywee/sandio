@@ -207,7 +207,14 @@ impl Room {
                     .child(icon("signal", 20., GREEN))
                     .child(text(result, 13., GRAY).flex_1())
                     .when(!busy, |r| {
-                        r.child(button("probe", "", "Test LAN", RAISED, cx, Self::test_lan))
+                        r.child(button(
+                            "probe",
+                            "",
+                            "Test speed",
+                            RAISED,
+                            cx,
+                            Self::test_lan,
+                        ))
                     }),
             )
             .child(

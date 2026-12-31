@@ -290,7 +290,7 @@ impl Render for Mini {
         let speaker = r
             .members
             .values()
-            .find(|m| m.voice && !m.muted && r.talking.contains(&Some(m.id)));
+            .find(|m| m.voice && r.same_voice(m.id) && !m.muted && r.talking.contains(&Some(m.id)));
         let title = if self.pip {
             format!("{}’s screen", r.who(r.watch.unwrap()))
         } else if self.stats {

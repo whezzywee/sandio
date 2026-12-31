@@ -5,14 +5,16 @@ use crate::{
     input::{self, TextInput},
     lan,
     mesh::{CallSignal, Event, Member, Mesh, PeerId},
+    peer,
     room::{self, Config, Room as NetworkRoom},
     screen::{Input as Remote, Preset},
     sources::Source,
+    trust::Tag,
 };
 use gpui::{prelude::*, *};
 use std::{
     cell::Cell,
-    collections::{BTreeMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashSet},
     net::{Ipv4Addr, SocketAddrV4},
     path::PathBuf,
     rc::Rc,
@@ -46,15 +48,10 @@ enum Panel {
     Control,
     Leave,
     Help,
-}
-struct Message {
-    media: Option<chat_media::Card>,
-    author: Option<PeerId>,
-    name: String,
-    body: String,
-    time: String,
-    seq: usize,
-    file: bool,
+    Channel,
+    Rename,
+    EditMessage,
+    Handover,
 }
 struct FileTask {
     name: String,
@@ -108,11 +105,24 @@ pub struct Room {
     talking: HashSet<Option<PeerId>>,
     addresses: Vec<Ipv4Addr>,
     port_busy: bool,
-    finding: bool,
+    offline: bool,
+    dht: bool,
+    relays: Entity<TextInput>,
+    rooms: BTreeMap<Tag, peer::Community>,
+    channel: Option<(Tag, String)>,
+    feeds: BTreeMap<(Tag, String), log::Feed>,
+    changes: BTreeMap<u64, (usize, Option<String>)>,
+    voice: Option<String>,
+    voices: BTreeMap<PeerId, String>,
+    field: Entity<TextInput>,
+    editing: Option<usize>,
+    channel_form: channels::Form,
+    person_key: Option<String>,
+    /// The action waiting for a second click.
+    sure: Option<String>,
     joined: bool,
     muted: bool,
     deaf: bool,
-    lines: VecDeque<Message>,
     seq: usize,
     scroll: ScrollHandle,
     transfers: BTreeMap<(PeerId, bool), FileTask>,
@@ -242,7 +252,14 @@ fn entry(field: &Entity<TextInput>, w: &Window, cx: &App) -> Div {
 }
 mod banner;
 mod calls;
+mod channels;
 mod chat_media;
+mod community;
+mod log;
+mod messages;
+mod moderation;
+use community::{peer_id, rank, route};
+use log::Message;
 mod floating;
 mod layout;
 mod markup;
@@ -281,6 +298,7 @@ impl Room {
             .store(config.lan_updates, Ordering::Relaxed);
         mesh.set_devices(config.devices.clone());
         mesh.set_profile(config.profile.clone());
+        Self::listen(&mesh, w, cx);
         if !args.bench {
             lan::start(mesh.clone(), args.port);
             if let Some(a) = args.connect {
@@ -318,6 +336,7 @@ impl Room {
                 if this
                     .update(cx, |v, cx| {
                         v.tick_calls(cx);
+                        v.retry_posts(cx);
                         if v.live.is_some()
                             || v.watch.is_some()
                             || v.joined
@@ -336,7 +355,7 @@ impl Room {
         let faces = profiles::faces();
         let themes = profiles::themes();
         let mine = Look::load(&config.profile, &faces, &themes);
-        let composer = input::new(cx, "Message everyone in this room", "");
+        let composer = input::new(cx, "Message this channel", "");
         let name = input::new(cx, "Your name", &config.name);
         cx.observe(&name, |_, _, cx| cx.notify()).detach();
         let code = input::new(cx, "Enter room code", "");
@@ -388,11 +407,27 @@ impl Room {
             talking: HashSet::new(),
             addresses: vec![],
             port_busy: false,
-            finding: config.room().is_some(),
+            offline: false,
+            dht: false,
+            relays: input::new(
+                cx,
+                "Optional relay public keys",
+                &config.relays.as_deref().unwrap_or_default().join(", "),
+            ),
+            rooms: Default::default(),
+            channel: None,
+            feeds: Default::default(),
+            changes: Default::default(),
+            voice: None,
+            voices: Default::default(),
+            field: input::new(cx, "Name", ""),
+            editing: None,
+            channel_form: Default::default(),
+            person_key: None,
+            sure: None,
             joined: false,
             muted: false,
             deaf: false,
-            lines: VecDeque::new(),
             seq: 0,
             scroll: ScrollHandle::new(),
             transfers: BTreeMap::new(),
@@ -446,30 +481,15 @@ impl Room {
     fn device(&self, id: PeerId) -> String {
         self.members
             .get(&id)
-            .map(|m| format!("{}  ({})", m.name, m.ip))
+            .map(|m| format!("{}  ({})", m.name, route(&m.ip)))
             .unwrap_or_else(|| "Disconnected".into())
     }
     fn who(&self, id: PeerId) -> String {
         self.members
             .get(&id)
             .map(|m| m.name.clone())
+            .or_else(|| self.by_id(id).map(|m| m.name.clone()))
             .unwrap_or("Guest".into())
-    }
-    fn add(&mut self, author: Option<PeerId>, name: String, body: String, file: bool) {
-        self.seq += 1;
-        if self.lines.len() == 250 {
-            self.lines.pop_front();
-        }
-        self.lines.push_back(Message {
-            media: None,
-            author,
-            name,
-            body,
-            file,
-            seq: self.seq,
-            time: chrono::Local::now().format("%H:%M").to_string(),
-        });
-        self.scroll.scroll_to_bottom();
     }
     fn event(&mut self, e: Event, cx: &mut Cx) {
         match e {
@@ -479,9 +499,6 @@ impl Room {
                 {
                     self.modal = None;
                 }
-                if self.mesh.pairing().is_some() {
-                    self.finding = true;
-                }
             }
             Event::Calling(id, signal) => self.signal(id, signal, cx),
             Event::Profile(id, p) => {
@@ -489,7 +506,6 @@ impl Room {
                     .insert(id, Look::load(&p, &self.faces, &self.themes));
             }
             Event::Joined(m) => {
-                self.finding = false;
                 self.probe = None;
                 self.members.insert(m.id, m);
                 self.sync_positions();
@@ -497,14 +513,14 @@ impl Room {
             Event::Left(id) => {
                 self.probe = None;
                 if self.playing.as_ref().is_some_and(|p| {
-                    self.lines
+                    self.lines()
                         .iter()
                         .any(|line| line.seq == p.seq && line.author == Some(id))
                 }) {
                     self.stop_media(cx);
                 }
                 self.members.remove(&id);
-                self.finding = true;
+                self.voices.remove(&id);
                 self.signal(id, CallSignal::Cancel, cx);
                 self.signal(id, CallSignal::Decline, cx);
                 self.looks.remove(&id);
@@ -522,12 +538,8 @@ impl Room {
                 }
             }
             Event::RoomName(s) => {
-                if let Some(r) = self.config.rooms.get_mut(self.config.active)
-                    && r.name.starts_with("Room ")
-                    && r.name.len() == 9
-                {
+                if let Some(r) = self.config.rooms.get_mut(self.config.active) {
                     r.name = room::clean_name(&s, "Home");
-                    self.save(cx);
                 }
             }
             Event::Renamed(id, s) => {
@@ -541,18 +553,6 @@ impl Room {
             }
             Event::PortBusy => self.port_busy = true,
             Event::Note(s) => self.notify(s, cx),
-            Event::Media(id, info) => {
-                if self.on_stage() {
-                    self.unread += 1;
-                }
-                self.post_media(Some(id), crate::attachment::Post { info, local: None });
-            }
-            Event::Text(id, s) => {
-                if self.on_stage() {
-                    self.unread += 1;
-                }
-                self.add(Some(id), self.who(id), s, false)
-            }
             Event::Voice(id, on, mute) => {
                 if on {
                     self.outgoing.remove(&id);
@@ -591,6 +591,7 @@ impl Room {
                 self.talking.remove(&None);
                 self.cancel_calls();
                 self.joined = false;
+                self.voice = None;
                 self.call_since = None;
             }
             Event::Live(id, p) => {
@@ -715,21 +716,14 @@ impl Room {
             }
             Event::Finish(id, out, s, ok) => {
                 self.transfers.remove(&(id, out));
-                if ok {
-                    let peer = self.who(id);
-                    if out {
-                        self.add(
-                            None,
-                            self.config.name.clone(),
-                            format!("Sent to {peer}   ·   {s}"),
-                            true,
-                        )
-                    } else {
-                        self.add(Some(id), peer, format!("Saved   ·   {s}"), true)
-                    }
+                let status = if !ok {
+                    s
+                } else if out {
+                    format!("Sent to {}   ·   {s}", self.who(id))
                 } else {
-                    self.notify(s, cx)
-                }
+                    format!("Saved from {}   ·   {s}", self.who(id))
+                };
+                self.notify(status, cx)
             }
             Event::Tested(id, round, mbps) => {
                 if let Some(test) = &mut self.probe
@@ -754,6 +748,7 @@ impl Room {
             }
         }
         self.modal = Some(p);
+        self.sure = None;
         self.slider = None;
         self.dragging = None;
         self.note = None;
@@ -771,6 +766,7 @@ impl Room {
                 self.preview = self.mine.clone();
                 self.name.focus_handle(cx)
             }
+            Panel::Channel | Panel::EditMessage | Panel::Rename => self.field.focus_handle(cx),
             Panel::Rooms => self.code.focus_handle(cx),
             Panel::Help => self.address.focus_handle(cx),
             _ => self.neutral.clone(),
@@ -780,6 +776,7 @@ impl Room {
     fn close(&mut self, w: &mut Window, cx: &mut Cx) {
         self.menu = None;
         self.modal = None;
+        self.sure = None;
         self.confirm = None;
         if self.viewing {
             self.viewer.focus(w, cx)
@@ -811,7 +808,7 @@ impl Room {
     fn switch(&mut self, w: &mut Window, cx: &mut Cx) {
         self.cancel_calls();
         self.incoming = None;
-        self.finding = true;
+        self.select_text(None, w, cx);
         self.stop_media(cx);
         if let Some((_, task)) = self.saving.take() {
             task.cancel();
@@ -824,14 +821,17 @@ impl Room {
         self.attachment = None;
         self.call_since = None;
         self.sync_positions();
-        self.lines.clear();
+        self.voices.clear();
+        self.voice = None;
+        self.unread = 0;
         self.talking.clear();
         self.transfers.clear();
         self.probe = None;
         self.joined = false;
         self.live = None;
         self.clear_view(cx);
-        self.composer.update(cx, |i, cx| i.reset(w, cx));
+        self.first_text(w, cx);
+        self.refresh_media();
         self.code.update(cx, |i, cx| i.reset(w, cx));
         self.note = None;
         self.close(w, cx);
@@ -864,7 +864,6 @@ impl Room {
             return;
         }
         self.switch(w, cx);
-        self.finding = join;
     }
     fn copy_code(&mut self, _: &mut Window, cx: &mut Cx) {
         if let Some(r) = self.config.room() {
@@ -917,7 +916,12 @@ impl Room {
             return;
         }
         match self.modal {
+            Some(Panel::Help) if self.relays.focus_handle(cx).is_focused(w) => {
+                self.save_relays(w, cx)
+            }
             Some(Panel::Help) => self.connect(w, cx),
+            Some(Panel::Rename | Panel::Channel) => self.save_channel(w, cx),
+            Some(Panel::EditMessage) => self.save_edit(w, cx),
             Some(Panel::Preferences) if self.styling => {
                 let field = if self.edit_css { &self.css } else { &self.html };
                 field.update(cx, |i, cx| i.newline(w, cx))
@@ -933,22 +937,32 @@ impl Room {
             }
             None if self.on_stage() => {}
             None => {
-                let s = self.composer.read(cx).content.trim().to_owned();
-                if s.len() <= 8192 && !self.send_attachment(cx) {
+                let Some(key) = self.channel.clone().filter(|key| self.can_post(key)) else {
+                    return;
+                };
+                let body = self.composer.read(cx).content.trim().to_owned();
+                if body.len() > 8192 || body.contains('\0') {
+                    self.notify("Use up to 8192 bytes of text.", cx);
                     return;
                 }
-                if s.is_empty() {
-                    cx.notify();
+                if self
+                    .attachment
+                    .as_ref()
+                    .is_some_and(|p| crate::attachment::kind(p).is_some())
+                {
+                    if self.preparing {
+                        self.notify("Finishing your previous preview…", cx);
+                        return;
+                    }
+                    if let Some(path) = self.attachment.take() {
+                        self.share_media(path, key, body, cx);
+                    }
+                } else if !self.send_attachment(cx)
+                    || (!body.is_empty() && !self.enqueue(key, body, None, cx))
+                {
                     return;
                 }
-                if s.len() > 8192 {
-                    self.notify("Try sending a shorter message.", cx)
-                } else if self.mesh.text(s.clone()) == 0 {
-                    self.notify("Waiting for someone to join. Your draft is still here.", cx)
-                } else {
-                    self.add(None, self.config.name.clone(), s, false);
-                    self.composer.update(cx, |i, cx| i.reset(w, cx));
-                }
+                self.composer.update(cx, |i, cx| i.reset(w, cx));
                 self.composer.focus_handle(cx).focus(w, cx);
             }
         }
@@ -965,18 +979,6 @@ impl Room {
         let Some(path) = self.attachment.as_ref() else {
             return true;
         };
-        if crate::attachment::kind(path).is_some() {
-            if self.preparing {
-                self.notify("Finishing your previous preview…", cx);
-                return false;
-            }
-            if self.members.is_empty() {
-                self.notify("Wait for someone to join before sharing.", cx);
-                return false;
-            }
-            self.share_media(path.clone(), cx);
-            return true;
-        }
         if self.transfers.keys().any(|(_, out)| *out) {
             self.notify("Finish sending the current file first.", cx);
             return false;
@@ -1013,21 +1015,20 @@ impl Room {
         self.mesh.mute(self.muted);
     }
     fn toggle_voice(&mut self, w: &mut Window, cx: &mut Cx) {
-        let next = !self.joined;
-        if !next {
-            self.talking.remove(&None);
-        }
         if self.joined {
-            self.cancel_calls()
+            self.cancel_calls();
+            self.talking.remove(&None);
+            self.joined = false;
+            self.call_since = None;
+            self.voice = None;
+            self.mesh.voice_channel(None);
+            self.sync_positions();
+            self.close(w, cx);
+        } else if let Some(channel) = self.voice_choice() {
+            self.join_voice(channel.id.clone(), w, cx)
         } else {
-            self.incoming = None;
+            self.notify("No available voice channel.", cx)
         }
-        self.joined = next;
-        self.call_since = self.joined.then(Instant::now);
-        self.collapsed = false;
-        self.sync_positions();
-        self.mesh.voice(self.joined);
-        self.close(w, cx);
     }
     fn start_watch(&mut self, id: PeerId, w: &mut Window, cx: &mut Cx) {
         if self.watch != Some(id) {
@@ -1135,7 +1136,7 @@ impl Room {
             .items_center()
             .child(title("Invite someone to your room", 22.))
             .child(text(
-                "Enter this code once on a new PC, then compare the pairing check.",
+                "Share the code privately. Compare the numbers before approving.",
                 14.,
                 GRAY,
             ))
@@ -1150,162 +1151,24 @@ impl Room {
                     .child(button("copy", "copy", "Copy", RAISED, cx, Self::copy_code)),
             )
             .child(text(
-                "Keep this code private. Paired PCs reconnect after updates.",
+                "A moderator, admin or owner must approve new members.",
                 13.,
                 GRAY,
             ))
     }
-    fn messages(&self, cx: &mut Cx) -> AnyElement {
-        if self.lines.is_empty() {
-            let body = if self.finding && self.members.is_empty() {
-                col()
-                    .items_center()
-                    .gap_3()
-                    .child(icon("radar", 32., LILAC))
-                    .child(title("Looking for paired PCs…", 22.))
-                    .child(text(
-                        "Open Sandio on both PCs in this room. No need to enter the code again.",
-                        14.,
-                        GRAY,
-                    ))
-                    .child(
-                        row()
-                            .gap_2()
-                            .child(button(
-                                "new-code",
-                                "",
-                                "Paired PCs",
-                                RAISED,
-                                cx,
-                                |v, w, cx| v.show(Panel::Devices, w, cx),
-                            ))
-                            .child(button(
-                                "find-help",
-                                "wifi",
-                                "Connection help",
-                                PANEL,
-                                cx,
-                                |v, w, cx| v.show(Panel::Help, w, cx),
-                            )),
-                    )
-            } else if self.members.is_empty() {
-                self.invitation(cx).child(
-                    button(
-                        "join-instead",
-                        "",
-                        "Join a different room",
-                        PANEL,
-                        cx,
-                        |v, w, cx| v.show(Panel::Rooms, w, cx),
-                    )
-                    .mt_2(),
-                )
-            } else {
-                col()
-                    .gap_2()
-                    .items_center()
-                    .child(icon("chat", 32., LILAC))
-                    .child(title(
-                        if self.joined {
-                            "Room chat"
-                        } else {
-                            "You’re connected"
-                        },
-                        22.,
-                    ))
-                    .child(text(
-                        if self.joined {
-                            "Your voice call stays connected while you chat."
-                        } else {
-                            "Write a message or join voice to start talking."
-                        },
-                        14.,
-                        GRAY,
-                    ))
-            };
-            return col()
-                .flex_1()
-                .min_h_0()
-                .overflow_hidden()
-                .justify_center()
-                .items_center()
-                .child(self.enter_panel("empty", body))
-                .into_any_element();
-        }
-        let mut history = div()
-            .flex_1()
-            .min_h_0()
-            .id("chat-log")
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .px_5()
-            .py_4();
-        for line in &self.lines {
-            let body = line.body.clone();
-            let message = div()
-                .rounded(px(10.))
-                .hover(|s| s.bg(rgba(0xffffff06)))
-                .flex()
-                .gap_3()
-                .py_2()
-                .child(div().id(("message-face", line.seq)).child(self.avatar(
-                    line.author,
-                    &line.name,
-                    38.,
-                    self.talking.contains(&line.author),
-                )))
-                .child(
-                    col()
-                        .gap(px(4.))
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            row()
-                                .gap_3()
-                                .child(title(line.name.clone(), 14.))
-                                .child(text(line.time.clone(), 12., GRAY)),
-                        )
-                        .when_some(line.media.as_ref(), |d, media| {
-                            d.child(self.media_card(line, media, false, cx))
-                        })
-                        .when(line.media.is_none(), |d| {
-                            d.child(
-                                row()
-                                    .gap_2()
-                                    .when(line.file, |r| r.child(icon("file", 18., LILAC)))
-                                    .child(
-                                        text(
-                                            line.body.clone(),
-                                            15.,
-                                            if line.file { LILAC } else { INK },
-                                        )
-                                        .flex_1()
-                                        .min_w_0()
-                                        .id(("body", line.seq))
-                                        .cursor_pointer()
-                                        .on_click(
-                                            cx.listener(move |v, _, _, cx| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    body.clone(),
-                                                ));
-                                                v.notify("Copied.", cx);
-                                            }),
-                                        ),
-                                    ),
-                            )
-                        }),
-                );
-            history = history.child(if line.seq == self.seq {
-                self.enter_panel(("message", line.seq), message)
-            } else {
-                message.into_any_element()
-            });
-        }
-        history.into_any_element()
-    }
-
     fn notices(&self, cx: &mut Cx) -> Div {
         let mut area = col().flex_none();
+        if self.community().is_some_and(|r| r.conflict) {
+            area = area.child(
+                text(
+                    "Another community may use this code. The rooms stay separate.",
+                    13.,
+                    GRAY,
+                )
+                .px_4()
+                .py_1(),
+            );
+        }
         if self.incoming.is_some() || !self.outgoing.is_empty() {
             area = area.child(self.call_notice(cx));
         }
@@ -1365,7 +1228,7 @@ impl Room {
                                 if p.accepted {
                                     "Waiting for the other PC to confirm…"
                                 } else {
-                                    "Compare these numbers on both PCs before pairing."
+                                    "Compare these numbers on both PCs before approving."
                                 },
                                 14.,
                                 INK,
@@ -1377,7 +1240,7 @@ impl Room {
         if self.port_busy {
             area = area.child(
                 text(
-                    "Offline. Close other copies of Sandio. We’ll retry automatically.",
+                    "Local discovery is busy. Close other copies of Sandio to retry.",
                     14.,
                     INK,
                 )
@@ -1398,7 +1261,7 @@ impl Room {
                 .filter(|m| {
                     m.live.is_some()
                         && self.watch.is_none_or(|id| id == m.id)
-                        && (!self.on_stage() || !m.voice || self.watch.is_some())
+                        && (!self.on_stage() || !self.same_voice(m.id) || self.watch.is_some())
                 })
                 .take(if self.on_stage() { 1 } else { 2 })
             {
@@ -1545,8 +1408,49 @@ impl Room {
                 }
             }
             Panel::Invite => {
-                body = self.invitation(cx);
+                body = self
+                    .invitation(cx)
+                    .when(self.level() >= 3, |d| {
+                        d.child(button(
+                            "reset-invite",
+                            "",
+                            "Reset invite code",
+                            RAISED,
+                            cx,
+                            |v, _, cx| {
+                                if let Some(tag) = v.mesh.tag() {
+                                    v.command(v.mesh.reset_invite(tag), cx);
+                                }
+                            },
+                        ))
+                    })
+                    .child(self.ban_list(cx));
                 ""
+            }
+            Panel::Channel | Panel::Rename => {
+                body = self.channel_editor(w, cx);
+                if p == Panel::Rename {
+                    "Rename room"
+                } else if self.channel_form.id.is_some() {
+                    "Edit channel"
+                } else {
+                    "Add channel"
+                }
+            }
+            Panel::EditMessage => {
+                body = body.child(entry(&self.field, w, cx)).child(button(
+                    "save-message",
+                    "check",
+                    "Save changes",
+                    BLUE,
+                    cx,
+                    Self::save_edit,
+                ));
+                "Edit message"
+            }
+            Panel::Handover => {
+                body = self.handover(cx);
+                "Transfer ownership?"
             }
             Panel::Rooms => {
                 let mut list = div().id("saved").max_h(px(156.)).overflow_y_scroll();
@@ -1583,6 +1487,21 @@ impl Room {
                 }
                 body = body
                     .child(list)
+                    .when(self.level() >= 3, |d| {
+                        d.child(button(
+                            "rename-room",
+                            "gear",
+                            "Rename current room",
+                            RAISED,
+                            cx,
+                            |v, w, cx| {
+                                if let Some(room) = v.config.room() {
+                                    v.field = input::new(cx, "Room name", &room.name);
+                                    v.show(Panel::Rename, w, cx)
+                                }
+                            },
+                        ))
+                    })
                     .child(button(
                         "new-room",
                         "plus",
@@ -1606,7 +1525,7 @@ impl Room {
                             )),
                     )
                     .child(text(
-                        "Switching rooms ends calls and clears this chat.",
+                        "Switching rooms ends calls. Your messages stay in each room.",
                         13.,
                         GRAY,
                     ));
@@ -1617,7 +1536,7 @@ impl Room {
                 "Edit profile"
             }
             Panel::Person => {
-                body = self.person_card(cx);
+                body = self.member_panel(cx);
                 "Profile"
             }
             Panel::Spatial => {
@@ -1626,21 +1545,14 @@ impl Room {
             }
             Panel::Devices => {
                 let devices = self.mesh.devices();
-                body=body.child(text("Paired PCs reconnect automatically in this room. Forget a PC to disconnect it and require a fresh check.",14.,GRAY));
+                body=body.child(text("These records are local. Forgetting a device does not remove its room membership.",14.,GRAY));
                 let mut list = col()
                     .id("paired-list")
                     .overflow_y_scroll()
                     .max_h(px(314.))
                     .gap_2();
                 if devices.is_empty() {
-                    list = list.child(
-                        text(
-                            "No saved PCs yet. Open Sandio on both PCs and compare the numbers.",
-                            14.,
-                            LILAC,
-                        )
-                        .p_3(),
-                    )
+                    list = list.child(text("No devices saved yet.", 14., LILAC).p_3())
                 }
                 for (i, d) in devices.into_iter().enumerate() {
                     let status = if d.blocked {
@@ -1651,7 +1563,7 @@ impl Room {
                     {
                         "Connected"
                     } else {
-                        "Paired"
+                        "Known"
                     };
                     list = list.child(
                         row()
@@ -1690,37 +1602,14 @@ impl Room {
                     );
                 }
                 body = body.child(list);
-                "Paired PCs"
+                "Saved devices"
             }
             Panel::Settings => {
                 body = self.settings(cx);
                 "Settings"
             }
             Panel::Leave => {
-                body = body
-                    .child(text(
-                        "You’ll need the code to rejoin. Saved files stay in your inbox.",
-                        14.,
-                        GRAY,
-                    ))
-                    .child(
-                        row()
-                            .gap_2()
-                            .justify_end()
-                            .child(button("cancel", "", "Cancel", RAISED, cx, Self::close))
-                            .child(button("leave", "", "Leave room", RED, cx, |v, w, cx| {
-                                if v.mesh
-                                    .forget_room(v.config.rooms[v.config.active].tag())
-                                    .is_err()
-                                {
-                                    v.notify("Couldn’t clear saved PCs for this room.", cx);
-                                    return;
-                                }
-                                v.config.rooms.remove(v.config.active);
-                                v.config.active = 0;
-                                v.switch(w, cx)
-                            })),
-                    );
+                body = self.leave_dialog(cx);
                 "Leave this room?"
             }
             Panel::Help => {
@@ -1730,13 +1619,17 @@ impl Room {
                     .map(ToString::to_string)
                     .collect::<Vec<_>>()
                     .join("   ·   ");
-                body=body.child(text("Check that both PCs are updated, in the same saved room and on the same home network. Allow Sandio on private networks in Windows Firewall.",14.,GRAY))
+                body=body.child(text("Open the same room on both PCs. Sandio can connect over the internet or a local network.",14.,GRAY))
                     .child(title("This PC’s local address",14.).mt_2())
-                    .child(text(if ips.is_empty(){"No network found".into()}else{ips},16.,LILAC))
-                    .child(title("Connect to another PC manually",14.).mt_2())
+                    .child(text(if ips.is_empty(){"No local address".into()}else{ips},16.,LILAC))
+                    .child(title("Connect on the local network",14.).mt_2())
                     .child(row().gap_2().child(div().flex_1().min_w_0().child(entry(&self.address,w,cx)))
-                        .child(button("connect","","Connect",BLUE,cx,Self::connect)));
-                "Can’t see each other?"
+                        .child(button("connect","","Connect",BLUE,cx,Self::connect)))
+                    .child(title("Relay keys · Optional",14.).mt_2())
+                    .child(text("Separate public keys with commas. Relays are used only if a direct connection fails.",13.,GRAY))
+                    .child(row().gap_2().child(div().flex_1().min_w_0().child(entry(&self.relays,w,cx)))
+                        .child(button("relay-save","","Save",BLUE,cx,Self::save_relays)));
+                "Connection help"
             }
             Panel::Control => {
                 let viewers = self.mesh.host().map(|h| h.viewers()).unwrap_or_default();
@@ -1793,16 +1686,25 @@ impl Room {
                 cx,
                 Self::close,
             )))
-            .child(if matches!(p, Panel::Preferences | Panel::Person) {
-                div()
-                    .id("panel-content")
-                    .max_h(px(508.))
-                    .overflow_y_scroll()
-                    .child(body)
-                    .into_any_element()
-            } else {
-                body.into_any_element()
-            })
+            .child(
+                if matches!(
+                    p,
+                    Panel::Preferences
+                        | Panel::Person
+                        | Panel::Settings
+                        | Panel::Rooms
+                        | Panel::Help
+                ) {
+                    div()
+                        .id("panel-content")
+                        .max_h(px(508.))
+                        .overflow_y_scroll()
+                        .child(body)
+                        .into_any_element()
+                } else {
+                    body.into_any_element()
+                },
+            )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         div()
             .id("scrim")
@@ -1928,27 +1830,36 @@ impl Room {
 }
 impl Render for Room {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
-        if self
-            .playing
-            .as_ref()
-            .is_some_and(|p| self.on_stage() || self.lines.front().is_none_or(|m| m.seq > p.seq))
-        {
+        if self.playing.as_ref().is_some_and(|p| {
+            self.on_stage()
+                || !self
+                    .lines()
+                    .iter()
+                    .any(|m| m.seq == p.seq && m.media.is_some())
+        }) {
             self.stop_media(cx);
         }
         let main = if self.config.room().is_none() {
             self.welcome(w, cx)
         } else {
             let mut area = col().flex_1().min_w_0().h_full();
-            if !self.viewing {
+            if !self.viewing && self.open().is_some() {
                 area = area.child(self.header(cx));
             }
             area = area.child(self.notices(cx));
-            if self.viewing {
+            if self.open().is_none() {
+                area = area.child(self.room_status(cx));
+            } else if self.viewing {
                 area = area.child(self.video(cx));
             } else if self.on_stage() {
                 area = area.child(self.call_stage(cx));
             } else {
                 self.unread = 0;
+                if let Some(key) = &self.channel
+                    && let Some(feed) = self.feeds.get_mut(key)
+                {
+                    feed.unread = false;
+                }
                 area = area
                     .child(self.messages(cx))
                     .child(self.transfers(cx))
@@ -2035,7 +1946,7 @@ impl Render for Room {
                     } else {
                         v.notify("Drop one .html profile here.", cx);
                     }
-                } else if v.config.room().is_some() && v.modal.is_none() && !v.on_stage() {
+                } else if v.writable() && v.modal.is_none() && !v.on_stage() {
                     if let [one] = paths.paths() {
                         v.stage_file(one.clone(), cx)
                     } else {
