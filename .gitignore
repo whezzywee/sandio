@@ -5,3 +5,4 @@
 /peer/node_modules/
 /peer/dist/
 /ai-runs/
+/.tmp/
