@@ -88,6 +88,9 @@ pub struct Community {
     /// Another community uses the same code. A claim by a peer, so it only warns.
     #[serde(default)]
     pub conflict: bool,
+    /// A member says this PC was removed. Also only a warning.
+    #[serde(default)]
+    pub dropped: bool,
     pub error: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize)]

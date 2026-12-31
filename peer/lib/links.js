@@ -42,10 +42,12 @@ class Links {
     }
   }
 
-  attach(session, current) {
+  // refuse(topic) hears about live links to rooms this peer is not a member of.
+  attach(session, current, refuse) {
     session.mux.pair({ protocol }, id => {
       const room = current()
       if (room && id && b4a.equals(room.topic, id)) this.start(session, room)
+      else if (id) refuse(id)
     })
     session.conn.on('message', data => session.link?.voice(data))
   }
@@ -111,6 +113,7 @@ class Link {
     this.remoteTag = b4a.from(tag)
     this.id = this.links.next++
     this.links.open.set(this.id, this)
+    this.room.welcome?.()
     this.io.event({
       e: 'link.open', link: this.id, room: this.room.id, peer,
       member: this.room.member, check: b4a.toString(conn.handshakeHash.subarray(0, 6), 'hex'),

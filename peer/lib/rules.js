@@ -100,7 +100,7 @@ function message(meta, me, op, { location, previous, seq }) {
   const own = me.key === previous.author
   if (op.t === 'msg.edit') {
     if (!own || !body(op) || (!op.body.trim() && !previous.media)) return
-    return { changes: [[location, { ...previous, body: op.body, ts: op.ts, edited: true }]] }
+    return { changes: [[location, { ...previous, body: op.body, edited: true }]] }
   }
   const author = meta.members.find(m => m.key === previous.author)
   if (!own && (rank(me.role) < 1 || rank(me.role) <= rank(author?.role))) return

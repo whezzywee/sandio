@@ -1169,6 +1169,28 @@ impl Room {
                 .py_1(),
             );
         }
+        if self.members.is_empty() && self.open().is_some_and(|r| r.dropped) {
+            area = area.child(
+                row()
+                    .gap_3()
+                    .px_5()
+                    .py_2()
+                    .bg(rgb(0x212439))
+                    .child(icon("leave", 18., LILAC))
+                    .child(
+                        text(
+                            "It looks like you were removed from this room. New messages won’t reach anyone.",
+                            14.,
+                            INK,
+                        )
+                        .flex_1()
+                        .min_w_0(),
+                    )
+                    .child(button("dropped-leave", "", "Leave", RAISED, cx, |v, w, cx| {
+                        v.show(Panel::Leave, w, cx)
+                    })),
+            );
+        }
         if self.incoming.is_some() || !self.outgoing.is_empty() {
             area = area.child(self.call_notice(cx));
         }
@@ -1222,7 +1244,7 @@ impl Room {
                                 row()
                                     .gap_3()
                                     .child(title(p.label(), 19.).font_family("Consolas"))
-                                    .child(text(p.ip.to_string(), 13., GRAY)),
+                                    .child(text(route(&p.ip), 13., GRAY)),
                             )
                             .child(text(
                                 if p.accepted {
@@ -1411,11 +1433,10 @@ impl Room {
                 body = self
                     .invitation(cx)
                     .when(self.level() >= 3, |d| {
-                        d.child(button(
-                            "reset-invite",
-                            "",
+                        d.child(self.careful(
+                            "reset-invite".into(),
                             "Reset invite code",
-                            RAISED,
+                            "Stop the old code working?",
                             cx,
                             |v, _, cx| {
                                 if let Some(tag) = v.mesh.tag() {

@@ -162,6 +162,7 @@ test('encrypted communities on one local DHT', { timeout: 58000 }, async t => {
     t.alike(last.order, ids)
     t.alike(last.items.map(m => m.id), [ids[1]])
     t.ok(last.items[0].edited)
+    t.is(last.items[0].ts, tail.items[0].ts, 'an edit keeps the original time')
     await a.send('delete', { id: ids[1] })
     const deleted = (await a.history()).items[1]
     t.ok(deleted.deleted && !deleted.body && !deleted.media)

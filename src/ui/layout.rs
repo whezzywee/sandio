@@ -234,7 +234,8 @@ impl Room {
     }
     pub(super) fn sidebar(&self, cx: &mut Cx) -> Div {
         let name = self.config.room().unwrap().name.clone();
-        let online = self.members.len() + usize::from(self.open().is_some());
+        // Nobody is visible until this PC is a member itself.
+        let open = self.open().is_some();
         let away = self.offline_members();
         let mut people = div()
             .id("people")
@@ -248,7 +249,16 @@ impl Room {
                     .mb_1()
                     .px_2()
                     .child(
-                        text(format!("PEOPLE   {online}"), 12., GRAY).font_weight(FontWeight::BOLD),
+                        text(
+                            if open {
+                                format!("PEOPLE   {}", self.members.len() + 1)
+                            } else {
+                                "CONNECTION".into()
+                            },
+                            12.,
+                            GRAY,
+                        )
+                        .font_weight(FontWeight::BOLD),
                     )
                     .child(div().flex_1())
                     .child(icon("wifi", 15., if self.offline { RED } else { GREEN }))
@@ -258,7 +268,7 @@ impl Room {
             people = people
                 .child(self.enter_panel(("new-person", id), div().child(self.person(id, m, cx))))
         }
-        if self.members.is_empty() {
+        if open && self.members.is_empty() {
             people = people.child(
                 text("Nobody else is here right now", 13., GRAY)
                     .px_2()
@@ -362,14 +372,16 @@ impl Room {
                         cx.notify()
                     })),
             )
-            .child(button(
-                "invite",
-                "invite",
-                "Invite people",
-                RAISED,
-                cx,
-                |v, w, cx| v.show(Panel::Invite, w, cx),
-            ))
+            .when(open, |d| {
+                d.child(button(
+                    "invite",
+                    "invite",
+                    "Invite people",
+                    RAISED,
+                    cx,
+                    |v, w, cx| v.show(Panel::Invite, w, cx),
+                ))
+            })
             .child(people)
             .child(
                 button("inbox", "folder", "Received files", SIDE, cx, Self::inbox).justify_start(),

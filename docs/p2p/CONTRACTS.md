@@ -149,8 +149,8 @@ Commands (`c`): `init {v:1,home,seed,name,port,lan,bootstrap?,relays?,rooms,acti
 
 Events (`e`): `ready {key}`,
 `net {dht, lan:[ip], firewalled, port_busy}`,
-`room {room, state, key, enc, name, invite, role, members:[{key,name,role}], bans, channels, conflict, error?}`
-where `state` is `legacy|joining|pending|open|removed|failed`. `conflict` is only a warning, since any peer with the code can claim it. A `failed` room keeps its saved settings and never stops other rooms from opening,
+`room {room, state, key, enc, name, invite, role, members:[{key,name,role}], bans, channels, conflict, dropped, error?}`
+where `state` is `legacy|joining|pending|open|removed|failed`. `conflict` is only a warning, since any peer with the code can claim it. `dropped` is also only a warning: a member refused our link on protomux channel `sandio/removed/1` because their log no longer lists us. It clears when any member accepts a link. A `failed` room keeps its saved settings and never stops other rooms from opening,
 `messages {room, channel, order:[id], items:[message], more}` (tail diff: `items` holds only new or changed messages),
 `link.open {link, room, peer, member, check, hash, route:"lan"|"direct"|"relay", initiator}`,
 `link.close {link}`, `reply`, `note {text}`.

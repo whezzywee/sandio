@@ -44,6 +44,7 @@ class Room {
     this.key = this.enc = this.base = this.meta = this.me = null
     this.joins = new Map()
     this.banned = new Set()
+    this.gone = new Set()
     this.tails = new Map()
     this.output = Promise.resolve()
   }
@@ -57,7 +58,7 @@ class Room {
     state ||= key ? (me ? 'open' : meta ? 'removed' : 'failed') : (this.legacy ? 'legacy' : 'joining')
     const event = { e: 'room', state, key, enc, name: meta?.name ?? this.name, invite,
       role: me?.role ?? null, members: meta?.members.map(({ key, name, role }) => ({ key, name, role })) || [],
-      bans: [...this.banned], channels: meta?.channels || [], conflict: !!this.conflict }
+      bans: [...this.banned], channels: meta?.channels || [], conflict: !!this.conflict, dropped: !!this.dropped }
     const json = JSON.stringify(event)
     if (this.last !== json) this.emit(event)
     this.last = json
@@ -82,13 +83,26 @@ class Room {
         const member = this.meta.members.find(m => m.key === peer)
         return replicate(this.base, conn, mux, member.writer)
       },
-      join: session => listen(this, session)
+      join: session => listen(this, session),
+      removed: peer => this.banned.has(peer) || this.gone.has(peer),
+      dismissed: () => this.drop(true),
+      welcomed: () => this.drop(false)
     })
+  }
+
+  // A member's claim, so it changes nothing but a warning. See Net.refuse.
+  drop(dropped) {
+    if (this.closed || !!this.dropped === dropped) return
+    this.dropped = dropped
+    this.status()
   }
 
   refresh(meta) {
     if (this.closed) return
     const prev = this.me
+    // The log keeps bans. Remember plain removals for as long as the app runs.
+    for (const m of this.meta?.members || []) this.gone.add(m.key)
+    for (const m of meta?.members || []) this.gone.delete(m.key)
     this.meta = meta
     this.me = meta?.members.find(m => m.key === this.app.net.key)
     const invite = meta?.invite ?? null

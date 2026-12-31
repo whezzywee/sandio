@@ -48,6 +48,8 @@ function route(conn) {
   return 'direct'
 }
 
+const gone = 'sandio/removed/1'
+
 class Net {
   constructor(opts, io, bind) {
     const bootstrap = bootstrapNodes(opts.bootstrap)
@@ -217,8 +219,23 @@ class Net {
     s.timeout = setTimeout(() => this.drop(s), 15000)
     conn.once('close', () => this.disconnected(s))
     if (path === 'relay') conn.rawStream.once('remote-changed', () => { s.route = 'direct' })
-    this.links.attach(s, () => this.current(s))
+    this.links.attach(s, () => this.current(s), topic => this.refuse(s, topic))
+    mux.pair({ protocol: gone }, topic => {
+      for (const room of s.authorized) {
+        if (topic && b4a.equals(room.member, topic)) room.hooks.dismissed?.()
+      }
+    })
     this.sync(s)
+  }
+
+  // Someone who was removed still dials in until they hear about it. The topic
+  // shows they once held the community key. They treat this only as a hint.
+  refuse(s, topic) {
+    for (const room of this.rooms.values()) {
+      if (!room.member || !b4a.equals(room.member, topic) || room.members.has(s.peer)) continue
+      if (!room.hooks.removed?.(s.peer)) continue
+      s.mux.createChannel({ protocol: gone, id: topic })?.open()
+    }
   }
 
   allowed(s, room) {
@@ -275,7 +292,8 @@ class Net {
     if (!s.authorized.has(room) || s.conn.destroying) return null
     const allowed = () => this.active === room.id && this.sessions.get(s.peer) === s &&
       this.rooms.get(room.id) === room && s.authorized.has(room)
-    return { id: room.id, topic: room.member, member: true, allowed }
+    return { id: room.id, topic: room.member, member: true, allowed,
+      welcome: () => room.hooks.welcomed?.() }
   }
 
   live(s) {
