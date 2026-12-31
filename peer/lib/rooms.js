@@ -1,0 +1,171 @@
+const Autobase = require('autobase')
+const Corestore = require('corestore')
+const Hyperbee = require('hyperbee')
+const Hypercore = require('hypercore')
+const b4a = require('b4a')
+const path = globalThis.Bare ? require('bare-path') : process.getBuiltinModule('path')
+const crypto = require('hypercore-crypto')
+const sodium = require('sodium-universal')
+const { hex, bytes, key, binding, messageId, channelId, decide } = require('./rules')
+
+function hash(secret, ...parts) {
+  const out = b4a.alloc(32)
+  sodium.crypto_generichash_batch(out, parts.map(p => typeof p === 'string' ? b4a.from(p) : p), secret)
+  return out
+}
+
+// A candidate needs its writer before receiving the encryption key. Use the
+// bootstrap key as the signature context, including after an invite rotation.
+function writer(net, context, owner = false) {
+  const seed = hash(net.keyPair.secretKey, owner ? 'sandio/owner/v1' : 'sandio/local/v1', bytes(context))
+  const pair = crypto.keyPair(seed)
+  seed.fill(0)
+  return { pair, id: hex(Hypercore.key(pair.publicKey, { version: 1 })) }
+}
+
+function sign(net, context, id = writer(net, context).id) {
+  return { writer: id, sig: hex(crypto.sign(binding(context, id), net.keyPair.secretKey)) }
+}
+
+async function read(view, k) {
+  return (await view.get(k))?.value
+}
+
+async function plan(view, op, context, writer, length) {
+  if (!op || typeof op.t !== 'string') return
+  const state = { context, writer, length, meta: await read(view, 'meta'), seq: view.version }
+  if (op.t === 'member.add' || op.t === 'member.unban') {
+    if (key(op.key)) state.banned = await read(view, 'ban!' + op.key)
+    if (key(op.writer)) state.bound = await read(view, 'writer!' + op.writer)
+  } else if (op.t === 'channel.add' && channelId(op.id)) {
+    state.used = await read(view, 'channel!' + op.id)
+  } else if (messageId(op.id)) {
+    state.location = await read(view, 'id!' + op.id)
+    if (state.location && op.t !== 'msg') state.previous = await read(view, state.location)
+  }
+  return decide(op, state)
+}
+
+async function apply(nodes, view, host) {
+  for (const node of nodes) {
+    const result = await plan(view, node.value, hex(host.key), hex(node.from.key), node.length)
+    if (!result) continue
+    if (result.remove || result.indexer === false) {
+      // Autobase 7.28 leaves a zero-length indexer pending after demotion.
+      // Its first append would otherwise restore indexing privileges.
+      const pending = host.system.pendingIndexers
+      const i = pending.findIndex(k => hex(k) === (result.remove || result.writer))
+      if (i !== -1) pending.splice(i, 1)
+    }
+    if (result.writer) await host.addWriter(bytes(result.writer), { indexer: result.indexer })
+    if (result.remove) await host.removeWriter(bytes(result.remove))
+    for (const [k, value] of result.changes) {
+      if (value === null) await view.del(k)
+      else await view.put(k, value)
+    }
+  }
+}
+
+async function open(room, bootstrap, enc, createName) {
+  const { net, home } = room.app
+  const owner = writer(net, enc, true)
+  const local = !bootstrap || bootstrap === owner.id ? owner : writer(net, bootstrap)
+  const context = bootstrap || owner.id
+  // Corestore namespaces share a replicator. A separate database confines
+  // discovery-key requests to the community authorized on this connection.
+  const dir = hex(crypto.hash([net.keyPair.publicKey, bytes(context), bytes(enc)])).slice(0, 32)
+  const store = new Corestore(path.join(home, 'communities', dir))
+  const base = new Autobase(store, bootstrap ? bytes(bootstrap) : null, {
+    keyPair: local.pair, encryptionKey: bytes(enc), encrypted: true,
+    valueEncoding: 'json', fastForward: false, ackInterval: 1000,
+    open: store => new Hyperbee(store.get('community'), {
+      keyEncoding: 'utf-8', valueEncoding: 'json', extension: false
+    }),
+    close: view => view.close(),
+    apply,
+    async update(view) {
+      if (room.base === base && !room.closed) {
+        const meta = await read(view, 'meta')
+        // A voluntary departure's signed block only exists after the local
+        // flush. Send it before closing its writer. Revocations never wait.
+        if (room.leaving && meta?.left === net.key && !meta.members.some(m => m.key === net.key)) {
+          room.departure = meta
+        } else room.refresh(meta)
+      }
+    }
+  })
+  base.on('error', () => room.failure(base))
+  try {
+    await base.ready()
+    await base.update()
+    if (hex(base.encryptionKey) !== enc || hex(base.local.key) !== local.id || hex(base.key) !== context) {
+      throw new Error('Community key mismatch')
+    }
+    if (createName) {
+      await base.append({ t: 'init', name: createName, owner: net.key,
+        ownerName: room.app.name, ...sign(net, context, local.id) })
+    }
+    return base
+  } catch (err) {
+    await base.close()
+    throw err
+  }
+}
+
+async function append(base, op) {
+  if (!base?.writable) throw new Error('Room is not writable')
+  const result = await plan(base.view, op, hex(base.key), hex(base.local.key), base.local.length + 1)
+  if (!result) throw new Error('Invalid or unauthorized operation')
+  if (!result.duplicate) await base.append(op)
+}
+
+async function bans(view) {
+  // Leave space in the 1 MiB room event for all members and channels.
+  // Authorization always checks ban! directly, even beyond the event limit.
+  const list = []
+  for await (const row of view.createReadStream({ gte: 'ban!', lt: 'ban"', limit: 12000 })) {
+    list.push(row.key.slice(4))
+  }
+  return list
+}
+
+async function page(view, channel, before, limit = 50) {
+  if (!channelId(channel) || !Number.isSafeInteger(limit) || limit < 1) throw new Error('Invalid history')
+  const prefix = 'msg!' + channel + '!'
+  let lt = 'msg!' + channel + '"'
+  if (before != null) {
+    if (!messageId(before)) throw new Error('Invalid cursor')
+    lt = await read(view, 'id!' + before)
+    if (!lt?.startsWith(prefix)) throw new Error('Unknown cursor')
+  }
+  const items = []
+  let more = false
+  let size = 0
+  for await (const { value } of view.createReadStream({ gte: prefix, lt, reverse: true })) {
+    size += b4a.byteLength(JSON.stringify(value)) + 40
+    if (items.length >= Math.min(limit, 500) || size > 960 * 1024) {
+      more = true
+      break
+    }
+    items.push(value)
+  }
+  items.reverse()
+  return { items, order: items.map(m => m.id), more }
+}
+
+async function tails(room, view, channels) {
+  for (const { id, kind } of channels) {
+    if (kind !== 'text' || room.closed || room.app.net.active !== room.id) continue
+    const { items, order, more } = await page(view, id)
+    const prev = room.tails.get(id)
+    const next = new Map(items.map(m => [m.id, JSON.stringify(m)]))
+    const changed = items.filter(m => prev?.items.get(m.id) !== next.get(m.id))
+    const ids = order.join()
+    if (changed.length || prev?.ids !== ids || prev.more !== more) {
+      room.tails.set(id, { items: next, ids, more })
+      room.emit({ e: 'messages', channel: id, order, items: changed, more })
+    }
+  }
+}
+
+module.exports = { hash, sign, read, open, append, bans, page, tails }

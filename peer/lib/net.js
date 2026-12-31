@@ -127,7 +127,29 @@ class Net {
     const invite = hooks.inviteTopic ? key(hooks.inviteTopic) : null
     const topics = [member, invite].filter(Boolean)
     if (!topics.length || this.closed) throw new Error('Cannot join room')
-    if (this.rooms.has(id)) this.leave(id)
+    const previous = this.rooms.get(id)
+    if (previous) {
+      // Promotion must keep the approved Noise session alive for the first
+      // replication. Rotating an invite must preserve existing member streams.
+      const same = member && previous.member && b4a.equals(member, previous.member)
+      for (const d of previous.discoveries) d.destroy().catch(() => {})
+      if (same) {
+        previous.invite = invite
+        previous.topics = topics
+        previous.hooks = hooks
+        for (const s of this.sessions.values()) {
+          if (s.joining.delete(previous) && !s.authorized.has(previous)) this.drop(s)
+        }
+        this.refresh(id)
+        if (this.swarm) previous.discoveries = topics.map(topic => this.swarm.join(topic))
+        this.beacons()
+        return
+      }
+      for (const s of this.sessions.values()) {
+        if (s.authorized.has(previous)) this.drop(s)
+        if (s.joining.delete(previous) && s.link?.room.id === id) s.link.close()
+      }
+    }
     const room = { id, hooks, member, invite, topics, members: new Set(), discoveries: [] }
     this.rooms.set(id, room)
     this.refresh(id)

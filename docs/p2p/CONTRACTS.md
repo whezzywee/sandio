@@ -39,6 +39,7 @@ optional fields, all `#[serde(default)]` so 0.10 settings load unchanged:
 | `key` | hex 32 bytes | Autobase key |
 | `enc` | hex 32 bytes | Autobase encryption key, random per community |
 | `invite` | 10 bytes | Current invite secret when it was reset |
+| `joining` | bool | Added by code in 0.11 and not admitted yet. Without it a room with no `key` is a 0.10 room |
 
 `Room::code()` shows `invite` when present, else `secret`. `Room::tag()` keeps using `secret`
 and stays a local identifier. Room id on IPC = hex of `tag()`.
@@ -68,12 +69,25 @@ Topics, 32 bytes, keyed BLAKE2b through `hypercore-crypto`/sodium:
 ### Rooms saved by 0.10
 
 They have no `key`. The engine joins `inviteTopic` and reports `state: "legacy"`.
-If an upgraded member is found, the PC joins through the steps above. PCs already in the
-local paired list are approved without a prompt. If nobody has upgraded it, the UI
+If an upgraded member is found, the PC joins through the steps above. PCs that were
+paired in 0.10 are approved without a prompt (below). If nobody has upgraded it, the UI
 offers **Upgrade room**, which creates the community with this PC as owner. If two PCs
 upgraded separately and one community still has a single member, that one adopts the
 other. If both do, the lexicographically smaller key wins. Two communities with several
 members each are never merged; the UI says so.
+
+### Recognising PCs paired in 0.10
+
+The saved list holds X25519 keys and the new identity is Ed25519, so the two cannot be compared.
+Rust proves the old key over the pre-approval link. The engine has no part in it and no shortcut.
+
+1. Both sides send `[8, 3, oldPublic(32)]` as the first packet of a `member: false` link.
+2. Both answer `[8, 4, tag(32)]`, `tag = BLAKE2s-256("sandio/old-pair/v1" || X25519(oldSecret, theirOldPublic) || side || hash || senderNewKey || receiverNewKey)`,
+   where `side` is 1 for the initiator and 0 for the other, and `hash` is the full handshake hash from `link.open`.
+   An all-zero shared secret is refused. A wrong tag closes the link.
+3. If the proven old key is saved for this room and not blocked, this side approves without asking.
+   If it is saved as blocked, this side closes the link. If it is unknown, the "Numbers match" prompt appears as usual.
+4. After admission the new key is saved and the old entry for that PC is removed. Blocked old entries stay.
 
 ## 4. Community log
 
@@ -131,14 +145,14 @@ Commands (`c`): `init {v:1,home,seed,name,port,lan,bootstrap?,relays?,rooms,acti
 `name {name}`, `dial {addr}`, `history {room,channel,before?,limit}`, `post {room,channel,id,body,media?}`,
 `edit {room,id,body}`, `delete {room,id}`, `channel.add|edit|remove`, `role {room,key,role}`,
 `remove {room,key,ban}`, `unban {room,key}`, `room.name {room,name}`, `invite.reset {room}`,
-`admit {link}`, `link.close {link}`, `network {relays?,lan?}`, `quit`.
+`admit {link}` (sent by both sides, each when its own person approved), `link.close {link}`, `network {relays?,lan?}`, `quit`.
 
 Events (`e`): `ready {key}`,
 `net {dht, lan:[ip], firewalled, port_busy}`,
-`room {room, state, key, enc, name, invite, role, members:[{key,name,role}], bans, channels}`
-where `state` is `legacy|joining|pending|open|removed|conflict`,
+`room {room, state, key, enc, name, invite, role, members:[{key,name,role}], bans, channels, error?}`
+where `state` is `legacy|joining|pending|open|removed|conflict|failed`. A `failed` room keeps its saved settings and never stops other rooms from opening,
 `messages {room, channel, order:[id], items:[message], more}` (tail diff: `items` holds only new or changed messages),
-`link.open {link, room, peer, member, check, route:"lan"|"direct"|"relay", initiator}`,
+`link.open {link, room, peer, member, check, hash, route:"lan"|"direct"|"relay", initiator}`,
 `link.close {link}`, `reply`, `note {text}`.
 
 Message: `{id, author, name, body, ts, edited, deleted, media?}`.

@@ -1,0 +1,351 @@
+const crypto = require('hypercore-crypto')
+const { hex, key, name, secret, rank } = require('./rules')
+const { read, open, append, page, bans, tails } = require('./rooms')
+const { listen, topics, replicate } = require('./join')
+
+function code(value) {
+  if (secret(value)) return value
+  if (value?.length === 10 && (value instanceof Uint8Array || Array.isArray(value)) &&
+      value.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) return hex(Uint8Array.from(value))
+  throw new Error('Invalid invite')
+}
+
+function idOf(room) {
+  return typeof room === 'string' ? room : room?.id ?? room?.room ?? room?.tag
+}
+
+function operation(cmd) {
+  const { c, name, id, channel, body, media, reply, locked, kind, key, role, ban } = cmd
+  switch (c) {
+    case 'post': return { t: 'msg', id, channel, body, media, reply, ts: Date.now() }
+    case 'edit': return { t: 'msg.edit', id, body, ts: Date.now() }
+    case 'delete': return { t: 'msg.delete', id }
+    case 'role': return { t: 'member.role', key, role }
+    case 'remove': return { t: 'member.remove', key, ban }
+    case 'unban': return { t: 'member.unban', key }
+    case 'room.name': return { t: c, name }
+    case 'invite.reset': return { t: 'room.invite', invite: hex(crypto.randomBytes(10)) }
+    case 'channel.add':
+    case 'channel.edit':
+    case 'channel.remove': return { t: c, id, name, locked, kind }
+    default: throw new Error('Unknown command')
+  }
+}
+
+class Room {
+  constructor(app, saved, legacy) {
+    this.app = app
+    this.id = idOf(saved)
+    if (typeof this.id !== 'string' || !/^[a-f0-9]{16}$/.test(this.id)) throw new Error('Invalid room id')
+    this.secret = code(saved.secret)
+    this.invite = saved.invite == null ? null : code(saved.invite)
+    this.name = saved.name || ''
+    this.legacy = legacy
+    this.key = this.enc = this.base = this.meta = this.me = null
+    this.joins = new Map()
+    this.banned = new Set()
+    this.tails = new Map()
+    this.output = Promise.resolve()
+  }
+
+  emit(event) {
+    if (!this.closed) this.app.net.io.event({ room: this.id, ...event })
+  }
+
+  status(state) {
+    const { key, enc, invite, meta, me } = this
+    state ||= key ? (me ? 'open' : meta ? 'removed' : 'failed') : (this.legacy ? 'legacy' : 'joining')
+    const event = { e: 'room', state, key, enc, name: meta?.name ?? this.name, invite,
+      role: me?.role ?? null, members: meta?.members.map(({ key, name, role }) => ({ key, name, role })) || [],
+      bans: [...this.banned], channels: meta?.channels || [] }
+    const json = JSON.stringify(event)
+    if (this.last !== json) this.emit(event)
+    this.last = json
+  }
+
+  failure(base) {
+    if (this.closed) return
+    if (base === this.base) {
+      this.app.net.leave(this.id)
+      this.status('failed')
+    }
+    this.emit({ e: 'note', text: 'Community sync failed' })
+  }
+
+  discover() {
+    const topic = this.topic = topics(this.invite || this.secret, this.enc)
+    for (const join of this.joins.values()) join.close()
+    this.app.net.join(this.id, {
+      memberTopic: topic.memberTopic, inviteTopic: topic.inviteTopic,
+      members: () => this.meta?.members || [],
+      replicate: (conn, mux, peer) => {
+        const member = this.meta.members.find(m => m.key === peer)
+        return replicate(this.base, conn, mux, member.writer)
+      },
+      join: session => listen(this, session)
+    })
+  }
+
+  refresh(meta) {
+    if (this.closed) return
+    const prev = this.me
+    this.meta = meta
+    this.me = meta?.members.find(m => m.key === this.app.net.key)
+    const invite = meta?.invite ?? null
+    if (this.me && (!prev || this.invite !== invite)) {
+      this.invite = invite
+      this.discover()
+    } else {
+      this.app.net.refresh(this.id)
+    }
+    if (rank(this.me?.role) < 1) {
+      for (const join of this.joins.values()) if (join.host) join.close()
+    }
+  }
+
+  publish() {
+    const base = this.base
+    if (this.dirty) return this.output
+    this.dirty = true
+    this.output = this.output.then(async () => {
+      this.dirty = false
+      if (this.closed || base !== this.base) return
+      const view = base.view.snapshot()
+      try {
+        const list = await bans(view)
+        if (this.closed || base !== this.base) return
+        this.banned = new Set(list)
+        this.status(this.pending ? 'pending' : undefined)
+        if (this.me) await tails(this, view, this.meta.channels)
+      } finally {
+        await view.close()
+      }
+    }).catch(() => this.failure(base))
+    return this.output
+  }
+
+  async install(base, meta) {
+    const old = this.base
+    this.base = base
+    this.key = hex(base.key)
+    this.enc = hex(base.encryptionKey)
+    this.pending = null
+    this.tails.clear()
+    this.me = null
+    this.refresh(meta)
+    base.on('update', () => {
+      if (!this.closed && this.base === base) this.publish()
+    })
+    if (old) await old.close()
+    await this.publish()
+  }
+
+  async load(saved, createName) {
+    if (this.loading || this.base || this.pending) throw new Error('Room already open')
+    if (!createName && !saved.key && !saved.enc) {
+      this.discover()
+      return this.status()
+    }
+    if (!this.app.home || (!createName && (!key(saved.key) || !key(saved.enc)))) {
+      throw new Error('Invalid saved community')
+    }
+    const enc = createName ? hex(crypto.randomBytes(32)) : saved.enc
+    const base = await open(this, createName ? null : saved.key, enc, createName)
+    try {
+      const meta = await read(base.view, 'meta')
+      if (!meta && createName) throw new Error('Missing community log')
+      await this.install(base, meta)
+      if (!meta) this.emit({ e: 'note', text: 'No local membership log for this community' })
+    } catch (err) {
+      await base.close()
+      throw err
+    }
+  }
+
+  async accept(join, welcome) {
+    if (this.loading || (this.meta && this.meta.members.length !== 1) ||
+        [...this.app.rooms.values()].some(r => r.key === welcome.key)) return join.close()
+    this.loading = this.bootstrap(join, welcome)
+    try {
+      await this.loading
+    } finally {
+      this.loading = null
+    }
+  }
+
+  async bootstrap(join, { key, enc }) {
+    const base = await open(this, key, enc)
+    try {
+      if (!join.current()) return
+      const { conn, peer } = join
+      // Only the approved Noise peer may seed a new store. Do not replace an
+      // upgraded room or expose live links until the log validates both ends.
+      const previous = await read(base.view, 'meta')
+      if (!join.current() || (previous && !previous.members.some(m => m.key === peer && rank(m.role) >= 1))) {
+        return join.close()
+      }
+      const meta = await new Promise((resolve, reject) => {
+        const timer = setTimeout(cancel, 30000)
+        function cancel() { done(null) }
+        function done(value) {
+          clearTimeout(timer)
+          conn.removeListener('close', cancel)
+          base.removeListener('update', check)
+          resolve(value)
+        }
+        async function check() {
+          try {
+            const meta = await read(base.view, 'meta')
+            if (meta?.members.some(m => m.key === peer && rank(m.role) >= 1) &&
+                meta.members.some(m => m.key === thisKey && m.writer === hex(base.local.key))) done(meta)
+          } catch (err) {
+            reject(err)
+            cancel()
+          }
+        }
+        const thisKey = this.app.net.key
+        this.cancel = cancel
+        conn.once('close', cancel)
+        base.on('update', check)
+        replicate(base, conn, conn.userData)
+        check()
+      })
+      if (!meta || !join.current() || (this.meta && this.meta.members.length !== 1)) return join.close()
+      // The remote count was only a hint. A larger key must have had more
+      // than one member before it admitted this singleton.
+      if (this.key && this.key < key && meta.members.length <= 2) return join.close()
+      await this.install(base, meta)
+    } finally {
+      this.cancel = null
+      if (this.base !== base) await base.close()
+    }
+  }
+
+  async write(op) {
+    if (!this.me || this.closed) throw new Error('Not a member')
+    await append(this.base, op)
+    await this.publish()
+  }
+
+  async leave() {
+    this.leaving = true
+    try {
+      await append(this.base, { t: 'member.leave' })
+      const local = this.base.local
+      await local.core.replicator.push(local.length - 1)
+    } finally {
+      this.leaving = false
+      if (this.departure) {
+        this.refresh(this.departure)
+        this.status()
+      }
+    }
+  }
+
+  async close() {
+    this.closed = true
+    this.cancel?.()
+    this.app.net.leave(this.id)
+    for (const join of this.joins.values()) join.close()
+    await this.loading?.catch(() => {})
+    await this.output
+    await this.base?.close()
+  }
+}
+
+class Community {
+  constructor(net, opts) {
+    this.net = net
+    this.home = opts.home
+    this.name = opts.name ?? 'Member'
+    if (!name(this.name)) throw new Error('Invalid name')
+    this.rooms = new Map()
+  }
+
+  async add(saved, legacy, createName) {
+    const r = new Room(this, saved, legacy)
+    if (this.rooms.has(r.id)) throw new Error('Room already exists')
+    this.rooms.set(r.id, r)
+    try {
+      await r.load(saved, createName)
+    } catch (err) {
+      this.rooms.delete(r.id)
+      await r.close()
+      throw err
+    }
+  }
+
+  async command(cmd) {
+    const { c, room } = cmd
+    const id = idOf(room)
+    const r = this.rooms.get(id)
+    if (c === 'admit' || c === 'link.close') {
+      const link = this.net.links.open.get(cmd.link)
+      const join = link && !link.room.member && this.rooms.get(link.room.id)?.joins.get(link.session.peer)
+      if (c === 'link.close') {
+        if (join) join.close()
+        return this.net.links.close(cmd.link)
+      }
+      if (!join) throw new Error('Unknown approval')
+      return join.approve(link)
+    }
+    if (c === 'name') {
+      if (!name(cmd.name)) throw new Error('Invalid name')
+      this.name = cmd.name
+      for (const room of this.rooms.values()) {
+        if (room.me) await room.write({ t: 'member.name', name: this.name })
+      }
+      return
+    }
+    if (c === 'room.active') {
+      if (room !== null && !r) throw new Error('Unknown room')
+      this.net.activate(id ?? null)
+      if (!r) return
+      for (const join of r.joins.values()) join.activate()
+      r.tails.clear()
+      if (r.me) await r.publish()
+      return
+    }
+    const saved = typeof room === 'string' ? { ...cmd, id } : room
+    if (c === 'room.add') return this.add(saved, false)
+    if (c === 'room.create' || c === 'room.upgrade') {
+      if (!name(cmd.name)) throw new Error('Invalid room name')
+      if (r && c === 'room.upgrade') return r.load(saved, cmd.name)
+      return this.add(saved, c === 'room.upgrade', cmd.name)
+    }
+    if (!r) throw new Error('Unknown room')
+    if (c === 'room.leave') {
+      if (r.me) await r.leave()
+      this.rooms.delete(id)
+      await r.close()
+      return
+    }
+    if (c === 'history') {
+      if (!r.me || !r.meta.channels.some(ch => ch.id === cmd.channel && ch.kind === 'text')) {
+        throw new Error('Unknown channel')
+      }
+      return page(r.base.view, cmd.channel, cmd.before, cmd.limit)
+    }
+    return r.write(operation(cmd))
+  }
+
+  async close() {
+    await Promise.all([...this.rooms.values()].map(r => r.close()))
+    this.rooms.clear()
+  }
+}
+
+module.exports = async function createCommunity(net, opts) {
+  const app = new Community(net, opts)
+  for (const saved of opts.rooms) {
+    // One damaged room must not keep the others from opening.
+    try {
+      await app.add(saved, !saved.key && !saved.joining)
+    } catch (err) {
+      net.io.event({ e: 'room', room: idOf(saved) ?? null, state: 'failed', key: saved?.key ?? null,
+        enc: saved?.enc ?? null, name: saved?.name ?? '', invite: saved?.invite ?? null, role: null,
+        members: [], bans: [], channels: [], error: err.message })
+    }
+  }
+  return app
+}

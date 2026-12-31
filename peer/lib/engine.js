@@ -1,7 +1,7 @@
 const Net = require('./net')
 
 class Engine {
-  constructor(io, createCommunity) {
+  constructor(io, createCommunity = require('./community')) {
     this.io = io
     this.createCommunity = createCommunity
     this.net = null
@@ -14,8 +14,7 @@ class Engine {
     this.net = net
     delete opts.seed
     try {
-      if (this.createCommunity) this.community = await this.createCommunity(net, opts)
-      else if (opts.rooms.length) throw new Error('Community module unavailable')
+      this.community = await this.createCommunity(net, opts)
     } catch (err) {
       await this.close()
       throw err
@@ -32,14 +31,12 @@ class Engine {
       case 'dial':
         if (!this.net.lan) throw new Error('LAN disabled')
         return this.net.lan.dial(cmd.addr)
-      case 'room.active':
-        if (cmd.room !== null && !this.net.rooms.has(cmd.room)) throw new Error('Unknown room')
-        this.net.activate(cmd.room)
-        return
-      case 'link.close':
+      case 'link.close': {
+        const link = this.net.links.open.get(cmd.link)
+        if (link && !link.room.member) return this.community.command(cmd)
         return this.net.links.close(cmd.link)
+      }
       default:
-        if (!this.community) throw new Error('Community module unavailable')
         return this.community.command(cmd)
     }
   }
