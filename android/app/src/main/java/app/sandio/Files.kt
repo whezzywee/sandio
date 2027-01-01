@@ -21,7 +21,7 @@ import java.security.SecureRandom
 /** Pictures sent from this phone. Others fetch them from here, so the copies stay until they are cleared. */
 object Shared {
     private lateinit var dir: File
-    fun open(app: Context) { dir = File(app.filesDir, "shared") }
+    fun open(folder: File) { dir = folder }
 
     fun file(room: String, id: String): File = File(dir, "$room-$id")
     fun size() = dir.listFiles()?.sumOf { it.length() } ?: 0

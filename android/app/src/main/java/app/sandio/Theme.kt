@@ -222,14 +222,14 @@ fun RoomTile(name: String, id: String, size: Dp) {
 fun Entry(
     value: String, onChange: (String) -> Unit, hint: String, modifier: Modifier = Modifier, single: Boolean = true,
     style: TextStyle = TextStyle(Ink, 16.sp), keys: KeyboardOptions = KeyboardOptions.Default,
-    visual: VisualTransformation = VisualTransformation.None
+    visual: VisualTransformation = VisualTransformation.None, most: Int = 6
 ) {
     val touch = remember { MutableInteractionSource() }
     val focused by touch.collectIsFocusedAsState()
     val edge by animateColorAsStateOf(if (focused) Accent else Line)
     BasicTextField(
         value, onChange, modifier.semantics { contentDescription = hint }, textStyle = style, singleLine = single, interactionSource = touch,
-        maxLines = if (single) 1 else 6, cursorBrush = SolidColor(Accent), keyboardOptions = keys, visualTransformation = visual
+        maxLines = if (single) 1 else most, cursorBrush = SolidColor(Accent), keyboardOptions = keys, visualTransformation = visual
     ) { field ->
         Box(
             Modifier.heightIn(min = 54.dp).clip(RoundedCornerShape(16.dp)).background(Side).border(1.5.dp, edge, RoundedCornerShape(16.dp))

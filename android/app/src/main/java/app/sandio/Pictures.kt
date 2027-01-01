@@ -90,9 +90,9 @@ fun RoomPicture(id: String, banner: Boolean, modifier: Modifier) {
 
 /** Ready to send: base64, or a file for a GIF that is too large for one message. */
 private fun picture(app: Context, uri: Uri, kind: String): String {
-    val width = when (kind) { "banner" -> 960; "icon" -> 256; "cover" -> 384; "emoji" -> 96; else -> 128 }
+    val width = when (kind) { "banner" -> 960; "icon" -> 256; "cover" -> 384; "emoji" -> 256; "role" -> 64; else -> 128 }
     val height = when (kind) { "banner" -> 400; "cover" -> 128; else -> width }
-    val limit = if (kind == "avatar" || kind == "cover") 29_000 else LIMIT
+    val limit = if (kind == "avatar" || kind == "cover") 29_000 else if (kind == "role") 23_000 else LIMIT
     var film: ByteArray? = null
     val input = requireNotNull(app.contentResolver.openInputStream(uri)).use { stream ->
         val bytes = ByteArrayOutputStream()
@@ -114,16 +114,17 @@ private fun picture(app: Context, uri: Uri, kind: String): String {
         val w = info.size.width
         val h = info.size.height
         require(w in 1..16384 && h in 1..16384 && w.toLong() * h <= 64_000_000)
-        val scale = minOf(1f, 2048f / maxOf(w, h), if (kind == "emoji") minOf(width.toFloat() / w, height.toFloat() / h) else maxOf(width.toFloat() / w, height.toFloat() / h))
+        val scale = minOf(1f, 2048f / maxOf(w, h), if (kind == "emoji" || kind == "role") minOf(width.toFloat() / w, height.toFloat() / h) else maxOf(width.toFloat() / w, height.toFloat() / h))
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         decoder.setTargetSize(maxOf(1, (w * scale).toInt()), maxOf(1, (h * scale).toInt()))
     }
     val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    if (kind == "emoji") {
+    if (kind == "emoji" || kind == "role") {
         // The whole picture, with see-through space around it.
         Canvas(output).drawBitmap(source, (width - source.width) / 2f, (height - source.height) / 2f, Paint(Paint.FILTER_BITMAP_FLAG))
         source.recycle()
         val png = ByteArrayOutputStream().also { output.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        require(png.size() <= limit)
         return Base64.encodeToString(png.toByteArray(), Base64.NO_WRAP)
     }
     val x = maxOf(0, (source.width - source.height * width / height) / 2)
@@ -181,11 +182,13 @@ fun rememberPicture(room: String?): (String) -> Unit {
 
 /** Gives the picture, ready to send, and a name for it. */
 @Composable
-fun rememberEmoji(done: (String, String) -> Unit): () -> Unit {
+fun rememberEmoji(done: (String, String) -> Unit) = rememberArt("emoji", done)
+@Composable
+fun rememberArt(kind: String, done: (String, String) -> Unit): () -> Unit {
     val next by rememberUpdatedState(done)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) Sandio.work.execute {
-            val data = runCatching { picture(Sandio.app, uri, "emoji") }
+            val data = runCatching { picture(Sandio.app, uri, kind) }
             val name = runCatching { Shared.nameOf(Sandio.app, uri).first.substringBeforeLast('.') }.getOrDefault("")
             Sandio.main.post {
                 data.onSuccess { next(it, if (name.all(Char::isDigit)) "" else Emoji.tidy(name)) }

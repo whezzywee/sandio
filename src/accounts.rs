@@ -112,6 +112,7 @@ fn erase(dir: &Path) -> Result<()> {
         "communities",
         "looks",
         "emojis",
+        "extras",
         "vaults",
         "Previews",
         "faces",

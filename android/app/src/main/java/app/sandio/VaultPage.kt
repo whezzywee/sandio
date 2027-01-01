@@ -143,6 +143,7 @@ fun VaultPage(room: Room, channel: Channel, stage: () -> Unit, close: () -> Unit
         sheet = null
     }
     Column(Modifier.fillMaxSize().background(Base).pointerInput(Unit) {}.safeDrawingPadding().imePadding()) {
+        VoiceBar(Sandio.liveRoom, stage)
         Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
             Tap("left", "Back", onClick = ::back)
             if (search) {
@@ -195,7 +196,6 @@ fun VaultPage(room: Room, channel: Channel, stage: () -> Unit, close: () -> Unit
                 }
             }
         }
-        VoiceBar(Sandio.liveRoom, stage)
     }
     if (sheet != null) Menu({ sheet = null }) {
         when {

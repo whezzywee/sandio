@@ -30,7 +30,8 @@ private fun devices(list: JSONArray?) = (0 until (list?.length() ?: 0)).mapNotNu
     Device(key, cleanName(d.optString("name"), "Device"))
 }
 
-data class Member(val key: String, val name: String, val role: String, val devices: List<Device>) {
+/** [name] is what this person calls them, [real] what they call themselves. */
+data class Member(val key: String, val name: String, val role: String, val devices: List<Device>, val real: String = name) {
     val keys get() = listOf(key) + devices.map { it.key }
 }
 data class Channel(val id: String, val name: String, val kind: String, val locked: Boolean) {
@@ -77,6 +78,8 @@ object Sandio {
         private set
     lateinit var store: Store
         private set
+    lateinit var accounts: Accounts
+        private set
 
     var phase by mutableStateOf(Phase.Starting)
     var pairing by mutableStateOf<Check?>(null)
@@ -114,6 +117,12 @@ object Sandio {
     /** Moving faces, and banners, as they arrived. */
     val films = mutableStateMapOf<String, ByteArray>()
     val covers = mutableStateMapOf<String, ByteArray>()
+    /** What people wrote about themselves. */
+    val pages = mutableStateMapOf<String, Markup.Page>()
+    /** Roles and statuses, by room. */
+    val extras = mutableStateMapOf<String, Extras>()
+    /** Goes into the message that is being written. */
+    var mention by mutableStateOf<String?>(null)
     var voice by mutableStateOf<String?>(null)
     var talking by mutableStateOf(false)
     var incoming by mutableStateOf<Link?>(null)
@@ -147,7 +156,9 @@ object Sandio {
     @Volatile var engine: Engine? = null
         private set
     private var stopping = false
-    private var erasing = false
+    /** What happens when everything of this account is closed. */
+    private var closing: (() -> Unit)? = null
+    private val recalled = mutableSetOf<String>()
     private var failures = 0
     private var multicast: WifiManager.MulticastLock? = null
     private var network: Network? = null
@@ -156,8 +167,7 @@ object Sandio {
 
     fun open(context: Context) {
         app = context.applicationContext
-        store = Store(app)
-        Shared.open(app)
+        accounts = Accounts(app)
         Inbox.app = app
         Notices.create(app)
         multicast = app.getSystemService(WifiManager::class.java)?.createMulticastLock("sandio")
@@ -175,6 +185,8 @@ object Sandio {
     }
 
     private fun load() {
+        store = Store(app, accounts.home)
+        Shared.open(accounts.shared())
         try {
             store.open()
         } catch (e: Exception) {
@@ -186,8 +198,8 @@ object Sandio {
         background = store.background
         blocked = (0 until store.blocked.length()).map { store.blocked.getString(it) }.toSet()
         Voice.open(app)
-        profile = File(app.noBackupFilesDir, "profile").takeIf { it.isFile }?.readBytes()
-        profile?.let { look(null, it) }
+        profile = own.takeIf { it.isFile }?.readBytes()
+        profile?.let { look("me", it) }
         order = (0 until store.rooms.length()).map { store.rooms.getJSONObject(it).getString("id") }
         active = store.active?.takeIf { it in order } ?: order.firstOrNull()
         live = active
@@ -196,6 +208,8 @@ object Sandio {
         phase = if (primary || store.owner != null) Phase.Ready else Phase.Link
         update()
     }
+
+    private val own get() = File(accounts.home, "profile")
 
     fun createAccount(display: String) {
         if (phase != Phase.Link || linking || !validName(display)) return
@@ -221,7 +235,7 @@ object Sandio {
         packing = true
         val file = File(app.cacheDir, "backup.sandio")
         command(cmd("backup.create").put("file", file.path).put("password", password).put("state", accountState(store, active))
-            .put("extra", JSONObject().put("profile", File(app.noBackupFilesDir, "profile").path))) { ok, r ->
+            .put("extra", JSONObject().put("profile", own.path))) { ok, r ->
             work.execute {
                 val saved = ok && runCatching {
                     requireNotNull(app.contentResolver.openOutputStream(to, "wt")).use { out -> file.inputStream().use { it.copyTo(out) } }
@@ -245,7 +259,7 @@ object Sandio {
         if (packing || linking || phase != Phase.Link || engine != null) return
         packing = true
         val file = File(app.cacheDir, "restore.sandio")
-        val into = File(app.noBackupFilesDir, "restored")
+        val into = File(accounts.home, "restored")
         work.execute {
             val answer = java.util.concurrent.CompletableFuture<JSONObject>()
             val lost = JSONObject().put("error", "Couldn’t open this file.")
@@ -260,7 +274,7 @@ object Sandio {
                 else {
                     val next = restoredState(r.getJSONObject("state"))
                     val picture = File(into, "profile")
-                    if (picture.isFile) picture.copyTo(File(app.noBackupFilesDir, "profile"), true)
+                    if (picture.isFile) picture.copyTo(own, true)
                     picture.delete()
                     store.restore(next, into)
                     null
@@ -297,15 +311,50 @@ object Sandio {
         main.removeCallbacks(again)
         phase = Phase.Starting
         work.execute {
-            store.erase()
-            File(app.noBackupFilesDir, "profile").delete()
+            runCatching { accounts.remove() }.onFailure { Log.w(Engine.TAG, "Remove: ${it.javaClass.simpleName}") }
             main.post(::load)
         }
     }
 
+    // Accounts
+
+    /** Closes this account and opens another one, or an empty place for a new one. */
+    fun switchAccount(id: String?) {
+        if (id == accounts.active || packing || closing != null) return
+        if (id == null && accounts.ids.size >= Accounts.MOST) { notice = "This phone can have ${Accounts.MOST} accounts."; return }
+        val unused = phase == Phase.Link
+        val running = background
+        close {
+            phase = Phase.Starting
+            work.execute {
+                runCatching {
+                    if (unused) accounts.remove()
+                    if (id == null) accounts.add() else accounts.select(id)
+                }
+                main.post {
+                    load()
+                    if (id == null && phase == Phase.Link) { background = running; store.background = running }
+                }
+            }
+        }
+    }
+
+    var deleting by mutableStateOf(false)
+        private set
+    /** Leaves every room and erases this account from the phone. */
+    fun deleteAccount() {
+        if (deleting || packing || closing != null) return
+        if (!primary) return unlink()
+        deleting = true
+        val done = Runnable { if (deleting) { deleting = false; farewell = "The account was deleted."; erase() } }
+        main.postDelayed(done, 12_000)
+        command(cmd("account.leave")) { _, _ -> main.removeCallbacks(done); done.run() }
+    }
+    private var farewell = "This phone was unlinked."
+
     // Engine
 
-    private val wanted get() = !erasing && phase != Phase.Broken && phase != Phase.Starting &&
+    private val wanted get() = closing == null && phase != Phase.Broken && phase != Phase.Starting &&
         if (phase == Phase.Link) linking else visible || background || voice != null || linking
 
     private var searched = 0L
@@ -339,7 +388,7 @@ object Sandio {
     fun update() {
         val e = engine
         if (wanted && e == null && !stopping) start() else if (!wanted && e != null) stop()
-        Background.update(app, !erasing && phase == Phase.Ready && (background || voice != null))
+        Background.update(app, closing == null && phase == Phase.Ready && (background || voice != null))
     }
 
     private fun start() {
@@ -384,12 +433,7 @@ object Sandio {
         val planned = stopping
         stopping = false
         if (engine === e) engine = null
-        if (erasing) {
-            erasing = false
-            startOver()
-            notice = "This phone was unlinked."
-            return
-        }
+        closing?.let { closing = null; it(); return }
         if (pairing != null || linking) { pairing = null; linking = false; notice = "Linking ended. Try again." }
         if (planned) update() else retry()
     }
@@ -438,6 +482,7 @@ object Sandio {
                 save()
             }
             "emojis" -> Emoji.read(o)?.let { emojis[o.getString("room")] = it }
+            "extras" -> extras[o.getString("room")] = Extras.read(o)
             "look" -> roomLook(o)?.let { looks[o.getString("room")] = it }
             "online" -> if (apart && active == o.optString("room")) {
                 val a = o.getJSONArray("peers")
@@ -526,16 +571,25 @@ object Sandio {
         if (primary && device in linked) command(cmd("device.unlink").put("key", device.key))
     }
 
-    private fun erase() {
-        if (erasing) return
-        erasing = true
+    private fun erase() = close {
+        startOver()
+        notice = farewell
+        farewell = "This phone was unlinked."
+    }
+
+    private fun close(then: () -> Unit) {
+        if (closing != null) return
+        closing = then
+        main.removeCallbacks(again)
         leaveVoice(null)
         Screen.close()
         rooms.clear(); feeds.clear(); order = emptyList(); active = null; channel = null
         avatars.clear(); faces.clear(); films.clear(); covers.clear(); looks.clear(); emojis.clear()
+        pages.clear(); extras.clear(); recalled.clear(); mention = null
+        linking = false; pairing = null; live = null; primary = false; linked = emptyList()
         Stills.clear()
         Vaults.clear()
-        if (engine != null) stop() else if (!stopping) { erasing = false; startOver() }
+        if (engine != null) stop() else if (!stopping) { closing = null; then() }
         Background.update(app, false)
     }
 
@@ -548,6 +602,7 @@ object Sandio {
             rooms.remove(id)
             looks.remove(id)
             emojis.remove(id)
+            extras.remove(id)
             Vaults.forget(id)
             feeds.keys.filter { it.first == id }.forEach(feeds::remove)
         }
@@ -663,7 +718,7 @@ object Sandio {
     }
 
     fun attach() {
-        if (erasing || !apart || (busy && live in order)) return
+        if (closing != null || !apart || (busy && live in order)) return
         view(null)
         live = active
         peers.clear()
@@ -687,8 +742,8 @@ object Sandio {
             id, cleanName(o.optString("name"), "Home"), o.getString("state"),
             if (o.isNull("role")) null else o.getString("role"), if (o.isNull("me")) null else o.getString("me"),
             list("members").map { m ->
-                Member(m.getString("key"), cleanName(m.optString("name"), "Guest"), m.getString("role"),
-                    devices(m.optJSONArray("devices")))
+                val real = cleanName(m.optString("name"), "Guest")
+                Member(m.getString("key"), nickname(m.getString("key")) ?: real, m.getString("role"), devices(m.optJSONArray("devices")), real)
             },
             list("channels").filter { validChannel(it.optString("id")) && it.optString("kind") in listOf("text", "voice", "vault") }.map {
                 Channel(it.getString("id"), cleanName(it.optString("name"), "Channel"), it.getString("kind"), it.optBoolean("locked"))
@@ -700,8 +755,9 @@ object Sandio {
         if (primary && id !in order && id !in adding) return
         if (phase != Phase.Ready && id !in order) return
         rooms[id] = r
+        recall(r.members.map { it.key })
         if (primary) record(r, o)
-        else r.members.firstOrNull { it.key == r.me }?.let { localName(it.name) }
+        else r.members.firstOrNull { it.key == r.me }?.let { localName(it.real) }
         if (id == active && r.channels.none { it.id == channel && it.kind == "text" }) channel = firstChannel(r)
         if (id == live && voice != null && (!r.open || r.channels.none { it.id == voice && it.voice })) {
             leaveVoice("That voice channel is gone.")
@@ -858,18 +914,32 @@ object Sandio {
         links.values.forEach { it.tell(Control.packet("Name", display)) }
     }
 
+    /** Only this phone uses it. An empty name goes back to their own. */
+    fun nickname(key: String): String? = store.names.optString(key).takeIf { validName(it) }
+    fun nickname(key: String, name: String) {
+        if (name.isEmpty()) store.names.remove(key) else if (validName(name)) store.names.put(key, name) else return
+        save()
+        for ((id, r) in rooms.toMap()) if (r.members.any { it.key == key }) {
+            rooms[id] = r.copy(members = r.members.map { if (it.key == key) it.copy(name = nickname(key) ?: it.real) else it })
+        }
+    }
+
     /** An empty picture goes back to the drawn one. Everything else in the profile stays. */
-    fun changePicture(kind: String, data: String) {
+    fun changePicture(kind: String, data: String) = change { put(if (kind == "cover") "banner" else "avatar", data) }
+    fun changePage(html: String, css: String) = change { put("html", html).put("css", css) }
+    /** What this person wrote about themselves, as it was written. */
+    fun source(): Pair<String, String> = runCatching { JSONObject(String(profile!!)) }.getOrNull().let { (it?.optString("html") ?: "") to (it?.optString("css") ?: "") }
+    private fun change(f: JSONObject.() -> Unit) {
         val now = runCatching { JSONObject(String(profile!!)) }.getOrNull() ?: JSONObject()
-        now.put(if (kind == "cover") "banner" else "avatar", data)
+        now.f()
         now.put("changed", maxOf(System.currentTimeMillis(), now.optLong("changed") + 1))
         adopt(now.toString().toByteArray(), null)
     }
     private fun adopt(data: ByteArray, from: String?) {
         try {
-            File(app.noBackupFilesDir, "profile").writeBytes(data)
+            own.writeBytes(data)
             profile = data
-            look(null, data)
+            look("me", data)
             links.values.filter { it.peer != from }.forEach { it.post { sendProfile() } }
             shareProfile()
         } catch (_: Exception) {
@@ -878,12 +948,18 @@ object Sandio {
     }
     /** For this person's other devices, whatever room they have open. */
     private fun shareProfile() {
-        if (connected && profile != null) command(cmd("profile.set").put("file", File(app.noBackupFilesDir, "profile").path).put("changed", changed(profile))) { _, _ -> }
+        if (connected && profile != null) command(cmd("profile.set").put("file", own.path).put("changed", changed(profile))) { _, _ -> }
     }
     private fun changed(data: ByteArray?) = data?.let { runCatching { JSONObject(String(it)).optLong("changed") }.getOrNull() } ?: 0L
 
     fun profileOf(peer: String, data: ByteArray) {
-        look(peer, data)
+        main.post {
+            // Kept for the person, so they keep their face after they leave.
+            val person = liveRoom?.person(peer)
+            val id = if (person != null && person.key == liveRoom?.me) null else person?.key ?: peer
+            if (id != null) { recalled.add(id); keeper.execute { look(id, data) } }
+            if (id != null && person != null) keep(id, data)
+        }
         // The same person looks the same on all their devices. The newest change wins.
         // Older versions don't say when, so there the main device decides.
         main.post {
@@ -893,23 +969,68 @@ object Sandio {
             if (isMine(peer) && !data.contentEquals(profile) && (theirs > mine || theirs == 0L && mine == 0L && owner)) adopt(data, peer)
         }
     }
-    private fun look(peer: String?, data: ByteArray) {
+
+    // Friends keep their picture and page while they are away.
+
+    private val kept get() = File(accounts.home, "faces")
+    private val keeper = Executors.newSingleThreadExecutor { Thread(it, "faces").apply { isDaemon = true } }
+    private fun keep(id: String, data: ByteArray) {
+        val dir = kept
+        keeper.execute {
+            runCatching {
+                dir.mkdirs()
+                val part = File(dir, "part")
+                part.writeBytes(data)
+                part.renameTo(File(dir, id))
+                dir.listFiles()?.takeIf { it.size > 200 }?.sortedBy { it.lastModified() }?.take(20)?.forEach { it.delete() }
+            }
+        }
+    }
+    private fun recall(people: List<String>) {
+        val new = people.filter { it.unhex(32) != null && recalled.add(it) }
+        val dir = kept
+        if (new.isNotEmpty()) keeper.execute {
+            for (id in new) runCatching { File(dir, id).takeIf { it.isFile && it.length() < 9_000_000 }?.readBytes()?.let { look(id, it, true) } }
+        }
+    }
+    /** The banner of someone who is away, when their card opens. */
+    fun recallCover(id: String) {
+        val dir = kept
+        if (id !in covers && id.unhex(32) != null) keeper.execute { runCatching { File(dir, id).takeIf { it.isFile }?.readBytes()?.let { look(id, it) } } }
+    }
+    /** [old]: from an earlier time, without the large banner. */
+    private fun look(id: String, data: ByteArray, old: Boolean = false) {
         val o = runCatching { JSONObject(String(data)) }.getOrNull() ?: return
+        val from = accounts.active
+        val written = Markup.parse(o.optString("html"), o.optString("css"))
         val img = (o.opt("avatar") as? String)?.takeIf { it.length in 1..2_000_000 }?.let { previewOf(it, 256) }
         fun film(name: String, most: Int) = (o.opt(name) as? String)?.takeIf { it.length in 1..most }
             ?.let { runCatching { android.util.Base64.decode(it, android.util.Base64.DEFAULT) }.getOrNull() }
         val moving = film("avatar", 2_000_000)?.takeIf { it.size > 4 && it[0] == 'G'.code.toByte() }
-        val cover = film("banner", 5_500_000)
+        val cover = if (old) null else film("banner", 5_500_000)
         val face = o.optInt("face").takeIf { it in 0..5 } ?: 0
         main.post {
-            // Kept for the person, so their messages keep their face after they leave.
-            val id = if (peer == null) "me" else liveRoom?.person(peer)?.key ?: peer
+            if (from != accounts.active || old && id in faces) return@post
             faces[id] = face
+            pages[id] = written
             if (img != null) avatars[id] = img else avatars.remove(id)
             if (img != null && moving != null) films[id] = moving else films.remove(id)
             if (cover != null) covers[id] = cover else covers.remove(id)
         }
     }
+
+    // Roles and statuses
+
+    private fun extra(room: String?, k: String, v: Any?) { if (room != null) command(cmd("extra").put("room", room).put("k", k).put("v", v ?: JSONObject.NULL)) }
+    fun extra(k: String, v: Any?) = extra(active, k, v)
+    /** What someone says they are up to. It goes with them into every room. */
+    fun statusOf(key: String?): String? {
+        val id = key ?: room?.me ?: return null
+        return extras[active]?.status?.get(id) ?: extras.values.firstNotNullOfOrNull { it.status[id] }
+    }
+    fun setStatus(text: String) = command(cmd("status").put("text", brief(text)))
+    fun setRank(m: Member, role: String) { active?.let { command(cmd("role").put("room", it).put("key", m.key).put("role", role)) } }
+    fun remove(m: Member) { active?.let { command(cmd("remove").put("room", it).put("key", m.key).put("ban", false)) } }
 
     fun isBlocked(peer: String) = peer in blocked
     fun asks(r: Request, on: Boolean) = main.post {
@@ -983,7 +1104,9 @@ object Sandio {
         if (peers.values.any { it.voice == id && isMine(it.key) }) notice = "Your PC is in this channel too. Leave it there if you hear an echo."
     }
     fun leaveVoice(why: String?) {
-        if (voice == null) return
+        val left = voice ?: return
+        // What a voice channel is about ends with the last person in it.
+        if (extras[live]?.voice?.containsKey(left) == true && peers.values.none { it.voice == left }) extra(live, "voice:$left", "")
         voice = null
         talking = false
         quiet()
@@ -1005,6 +1128,13 @@ object Sandio {
     fun callable(m: Member): List<Link> {
         if (apart || m.keys.any { it != key && peers[it]?.voice != null }) return emptyList()
         return m.keys.mapNotNull { k -> links[k]?.takeIf { k != key && k in peers && it.room == active } }
+    }
+    /** Why someone can't be called now, in words. */
+    fun whyNot(m: Member): String? = when {
+        m.key == room?.me || callable(m).isNotEmpty() -> null
+        apart -> "You’re in a call in ${liveRoom?.name ?: "another room"}. Leave it to call here."
+        m.keys.any { it != key && it in peers } -> if (voice != null) "Already in voice." else null
+        else -> "${m.name} isn’t online, so their phone or PC can’t ring."
     }
     /** Rings one person, or everyone else who is here. Needs the microphone permission. */
     fun call(m: Member?) {

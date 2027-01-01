@@ -456,7 +456,7 @@ impl Room {
         } else {
             name.focus_handle(cx).focus(w, cx)
         }
-        Self {
+        let mut room = Self {
             mesh,
             looks: Default::default(),
             preview: mine.clone(),
@@ -591,7 +591,11 @@ impl Room {
             probe: None,
             round: 0,
             config,
+        };
+        if room.config.room().is_none() {
+            room.find_accounts()
         }
+        room
     }
     fn notify(&mut self, s: impl Into<String>, cx: &mut Cx) {
         self.note = Some(s.into());

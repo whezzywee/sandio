@@ -15,8 +15,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** This phone's own identity, its owner and room keys. Encrypted by a key that never leaves Android's keystore. */
-class Store(private val app: Context) {
-    private val dir = app.noBackupFilesDir
+class Store(private val app: Context, dir: File) {
     private val file = AtomicFile(File(dir, "state"))
     val peerDir = File(dir, "peer")
     var state = JSONObject()
@@ -66,16 +65,6 @@ class Store(private val app: Context) {
         try { save() } catch (e: Exception) { state = before; throw e }
     }
 
-    /** Forgets everything. The next start is a new device with a new identity. */
-    fun erase() {
-        file.delete()
-        peerDir.deleteRecursively()
-        File(app.filesDir, "shared").deleteRecursively()
-        File(app.filesDir, "Sandio").deleteRecursively()
-        File(app.cacheDir, "media").deleteRecursively()
-        fresh()
-    }
-
     private fun key(create: Boolean): SecretKey? {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (store.getKey("sandio", null) as? SecretKey)?.let { return it }
@@ -113,6 +102,8 @@ class Store(private val app: Context) {
     var background: Boolean
         get() = state.optBoolean("background", true)
         set(v) { state.put("background", v) }
+    /** Names that this person gave to others, by person. Nobody else sees them. */
+    val names: JSONObject get() = state.optJSONObject("names") ?: JSONObject().also { state.put("names", it) }
     val blocked: JSONArray get() = state.optJSONArray("blocked") ?: JSONArray().also { state.put("blocked", it) }
 }
 

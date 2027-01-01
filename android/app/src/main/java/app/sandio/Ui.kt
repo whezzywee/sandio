@@ -155,6 +155,8 @@ private fun Linking(close: (() -> Unit)? = null) {
                     Push("Create an account", Modifier.fillMaxWidth(), "plus", Accent) { step = 1 }
                     Push("I have Sandio on my PC", Modifier.fillMaxWidth(), "screen") { step = 2 }
                     RestoreBackup()
+                    val others = remember { Sandio.accounts.ids.filter { it != Sandio.accounts.active } }
+                    others.firstOrNull()?.let { id -> Push("Back to my other account", Modifier.fillMaxWidth(), "swap") { Sandio.switchAccount(id) } }
                 }
                 1 -> {
                     Title("Create an account", 28.sp)
@@ -266,6 +268,10 @@ private fun Home() {
     var stage by rememberSaveable { mutableStateOf(false) }
     var page by remember { mutableStateOf<Page?>(null) }
     var person by remember { mutableStateOf<Member?>(null) }
+    var manage by remember { mutableStateOf(false) }
+    var ringing by remember { mutableStateOf(false) }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    val show = { m: Member -> manage = false; person = m }
     val app = LocalContext.current
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(Unit) {
@@ -306,21 +312,27 @@ private fun Home() {
     val push = spring<IntOffset>(0.9f, 420f)
 
     val calling = Sandio.incoming != null
-    val top = calling || page != null || signIn || Sandio.linking
+    val top = calling || page != null || signIn || Sandio.linking || editing
+    // The call stays at the top of every page. What is below it moves out of the way.
+    val bar by animateFloatAsState(if (Sandio.voice != null) 1f else 0f, spring(0.9f, 420f), label = "bar")
+    val above = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     Column(Modifier.fillMaxSize().onSizeChanged { wide = maxOf(1, it.width) }.covered(top || open || stage).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
         BackHandler(tab != 0) { tab = 0 }
-        AnimatedContent(tab, Modifier.weight(1f).draggable(swipe, Orientation.Horizontal, tab == 0 && can && !open, onDragStopped = { settle(it) }), {
+        Spacer(Modifier.height(above * bar))
+        VoiceBar(live, stageCall)
+        AnimatedContent(tab, Modifier.weight(1f).consumeWindowInsets(PaddingValues(top = above * bar)).draggable(swipe, Orientation.Horizontal, tab == 0 && can && !open, onDragStopped = { settle(it) }), {
             val way = if (targetState > initialState) 1 else -1
             (slideInHorizontally(spring(0.9f, 500f)) { way * it / 8 } + fadeIn(tween(200))) togetherWith fadeOut(tween(110))
         }, label = "tab") {
             when (it) {
                 0 -> Chats(room, { id -> vault = null; Sandio.channel = id; chat = true }, { vault = it; chat = true },
-                    { id -> if (Sandio.voice == id) stage = true else join { Sandio.joinVoice(id) } }, { m -> person = m }) { p -> page = p }
-                1 -> People(room, { m -> join { Sandio.call(m) } }) { m -> person = m }
-                else -> You { signIn = true }
+                    { id -> if (Sandio.voice == id) stage = true else join { Sandio.joinVoice(id) } }, show) { p -> page = p }
+                1 -> People(room, { m -> join { Sandio.call(m) } }) { m -> manage = true; person = m }
+                else -> You({ editing = true }) { signIn = true }
             }
         }
-        VoiceBar(live, stageCall)
+        val own = room?.members?.firstOrNull { it.key == room.me }
+        if (tab == 0) Me { if (own != null) show(own) else tab = 2 }
         Bar(tab) { tab = it }
     }
     val shown by remember { derivedStateOf { slide.value < 1f } }
@@ -330,11 +342,16 @@ private fun Home() {
     ) {
         BackHandler(open) { chat = false }
         if (room != null && folder != null) key(room.id, folder.id) { VaultPage(room, folder, stageCall) { chat = false } }
-        else if (room != null) ChatPage(room, { chat = false }, stageCall, { id -> join { Sandio.joinVoice(id) } }, { m -> join { Sandio.call(m) } }) { page = it }
+        else if (room != null) ChatPage(room, { chat = false }, stageCall, { m -> join { Sandio.call(m) } }, show) { page = it }
     }
     AnimatedVisibility(stage && Sandio.voice != null && live != null, Modifier.covered(top), enter = slideInVertically(push) { it } + fadeIn(), exit = slideOutVertically(tween(230)) { it } + fadeOut()) {
         BackHandler { stage = false }
-        if (live != null) Stage(live, { stage = false }, { Sandio.call(null) }, { stage = false; vault = null; if (ready) chat = true }, { m -> person = m }) { page = it }
+        if (live != null) Stage(live, { stage = false }, { ringing = true }, {
+            // Down to the list of channels, whatever was open before.
+            chat = false
+            tab = 0
+            scope.launch { slide.snapTo(1f) }
+        }, show) { page = it }
     }
     AnimatedContent(page, Modifier.covered(calling), transitionSpec = {
         (fadeIn(tween(200)) + scaleIn(spring(0.85f, 420f), 0.92f)) togetherWith (fadeOut(tween(160)) + scaleOut(tween(160), 0.95f)) using null
@@ -347,9 +364,12 @@ private fun Home() {
     }
     val m = person
     val its = if (stage) live else room
-    if (m != null && its != null) ModalBottomSheet({ person = null }, containerColor = Panel, dragHandle = null) {
-        Card(its, m, { person = null; join { Sandio.call(m) } }) { person = null; page = it }
-    }
+    if (m != null && its != null) PersonSheet(
+        its, its.members.firstOrNull { it.key == m.key } ?: m, manage, { join { Sandio.call(m) } }, { id -> join { Sandio.joinVoice(id) } },
+        { stage = false; page = null; vault = null; if (ready) chat = true }, { editing = true }, { page = it }
+    ) { person = null }
+    if (ringing && live != null) CallSheet(live, { join { Sandio.call(it) } }) { ringing = false }
+    AnimatedVisibility(editing && !calling, enter = slideInVertically(push) { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut(tween(150))) { EditProfile { editing = false } }
     if (!calling && Sandio.primary && (signIn || Sandio.linking)) {
         LaunchedEffect(Sandio.linking) { if (Sandio.linking) signIn = false }
         Linking { signIn = false }
@@ -471,7 +491,7 @@ private fun Chats(
                     Avatar(m.key, 54.dp, !Sandio.apart && m.keys.any { Sandio.peers[it]?.speaking == true })
                     Box(Modifier.align(Alignment.BottomEnd).background(Base, CircleShape).padding(3.dp)) { Dot(Green, 10.dp) }
                 }
-                Label(m.name, 13.sp, Ink, lines = 1)
+                Named(m.key, m.name, 13.sp)
             }
         }
     }
@@ -724,48 +744,13 @@ private fun Person(room: Room, m: Member, here: Boolean, modifier: Modifier, cal
     }
     Column(Modifier.weight(1f)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Title(m.name, 16.sp, Modifier.weight(1f, false), if (here) Ink else Gray, 1)
+            Named(m.key, m.name, 16.sp, Modifier.weight(1f, false), if (here) Ink else Gray)
             if (me) Chip("You", Gray)
             title(m.role)?.let { Chip(it) }
         }
-        Label(state(room, m), 13.sp, lines = 1)
+        val now = state(room, m)
+        val says = Sandio.statusOf(m.key)
+        Label(if (says == null || now.startsWith("In ") || now.startsWith("Sharing")) now else says, 13.sp, lines = 1)
     }
-    if (call != null && Sandio.callable(m).isNotEmpty()) Tap("phone", "Call ${m.name}", fill = Panel, size = 44.dp, onClick = call)
-}
-
-/** Someone's card, from the bottom of the screen. */
-@Composable
-private fun Card(room: Room, m: Member, call: () -> Unit, page: (Page) -> Unit) = Column(Modifier.navigationBarsPadding().padding(bottom = 24.dp)) {
-    var face by remember { mutableStateOf(false) }
-    if (face) Portrait(m.key, m.name) { face = false }
-    Box {
-        Cover(m.key, Modifier.fillMaxWidth().height(130.dp))
-        Box(Modifier.padding(start = 20.dp, top = 84.dp).background(Panel, CircleShape).padding(5.dp)) { Avatar(m.key, 84.dp, modifier = Modifier.clickable(onClickLabel = "Look at the picture") { face = true }) }
-    }
-    Column(Modifier.padding(24.dp, 10.dp), Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Title(m.name, 24.sp, Modifier.weight(1f, false), lines = 1)
-            title(m.role)?.let { Chip(it) }
-        }
-        Label(state(room, m), 15.sp)
-        for (d in m.devices) Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
-            Sym("mobile", 17.dp, Gray)
-            Label(d.name, 14.sp, lines = 1)
-        }
-        if (m.key != room.me && !Sandio.apart && m.keys.any { Sandio.peers[it]?.voice != null }) {
-            val app = LocalContext.current
-            val level = Voice.levels[m.key] ?: 100
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                Tap(if (level == 0) "silent" else "voice", if (level == 0) "Hear them again" else "Mute for me", fill = if (level == 0) Muted else Raised, size = 44.dp) { Voice.level(app, m.key, if (level == 0) 100 else 0) }
-                Slider(level / 200f, { Voice.level(app, m.key, (it * 40).roundToInt() * 5) }, Modifier.weight(1f), colors = SliderDefaults.colors(thumbColor = Ink, activeTrackColor = Accent, inactiveTrackColor = Raised))
-                Label(if (level == 0) "Muted" else "$level%", 13.sp, Sand, Modifier.width(50.dp))
-            }
-        }
-        if (Sandio.callable(m).isNotEmpty()) {
-            Push(if (m.key == room.me) "Call my other device" else "Call", Modifier.fillMaxWidth(), "phone", Green, onClick = call)
-        }
-        if (!Sandio.apart) m.keys.firstOrNull { Sandio.peers[it]?.live == true }?.let { k ->
-            Push("Watch their screen", Modifier.fillMaxWidth(), "screen", Accent) { Sandio.links[k]?.let { page(Page.Watch(it)) } }
-        }
-    }
+    if (call != null && Sandio.callable(m).isNotEmpty()) Push("Call", icon = "phone", color = Green, onClick = call)
 }

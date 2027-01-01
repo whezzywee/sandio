@@ -2,7 +2,13 @@ package app.sandio
 
 import android.graphics.drawable.Drawable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -84,9 +90,28 @@ fun EmojiArt(e: Emoji, modifier: Modifier) {
 }
 
 /** Puts the emojis of a message into its text. */
-fun inline(names: Set<String>, all: List<Emoji>, size: TextUnit): Map<String, InlineTextContent> = names.associateWith { name ->
+@OptIn(ExperimentalFoundationApi::class)
+fun inline(names: Set<String>, all: List<Emoji>, size: TextUnit, hold: () -> Unit, look: (Emoji) -> Unit): Map<String, InlineTextContent> = names.associateWith { name ->
     InlineTextContent(Placeholder(size, size, PlaceholderVerticalAlign.TextCenter)) {
-        all.firstOrNull { it.name == name }?.let { EmojiArt(it, Modifier.fillMaxSize()) }
+        all.firstOrNull { it.name == name }?.let { e ->
+            EmojiArt(e, Modifier.fillMaxSize().padding(1.dp).clip(RoundedCornerShape(12.dp)).combinedClickable(onLongClick = hold, onClickLabel = "See it larger") { look(e) })
+        }
+    }
+}
+
+/** One sticker, as large as the screen lets it be. */
+@Composable
+fun StickerPage(room: Room, e: Emoji, close: () -> Unit) = Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) {
+    Column(
+        Modifier.fillMaxSize().background(Color(0xf20c0c11)).clickable(remember { MutableInteractionSource() }, null, onClick = close).safeDrawingPadding().padding(28.dp),
+        Arrangement.spacedBy(20.dp, Alignment.CenterVertically), Alignment.CenterHorizontally
+    ) {
+        BoxWithConstraints(contentAlignment = Alignment.Center) { EmojiArt(e, Modifier.size(minOf(maxWidth, 340.dp))) }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Title(":${e.name}:", 22.sp, lines = 1)
+            Label("Added by " + if (e.by == room.me) "you" else room.members.firstOrNull { it.key == e.by }?.name ?: "someone", 14.sp, lines = 1)
+        }
+        Push("Close", onClick = close)
     }
 }
 
@@ -100,9 +125,9 @@ fun EmojiTray(room: Room, pick: (String) -> Unit, manage: () -> Unit) {
             Push(if (all.isEmpty()) "Add" else "Add or remove", icon = "plus", onClick = manage)
         }
         if (all.isEmpty()) Label("None yet. Add pictures or GIFs that everyone here can use.", 14.sp)
-        else LazyVerticalGrid(GridCells.Adaptive(52.dp), Modifier.heightIn(max = 190.dp)) {
+        else LazyVerticalGrid(GridCells.Adaptive(72.dp), Modifier.heightIn(max = 240.dp)) {
             items(all, { it.name }) { e ->
-                Box(Modifier.clip(RoundedCornerShape(14.dp)).clickable { pick(e.name) }.padding(8.dp), Alignment.Center) { EmojiArt(e, Modifier.size(36.dp)) }
+                Box(Modifier.clip(RoundedCornerShape(14.dp)).clickable { pick(e.name) }.padding(8.dp), Alignment.Center) { EmojiArt(e, Modifier.size(56.dp)) }
             }
         }
     }
@@ -113,7 +138,7 @@ fun EmojiHints(fits: List<Emoji>, pick: (String) -> Unit) = Row(
     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(12.dp, 4.dp), Arrangement.spacedBy(7.dp)
 ) {
     for (e in fits) Row(Modifier.press(CircleShape, Panel) { pick(e.name) }.padding(11.dp, 7.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
-        EmojiArt(e, Modifier.size(24.dp))
+        EmojiArt(e, Modifier.size(30.dp))
         Title(e.name, 14.sp, lines = 1)
     }
 }
@@ -147,7 +172,7 @@ fun EmojiList(room: Room) {
         for (e in all) key(e.name) {
             val by = room.members.firstOrNull { it.key == e.by }
             Row(Modifier.fillMaxWidth().background(Side, RoundedCornerShape(16.dp)).padding(10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                EmojiArt(e, Modifier.size(38.dp))
+                EmojiArt(e, Modifier.size(52.dp))
                 Column(Modifier.weight(1f)) {
                     Title(":${e.name}:", 15.sp, lines = 1)
                     Label("Added by ${if (e.by == room.me) "you" else by?.name ?: "someone"}", 13.sp, lines = 1)

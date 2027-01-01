@@ -279,60 +279,71 @@ private fun Option(icon: String, name: String, hint: String, on: Boolean, change
     Switch(on, change, colors = SwitchDefaults.colors(checkedTrackColor = Accent, checkedThumbColor = Dark, uncheckedTrackColor = Raised, uncheckedThumbColor = Ink, uncheckedBorderColor = Raised))
 }
 
+/** One line of the settings that opens something. */
 @Composable
-private fun Info(icon: String, name: String, hint: String, action: String, color: Color = Raised, click: () -> Unit) = Column(
-    Modifier.fillMaxWidth().background(Side, RoundedCornerShape(20.dp)).padding(14.dp), Arrangement.spacedBy(12.dp)
+private fun Go(icon: String, name: String, hint: String, color: Color = Ink, click: () -> Unit) = Row(
+    Modifier.fillMaxWidth().press(RoundedCornerShape(20.dp), Side, onClick = click).padding(14.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically
 ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-        Badge(icon)
-        Column(Modifier.weight(1f)) {
-            Title(name, 16.sp)
-            Label(hint, 13.sp)
-        }
+    Badge(icon, color = if (color == Ink) Sand else color)
+    Column(Modifier.weight(1f)) {
+        Title(name, 16.sp, color = color)
+        if (hint.isNotEmpty()) Label(hint, 13.sp, lines = 1)
     }
-    Push(action, Modifier.fillMaxWidth(), color = color, onClick = click)
+    Sym("right", 18.dp, Gray)
 }
 
+private enum class Open { None, Status, Accounts, Devices, Backup, Sent, Blocked, Delete }
+
+/** Who this person is, and the settings in the order people look for them. */
 @Composable
-fun You(signIn: () -> Unit) {
-    var sure by remember { mutableStateOf(false) }
+fun You(edit: () -> Unit, signIn: () -> Unit) {
+    var open by remember { mutableStateOf(Open.None) }
     var stored by remember { mutableLongStateOf(-1L) }
     var blocked by remember { mutableIntStateOf(Sandio.blockedCount) }
     LaunchedEffect(Unit) { Sandio.work.execute { val n = Shared.size(); Sandio.main.post { stored = n } } }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Box {
-            val pick = rememberPicture(null)
-            var large by remember { mutableStateOf(false) }
-            Cover(null, Modifier.fillMaxWidth().height(210.dp))
-            Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.55f to Color.Transparent, 1f to Base)))
-            Row(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(10.dp), Arrangement.spacedBy(8.dp)) {
-                if ("me" in Sandio.covers) Tap("trash", "Remove your banner", fill = Base.copy(alpha = 0.6f), size = 44.dp) { Sandio.changePicture("cover", "") }
-                Tap("image", "Change your banner", fill = Base.copy(alpha = 0.6f), size = 44.dp) { pick("cover") }
-            }
-            Box(Modifier.padding(start = 18.dp, top = 142.dp).background(Base, CircleShape).padding(6.dp)) {
-                Avatar(null, 96.dp, Sandio.talking, modifier = Modifier.clickable(onClickLabel = "Look at your picture") { large = true })
-                Box(Modifier.align(Alignment.BottomEnd).background(Accent, CircleShape).border(4.dp, Base, CircleShape).clip(CircleShape).clickable(onClickLabel = "Change your picture") { pick("avatar") }.padding(9.dp)) { Sym("pencil", 15.dp, Dark) }
-            }
-            if (large) Portrait(null, Sandio.name, { pick("avatar") }) { large = false }
+    val close = { open = Open.None }
+    var large by remember { mutableStateOf(false) }
+    if (large) Portrait(null, Sandio.name) { large = false }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(16.dp, 12.dp),
+        Arrangement.spacedBy(10.dp)
+    ) {
+        val room = Sandio.room
+        ProfileCard(null, Sandio.name, null, Sandio.connected, Sandio.statusOf(null), face = { large = true }) { Chips(room, room?.me, room?.role) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Push("Edit profile", Modifier.weight(1f), "pencil", Accent, onClick = edit)
+            Push("Set a status", Modifier.weight(1f), "smile") { open = Open.Status }
         }
-        Column(Modifier.padding(16.dp, 8.dp).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)), Arrangement.spacedBy(10.dp)) {
-            Column(Modifier.padding(8.dp, 0.dp, 8.dp, 8.dp)) {
-                Title(Sandio.name, 28.sp, lines = 1)
-                if (!Sandio.primary) Label("Change your name on your main device.", 14.sp)
-            }
-            if (Sandio.primary) {
-                Account(signIn)
-                var saving by remember { mutableStateOf(false) }
-                Info("lock", "Back up your account", "Your account, rooms and chats in one file with a password.", "Back up") { saving = true }
-                if (saving) MakeBackup { saving = false }
-            }
-            Option("wifi", "Stay connected", "For notifications while Sandio is closed. There’s no server that could wake your phone, so it uses some battery.", Sandio.background) { Sandio.keepRunning(it) }
-            if (stored > 0) Info("image", "Pictures you sent", "${pretty(stored)} on this phone. Friends get the full picture from here. If you clear them, new friends only see small previews.", "Clear") { Shared.clear(); stored = 0 }
-            if (blocked > 0) Info("lock", "Blocked join requests", "$blocked blocked on this phone.", "Unblock all") { Sandio.unblockAll(); blocked = 0 }
-            if (!Sandio.primary) Info("leave", "Unlink this phone", "Removes your rooms and messages from this phone. They stay on your PC.", if (sure) "Unlink and erase?" else "Unlink", if (sure) Red else Raised) {
-                if (sure) Sandio.unlink() else sure = true
-            }
-            Label("Sandio ${BuildConfig.VERSION_NAME}", 12.sp, modifier = Modifier.padding(8.dp))
+        Head("Account")
+        Go("swap", "Accounts", "Switch, or add another one") { open = Open.Accounts }
+        if (Sandio.primary) {
+            Go("screen", "Your devices", if (Sandio.linked.isEmpty()) "Use this account on your PC" else Sandio.linked.joinToString(", ") { it.name }) { open = Open.Devices }
+            Go("lock", "Back up this account", "One file, locked with a password") { open = Open.Backup }
         }
+        Head("This phone")
+        Option("wifi", "Stay connected", "Messages and calls reach you while Sandio is closed. Uses some battery.", Sandio.background) { Sandio.keepRunning(it) }
+        if (stored > 0) Go("image", "Pictures you sent", pretty(stored)) { open = Open.Sent }
+        if (blocked > 0) Go("lock", "Blocked join requests", "$blocked blocked") { open = Open.Blocked }
+        Spacer(Modifier.height(8.dp))
+        Go(if (Sandio.primary) "trash" else "leave", if (Sandio.primary) "Delete this account" else "Unlink this phone", "", Rose) { open = Open.Delete }
+        Label("Sandio ${BuildConfig.VERSION_NAME}", 12.sp, modifier = Modifier.padding(8.dp))
+    }
+    when (open) {
+        Open.None -> {}
+        Open.Status -> StatusSheet(null, close)
+        Open.Accounts -> AccountList(close)
+        Open.Devices -> Devices(signIn, close)
+        Open.Backup -> MakeBackup(close)
+        Open.Sent -> Menu(close) {
+            Title("Pictures you sent", 22.sp)
+            Label("Friends get the full picture from this phone. If you clear them, new friends only see small previews.", 15.sp)
+            Push("Clear ${pretty(stored)}", Modifier.fillMaxWidth(), "trash", Red) { Shared.clear(); stored = 0; close() }
+        }
+        Open.Blocked -> Menu(close) {
+            Title("Blocked join requests", 22.sp)
+            Label("$blocked devices can’t ask to join through this phone.", 15.sp)
+            Push("Unblock all", Modifier.fillMaxWidth(), color = Accent) { Sandio.unblockAll(); blocked = 0; close() }
+        }
+        Open.Delete -> DeleteAccount(close)
     }
 }

@@ -344,12 +344,22 @@ class Room {
       await append(this.base, this.me?.key === own ? { t: 'member.leave' } : { t: 'device.remove', key: own })
       const local = this.base.local
       await local.core.replicator.push(local.length - 1)
+      await this.heard(local.core, local.length - 1)
     } finally {
       this.leaving = false
       if (this.departure) {
         this.refresh(this.departure)
         this.status()
       }
+    }
+  }
+
+  // This device may be gone the next moment, so everyone who is connected gets the goodbye first.
+  async heard(core, last) {
+    for (let i = 0; i < 50 && !this.closed; i++) {
+      const peers = core.replicator.peers
+      if (peers.length ? peers.every(p => p.remoteBitfield.get(last)) : i >= 5) return
+      await new Promise(resolve => setTimeout(resolve, 100))
     }
   }
 

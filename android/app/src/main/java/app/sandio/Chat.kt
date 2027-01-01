@@ -42,10 +42,12 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.*
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.appendInlineContent
@@ -84,11 +86,26 @@ fun links(body: String): List<IntRange> = LINK.findAll(body).map { m ->
     m.range.first..<m.range.first + m.value.trimEnd('.', ',', ')', '!', '?', ';', ':', '\'').length
 }.filter { it.last - it.first > 8 }.toList()
 
-private fun styled(body: String, emojis: List<Pair<IntRange, String>>) = buildAnnotatedString {
+/** Every @name in a message. The longest name that fits wins. */
+fun mentions(body: String, names: List<Pair<String, Boolean>>): List<Pair<IntRange, Boolean>> {
+    val found = ArrayList<Pair<IntRange, Boolean>>()
+    var i = body.indexOf('@')
+    while (i >= 0) {
+        val best = names.filter { (n, _) -> n.isNotEmpty() && body.startsWith(n, i + 1) && body.getOrNull(i + 1 + n.length)?.isLetterOrDigit() != true }
+            .maxByOrNull { (n, own) -> n.length * 2 + if (own) 1 else 0 }
+        if (best != null) found.add(i..i + best.first.length to best.second)
+        i = body.indexOf('@', i + 1 + (best?.first?.length ?: 0))
+    }
+    return found
+}
+
+private fun styled(body: String, emojis: List<Pair<IntRange, String>>, called: List<Pair<IntRange, Boolean>>) = buildAnnotatedString {
     val look = TextLinkStyles(SpanStyle(Sand, textDecoration = TextDecoration.Underline))
     fun plain(from: Int, to: Int) {
         val at = length - from
         append(body, from, to)
+        for ((r, own) in called) if (r.first >= from && r.last < to) addStyle(
+            SpanStyle(if (own) Dark else Sand, fontWeight = FontWeight.SemiBold, background = if (own) Accent else Accent.copy(alpha = 0.18f)), at + r.first, at + r.last + 1)
         for (r in links(body.substring(from, to))) addLink(LinkAnnotation.Url(body.substring(from + r.first, from + r.last + 1), look), at + from + r.first, at + from + r.last + 1)
     }
     var at = 0
@@ -106,7 +123,7 @@ fun emoji(body: String): Boolean = body.length <= 24 && body.isNotBlank() && bod
 }
 
 @Composable
-fun ChatPage(room: Room, close: () -> Unit, stage: () -> Unit, talk: (String) -> Unit, call: (Member) -> Unit, page: (Page) -> Unit) {
+fun ChatPage(room: Room, close: () -> Unit, stage: () -> Unit, call: (Member) -> Unit, show: (Member) -> Unit, page: (Page) -> Unit) {
     val channel = room.channels.firstOrNull { it.id == Sandio.channel }
     DisposableEffect(Unit) {
         Sandio.reading = true
@@ -120,20 +137,14 @@ fun ChatPage(room: Room, close: () -> Unit, stage: () -> Unit, talk: (String) ->
                 Title(channel?.name ?: room.name, 18.sp, lines = 1)
                 Presence(room)
             }
-            if (!Sandio.apart) room.channels.firstOrNull { it.voice }?.let { v ->
-                val inside = Sandio.voice != null
-                val busy = Sandio.peers.values.any { it.voice == v.id }
-                // With two people, calling is what this button is for.
-                val other = room.members.singleOrNull { it.key != room.me }?.takeIf { !inside && !busy && Sandio.callable(it).isNotEmpty() }
-                if (other != null) Tap("phone", "Call ${other.name}", Modifier.padding(end = 6.dp), fill = Panel, size = 44.dp) { call(other) }
-                else Tap("headphones", if (inside) "Open the call" else "Join voice", Modifier.padding(end = 6.dp), fill = if (inside || busy) Green else Panel, size = 44.dp) {
-                    if (inside) stage() else talk(v.id)
-                }
+            if (Sandio.voice != null) CallPill(stage)
+            // With two people, there is only one to call.
+            else room.members.singleOrNull { it.key != room.me }?.takeIf { Sandio.callable(it).isNotEmpty() }?.let { other ->
+                Tap("phone", "Call ${other.name}", Modifier.padding(end = 6.dp), fill = Panel, size = 44.dp) { call(other) }
             }
         }
         Banners(page)
-        Messages(room, Modifier.weight(1f), page)
-        VoiceBar(Sandio.liveRoom, stage)
+        Messages(room, Modifier.weight(1f), show, page)
         Composer(room)
     }
 }
@@ -148,7 +159,19 @@ fun Conversation(room: Room, modifier: Modifier, page: (Page) -> Unit) {
         onDispose { Sandio.reading = false }
     }
     Column(modifier.background(Base).navigationBarsPadding().imePadding()) {
-        Messages(room, Modifier.weight(1f), page)
+        // The channel can be changed here too.
+        val texts = room.channels.filter { it.kind == "text" }
+        var choose by remember { mutableStateOf(false) }
+        Row(Modifier.padding(10.dp, 6.dp).press(CircleShape, Side) { if (texts.size > 1) choose = true }.padding(14.dp, 8.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+            Sym("hash", 16.dp, Sand)
+            Title(texts.firstOrNull { it.id == Sandio.channel }?.name ?: "", 15.sp, lines = 1)
+            if (texts.size > 1) Sym("chevron", 16.dp, Gray)
+        }
+        if (choose) Menu({ choose = false }) {
+            Title("Channels", 22.sp)
+            for (c in texts) Choice(if (c.locked) "lock" else "hash", c.name, if (c.id == Sandio.channel) Accent else Ink) { Sandio.channel = c.id; Sandio.read(); choose = false }
+        }
+        Messages(room, Modifier.weight(1f), {}, page)
         Composer(room)
     }
 }
@@ -170,12 +193,14 @@ private fun Ghosts(modifier: Modifier) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Messages(room: Room, modifier: Modifier, page: (Page) -> Unit) {
+private fun Messages(room: Room, modifier: Modifier, show: (Member) -> Unit, page: (Page) -> Unit) {
     val at = room.id to (Sandio.channel ?: return)
     val feed = Sandio.feeds[at] ?: Feed()
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf<Message?>(null) }
+    var sticker by remember { mutableStateOf<Emoji?>(null) }
+    sticker?.let { StickerPage(room, it) { sticker = null } }
     LaunchedEffect(at, feed.unread) { Sandio.read() }
     LaunchedEffect(at) { list.scrollToItem(0) }
     val newest = feed.lines.lastOrNull()
@@ -205,7 +230,7 @@ private fun Messages(room: Room, modifier: Modifier, page: (Page) -> Unit) {
                 Column(Modifier.animateItem(fadeInSpec = tween(220), placementSpec = spring(0.85f, 500f))) {
                     if (newDay) Label(date(m.ts), 12.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(12.dp).background(Panel, CircleShape).padding(12.dp, 4.dp), weight = FontWeight.SemiBold)
                     val joined = !newDay && above!!.author == m.author && m.ts - above.ts in 0..300_000
-                    Line(room, m, joined, { menu = m }) { page(Page.Look(it, m.author)) }
+                    Line(room, m, joined, { menu = m }, show, { sticker = it }) { page(Page.Look(it, m.author)) }
                 }
             }
             if (feed.loading) item("older") { Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) { Spin(20.dp) } }
@@ -221,19 +246,23 @@ private fun Messages(room: Room, modifier: Modifier, page: (Page) -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Line(room: Room, m: Message, joined: Boolean, menu: () -> Unit, look: (Media) -> Unit) {
+private fun Line(room: Room, m: Message, joined: Boolean, menu: () -> Unit, show: (Member) -> Unit, sticker: (Emoji) -> Unit, look: (Media) -> Unit) {
+    val names = remember(room.members) { room.members.flatMap { p -> listOf(p.real, p.name).distinct().map { it to (p.key == room.me) } } }
+    val called = remember(m.body, names) { mentions(m.body, names) }
+    val mine = m.author != room.me && !m.deleted && called.any { it.second }
+    val writer = room.members.firstOrNull { it.key == m.author }
     val touch = LocalHapticFeedback.current
     val hold = { touch.performHapticFeedback(HapticFeedbackType.LongPress); menu() }
     Row(
         Modifier.fillMaxWidth().combinedClickable(onLongClick = hold, onLongClickLabel = "Message options") {
             menu()
-        }.padding(16.dp, if (joined) 2.dp else 10.dp, 16.dp, 2.dp)
+        }.then(if (mine) Modifier.background(Accent.copy(alpha = 0.1f)).drawBehind { drawRect(Accent, size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height)) } else Modifier).padding(16.dp, if (joined) 2.dp else 10.dp, 16.dp, 2.dp)
     ) {
         val speaking = !Sandio.apart && room.members.firstOrNull { it.key == m.author }?.keys?.any { Sandio.peers[it]?.speaking == true } == true
-        if (joined) Spacer(Modifier.width(40.dp)) else Avatar(m.author, 40.dp, speaking)
+        if (joined) Spacer(Modifier.width(40.dp)) else Avatar(m.author, 40.dp, speaking, modifier = if (writer != null) Modifier.clickable(onClickLabel = "Profile") { show(writer) } else Modifier)
         Column(Modifier.padding(start = 12.dp).weight(1f)) {
             if (!joined) Row(verticalAlignment = Alignment.CenterVertically) {
-                Title(room.members.firstOrNull { it.key == m.author }?.name ?: m.name, 15.sp, Modifier.weight(1f, false), lines = 1)
+                Named(m.author, writer?.name ?: m.name, 15.sp, Modifier.weight(1f, false))
                 Label("  " + time(m.ts), 12.sp)
             }
             if (m.deleted) Label("Message deleted", 15.sp)
@@ -244,10 +273,12 @@ private fun Line(room: Room, m: Message, joined: Boolean, menu: () -> Unit, look
                     // A few emojis alone are shown large.
                     val alone = found.size in 1..8 && found.sumOf { it.first.count() } == m.body.count { !it.isWhitespace() }
                     val large = alone || emoji(m.body)
-                    val names = remember(found) { found.map { it.second }.toSet() }
+                    val used = remember(found) { found.map { it.second }.toSet() }
+                    // One sticker alone is the message. A few share the line.
+                    val tall = if (!alone) 24 else if (found.size == 1) 150 else if (found.size <= 3) 96 else 68
                     Text(
-                        remember(m.body, found) { styled(m.body, found) }, color = if (m.sending != null) Gray else Ink, fontSize = if (large) 40.sp else 16.sp, lineHeight = if (large) 52.sp else 23.sp,
-                        inlineContent = remember(names, own, large) { inline(names, own, if (large) 48.sp else 22.sp) }
+                        remember(m.body, found, called) { styled(m.body, found, called) }, color = if (m.sending != null) Gray else Ink, fontSize = if (large) 44.sp else 16.sp, lineHeight = if (alone) (tall + 6).sp else if (large) 56.sp else 23.sp,
+                        inlineContent = remember(used, own, tall) { inline(used, own, tall.sp, hold, sticker) }
                     )
                 }
                 m.media?.let { Picture(room, it, m, hold, look) }
@@ -422,6 +453,20 @@ private fun Composer(room: Room) {
             val end = text.selection.max.coerceAtMost(text.text.length)
             val start = from.coerceIn(0, end)
             write(TextFieldValue(text.text.substring(0, start) + ":$name: " + text.text.substring(end), TextRange(start + name.length + 3)))
+        }
+        // "Mention" on someone's card puts their name here.
+        LaunchedEffect(Sandio.mention, key) {
+            val name = Sandio.mention ?: return@LaunchedEffect
+            Sandio.mention = null
+            editing = null
+            val now = drafts[key] ?: TextFieldValue("")
+            val at = now.selection.max.coerceAtMost(now.text.length)
+            val before = now.text.substring(0, at)
+            val word = (if (before.isEmpty() || before.last().isWhitespace()) "" else " ") + "@$name "
+            drafts[key] = TextFieldValue(before + word + now.text.substring(at), TextRange(at + word.length))
+            delay(350) // The card has to close before the keyboard can open.
+            focus.requestFocus()
+            keyboard?.show()
         }
         val known = Sandio.emojis[room.id].orEmpty()
         val hints = remember(text, known) { if (known.isEmpty()) null else Emoji.hints(text.text.substring(0, text.selection.max.coerceAtMost(text.text.length)), known) }

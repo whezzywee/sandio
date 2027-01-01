@@ -1031,7 +1031,21 @@ fn apply(k: &str, v: &str, f: &mut Frame, t: &mut Font) -> Option<()> {
         // Nothing to see of these here, so nothing to tell about them either.
         "list-style" | "list-style-type" | "box-sizing" | "overflow" | "overflow-x" | "overflow-y"
         | "cursor" | "transition" | "font" | "word-break" | "overflow-wrap" | "word-wrap" => {}
-        _ => return None,
+        // padding-left and the like.
+        _ => {
+            let (kind, side) = k.split_once('-')?;
+            let i = SIDES.iter().position(|s| *s == side)?;
+            match kind {
+                "padding" => f.pad[i] = px(v, em, 48.)?,
+                "margin" if w == "auto" => match i {
+                    3 => f.auto[0] = true,
+                    1 => f.auto[1] = true,
+                    _ => {}
+                },
+                "margin" => f.margin[i] = px(v, em, 48.)?,
+                _ => return None,
+            }
+        }
     }
     Some(())
 }
@@ -1399,11 +1413,11 @@ mod tests {
     fn styles_come_from_every_side() {
         let p = parse(
             "<style>.a{color:red}</style><div class='a b' id=c><p>x</p></div>",
-            ":root{--hot:#f2a} .b{color:var(--hot);padding:4px 1em} #c p, h9:hover{color:hsl(120,100%,50%);font-size:2em}
+            ":root{--hot:#f2a} .b{color:var(--hot);padding:4px 1em;padding-bottom:9px;margin-left:auto} #c p, h9:hover{color:hsl(120,100%,50%);font-size:2em}
              @media(x){p{color:blue}} @keyframes y{from{top:0}to{top:1px}} .name{color:gold} .a{position:fixed}",
         );
         let div = first(&p.body);
-        assert_eq!(div.frame.pad, [4., 14., 4., 14.]);
+        assert_eq!(div.frame.pad, [4., 14., 9., 14.]);
         let Item::Text(runs) = &first(div).items[0] else { panic!() };
         assert_eq!((runs[0].font.color, runs[0].font.size), (Some(0x00ff00ff), 28.));
         assert_eq!(p.name.1.color, Some(0xffd700ff));

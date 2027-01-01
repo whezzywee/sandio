@@ -83,4 +83,9 @@ test('deleting an account hands over its rooms and leaves them', { timeout: 5000
   await second.send('room.name', { name: 'Ours' })
   await until(() => first.current.meta.name === 'Ours', 'the room goes on', 15000)
   t.is(first.me.role, 'member')
+
+  // The app ends right after it.
+  await first.send('account.leave')
+  await first.engine.close()
+  await until(() => second.current.meta.members.length === 1, 'heard the goodbye', 5000)
 })

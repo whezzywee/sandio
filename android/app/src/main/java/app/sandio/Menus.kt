@@ -13,7 +13,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -40,37 +47,68 @@ fun NameEntry(initial: String, hint: String, action: String, submit: (String) ->
     Push(action, Modifier.fillMaxWidth(), color = Accent, enabled = valid) { submit(name.trim()) }
 }
 
+/** The PCs that use this account. */
 @Composable
-fun Account(signIn: () -> Unit) {
-    var edit by remember { mutableStateOf(false) }
-    Push("Change your name", Modifier.fillMaxWidth(), "pencil") { edit = true }
-    if (edit) Menu({ edit = false }) {
-        Title("Change your name", 22.sp)
-        NameEntry(Sandio.name, "Your name", "Save") { Sandio.rename(it); edit = false }
-    }
-    Head("Linked devices")
+fun Devices(signIn: () -> Unit, close: () -> Unit) = Menu(close) {
+    Title("Your devices", 22.sp)
+    Label("Use this account on your PC too. Rooms and chats stay the same on all of them.", 15.sp)
     for (device in Sandio.linked) key(device.key) {
         var sure by remember { mutableStateOf(false) }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            Badge("screen", 40.dp)
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            Badge("screen", 42.dp)
             Column(Modifier.weight(1f)) {
                 Title(device.name, 16.sp, lines = 1)
-                Label(device.key.take(12), 12.sp, lines = 1)
+                Label(if (sure) "It loses access to your rooms." else "Linked", 13.sp, lines = 1)
             }
-            Push("Unlink") { sure = true }
-        }
-        if (sure) Menu({ sure = false }) {
-            Title("Unlink ${device.name}?", 22.sp)
-            Label("This device will lose access to your rooms.", 15.sp)
-            Push("Unlink", Modifier.fillMaxWidth(), color = Red) { Sandio.unlink(device); sure = false }
-            Push("Cancel", Modifier.fillMaxWidth()) { sure = false }
+            Push(if (sure) "Unlink it?" else "Unlink", color = if (sure) Red else Raised) { if (sure) Sandio.unlink(device) else sure = true }
         }
     }
-    if (Sandio.linked.size < 4) Push("Sign in on a PC", Modifier.fillMaxWidth(), "screen", Accent, onClick = signIn)
+    if (Sandio.linked.size < 4) Push("Sign in on a PC", Modifier.fillMaxWidth(), "screen", Accent) { close(); signIn() }
     else Label("Unlink a device before adding another.", 14.sp)
 }
 
-private enum class Action { Add, Create, Join, Room, Invite, Rename, Picture, Banner, Channel, Emojis, Leave }
+/** Every account on this phone. One is open at a time. */
+@Composable
+fun AccountList(close: () -> Unit) = Menu(close) {
+    var all by remember { mutableStateOf<List<Saved>?>(null) }
+    LaunchedEffect(Unit) { Sandio.work.execute { val list = Sandio.accounts.list(); Sandio.main.post { all = list } } }
+    Title("Accounts on this phone", 22.sp)
+    for (a in all.orEmpty()) {
+        val on = a.id == Sandio.accounts.active
+        Row(
+            Modifier.fillMaxWidth().press(RoundedCornerShape(18.dp), Side, !on) { close(); Sandio.switchAccount(a.id) }.padding(12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically
+        ) {
+            if (a.picture != null) Image(remember(a) { a.picture.asImageBitmap() }, null, Modifier.size(46.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+            else Image(painterResource(R.drawable.face0), null, Modifier.size(46.dp).clip(CircleShape))
+            Column(Modifier.weight(1f)) {
+                Title(if (on) Sandio.name else a.name, 16.sp, lines = 1)
+                Label(if (a.rooms == 1) "1 room" else "${a.rooms} rooms", 13.sp)
+            }
+            if (on) Chip("Open now", Green) else { Label("Switch", 14.sp, Sand); Sym("swap", 18.dp, Sand) }
+        }
+    }
+    if (all != null && all!!.size < Accounts.MOST) Push("Add an account", Modifier.fillMaxWidth(), "plus", Accent) { close(); Sandio.switchAccount(null) }
+    Label(if (Sandio.voice != null) "Switching ends your call. Only the open account gets messages and calls." else "Only the open account gets messages and calls.", 14.sp)
+}
+
+@Composable
+fun DeleteAccount(close: () -> Unit) = Menu(close) {
+    val rooms = Sandio.order.size
+    Title(if (Sandio.primary) "Delete this account?" else "Unlink this phone?", 22.sp)
+    if (Sandio.primary) {
+        Point("leave", if (rooms == 1) "You leave ${Sandio.rooms[Sandio.order[0]]?.name ?: "your room"}." else "You leave all $rooms rooms.")
+        Point("crown", "A room you own goes to the member with the highest role. Do this while your friends are online, so they get it.")
+        Point("trash", "Your profile, chats and keys are erased from this phone. Nobody can bring them back, unless you have a backup.")
+    } else Point("trash", "Your rooms and messages are erased from this phone. They stay on your main device.")
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Push("Keep it", Modifier.weight(1f), onClick = close)
+        Push(if (Sandio.deleting) "Deleting…" else if (Sandio.primary) "Delete" else "Unlink", Modifier.weight(1f), color = Red, enabled = !Sandio.deleting) { Sandio.deleteAccount() }
+    }
+}
+@Composable
+private fun Point(icon: String, text: String) = Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { Sym(icon, 20.dp, Rose); Label(text, 15.sp, Ink, Modifier.weight(1f)) }
+
+private enum class Action { Add, Create, Join, Room, Invite, Rename, Picture, Banner, Channel, Emojis, Roles, Leave }
 
 @Composable
 fun AddRoom(first: Boolean = false) {
@@ -115,6 +153,7 @@ fun RoomMenu(room: Room, showing: Boolean, close: () -> Unit) {
         when {
             action == Action.Leave && Sandio.primary -> Leave(room, close)
             action == Action.Emojis && room.open -> EmojiList(room)
+            action == Action.Roles && admin -> RoleList(room)
             action == Action.Invite && room.open -> Invite(room, close)
             action == Action.Rename && admin -> NameEntry(room.name, "Room name", "Rename") {
                 Sandio.renameRoom(room.id, it)
@@ -147,6 +186,7 @@ fun RoomMenu(room: Room, showing: Boolean, close: () -> Unit) {
                 }
                 if (admin) {
                     Choice("pencil", "Rename") { action = Action.Rename }
+                    Choice("tag", "Roles") { action = Action.Roles }
                     Choice("image", "Room picture") { action = Action.Picture }
                     Choice("image", "Banner") { action = Action.Banner }
                     if (room.channels.size < 50) Choice("plus", "Add channel") { action = Action.Channel }

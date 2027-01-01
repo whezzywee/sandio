@@ -335,7 +335,7 @@ pub fn finish_sign_out(dir: &Path) -> Result<()> {
     if !dir.join(LEFT).try_exists()? {
         return Ok(());
     }
-    for name in ["communities", "looks", "emojis", "vaults", "Previews"] {
+    for name in ["communities", "looks", "emojis", "extras", "vaults", "Previews", "faces"] {
         remove_folder(&dir.join(name))?;
     }
     crate::room::Config::follow(dir, &[])?;

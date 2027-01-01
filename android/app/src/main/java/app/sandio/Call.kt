@@ -10,6 +10,9 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -111,6 +114,7 @@ fun VoiceCard(room: Room, c: Channel, modifier: Modifier, click: () -> Unit) {
             Badge("voice", 46.dp, if (busy) Green else Sand)
             Column(Modifier.weight(1f)) {
                 Title(c.name, 16.sp, lines = 1)
+                Sandio.extras[room.id]?.voice?.get(c.id)?.takeIf { busy }?.let { Label(it, 14.sp, Ink, lines = 1) }
                 val n = others.size + if (mine) 1 else 0
                 Label(if (n == 0) "Nobody here yet" else "$n in voice", 13.sp, if (n == 0) Gray else Green)
             }
@@ -124,6 +128,24 @@ fun VoiceCard(room: Room, c: Channel, modifier: Modifier, click: () -> Unit) {
             Label("  " + ((if (mine) listOf("You") else emptyList()) + others.map { if (Sandio.isMine(it.key)) "You, on your PC" else who(it.key) }).distinct().joinToString(", "), 13.sp, lines = 1)
         }
     }
+}
+
+/** The microphone and the way out of the call, for the top of a page. */
+@Composable
+fun CallKeys(size: androidx.compose.ui.unit.Dp) {
+    val off = Voice.muted || Voice.deaf
+    Tap(if (off) "mute" else "mic", if (off) "Unmute" else "Mute", fill = if (off) Muted else Color(0xff24382f), size = size) { Sandio.mute() }
+    Tap("hangup", "Leave voice", fill = Red, size = size) { Sandio.leaveVoice(null) }
+}
+
+/** The same in the top row of a chat. */
+@Composable
+fun CallPill(open: () -> Unit) = Row(
+    Modifier.padding(end = 6.dp).clip(CircleShape).background(Color(0xff16231f)).border(1.dp, Green.copy(alpha = 0.35f), CircleShape).clickable(onClickLabel = "Open the call", onClick = open).padding(4.dp),
+    Arrangement.spacedBy(5.dp), Alignment.CenterVertically
+) {
+    Box(Modifier.size(34.dp, 40.dp), Alignment.Center) { Bars(size = 18.dp) }
+    CallKeys(40.dp)
 }
 
 /** The call while you do something else. */
@@ -150,9 +172,7 @@ fun VoiceBar(room: Room?, open: () -> Unit) {
                     12.sp, Green, lines = 1
                 )
             }
-            val off = Voice.muted || Voice.deaf
-            Tap(if (off) "mute" else "mic", if (off) "Unmute" else "Mute", fill = if (off) Muted else Raised, size = 46.dp) { Sandio.mute() }
-            Tap("hangup", "Leave voice", fill = Red, size = 46.dp) { Sandio.leaveVoice(null) }
+            CallKeys(44.dp)
         }
     }
 }
@@ -170,7 +190,7 @@ private fun Ringback(on: Boolean) = DisposableEffect(on) {
 
 /** The call itself. */
 @Composable
-fun Stage(room: Room, close: () -> Unit, ring: () -> Unit, chat: () -> Unit, show: (Member) -> Unit, page: (Page) -> Unit) {
+fun Stage(room: Room, close: () -> Unit, ring: () -> Unit, reveal: () -> Unit, show: (Member) -> Unit, page: (Page) -> Unit) {
     val id = Sandio.voice
     val others = inside(id ?: "")
     val seats = listOf(Seat(null, Sandio.name, "You", Voice.muted || Voice.deaf, Sandio.talking, null)) + others.map {
@@ -178,17 +198,36 @@ fun Stage(room: Room, close: () -> Unit, ring: () -> Unit, chat: () -> Unit, sho
         Seat(room.person(it.key)?.key ?: it.key, who(it.key), if (mine) "On your PC" else null, it.muted, it.speaking, if (it.live) Sandio.links[it.key] else null)
     } + Sandio.ringing.map { room.person(it.peer)?.key ?: it.peer }.distinct().map { Seat(it, who(it), "Ringing…", false, false, null, true) }
     Ringback(Sandio.ringing.isNotEmpty())
+    // Pulling the call down leads to the room's channels. The call goes on at the top there.
+    var pull by remember { mutableFloatStateOf(0f) }
+    var held by remember { mutableStateOf(false) }
+    val down by animateFloatAsState(pull, if (held) snap() else spring(0.8f, 400f), label = "pull")
+    val list = rememberScrollState()
+    val far = with(androidx.compose.ui.platform.LocalDensity.current) { 130.dp.toPx() }
+    var status by remember { mutableStateOf(false) }
+    val place = room.channels.firstOrNull { it.id == id }
+    if (status && place != null) StatusSheet(place) { status = false }
     Column(
-        Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xff1d1a33), Base, Base))).pointerInput(Unit) {}.safeDrawingPadding(),
+        Modifier.fillMaxSize().offset { androidx.compose.ui.unit.IntOffset(0, down.toInt()) }
+            .draggable(rememberDraggableState { pull = (pull + it).coerceAtLeast(0f) }, Orientation.Vertical,
+                onDragStarted = { held = true; reveal() }, onDragStopped = { speed -> held = false; if (pull > far || speed > 1400) close() else pull = 0f })
+            .clip(RoundedCornerShape(if (down > 1f) 30.dp else 0.dp))
+            .background(Brush.verticalGradient(listOf(Color(0xff1d1a33), Base, Base))).pointerInput(Unit) {}.safeDrawingPadding(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        Box(Modifier.padding(top = 6.dp).size(40.dp, 4.dp).background(Color(0x55ffffff), CircleShape))
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Tap("chevron", "Keep talking and go back", onClick = close)
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 Title(room.channels.firstOrNull { it.id == id }?.name ?: "Voice", 17.sp, lines = 1)
                 Label((if (seats.size == 1) "Just you" else "${seats.size} in voice") + " · " + clock(seconds(Sandio.voiceSince)), 13.sp, Green)
             }
-            Tap("chat", "Open the chat", onClick = chat)
+            Tap("phone", "Call someone", onClick = ring)
+        }
+        val says = Sandio.extras[room.id]?.voice?.get(id)
+        Row(Modifier.press(CircleShape, Color(0x22ffffff)) { status = true }.padding(14.dp, 7.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+            Sym("pencil", 14.dp, Gray)
+            Label(says ?: "Set a status", 14.sp, if (says != null) Ink else Gray, lines = 1)
         }
         val columns = if (seats.size <= 2) 1 else 2
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
@@ -196,7 +235,7 @@ fun Stage(room: Room, close: () -> Unit, ring: () -> Unit, chat: () -> Unit, sho
             val across = if (wide) minOf(seats.size, 4) else columns
             val rows = (seats.size + across - 1) / across
             val high = maxOf(150.dp, (maxHeight - 24.dp - 10.dp * (rows - 1)) / rows)
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.fillMaxSize().verticalScroll(list, list.maxValue in 1..<Int.MAX_VALUE).padding(12.dp), Arrangement.spacedBy(10.dp)) {
                 seats.chunked(across).forEach { line ->
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         line.forEach { s -> key(s.id) { Tile(s, Modifier.weight(1f).height(high), if (rows <= 2 && across == 1) 104 else 74, room.person(s.id ?: "")?.takeIf { it.key != room.me && !s.rings }?.let { m -> { show(m) } }, page) } }
@@ -206,7 +245,7 @@ fun Stage(room: Room, close: () -> Unit, ring: () -> Unit, chat: () -> Unit, sho
         }
         if (seats.size == 1) {
             Label("Friends see that you’re here and can join any time.", 14.sp, modifier = Modifier.padding(20.dp, 4.dp))
-            if (room.members.any { it.key != room.me && Sandio.callable(it).isNotEmpty() }) Push("Ring everyone", Modifier.padding(6.dp), "phone", onClick = ring)
+            if (room.members.any { it.key != room.me && Sandio.callable(it).isNotEmpty() }) Push("Call someone", Modifier.padding(6.dp), "phone", Green, onClick = ring)
         }
         Shared(room)
         val share = rememberShare()
@@ -290,4 +329,23 @@ fun Incoming(join: () -> Unit) {
             }
         }
     }
+}
+
+/** Everyone who can ring now, and why the others can't. */
+@Composable
+fun CallSheet(room: Room, call: (Member?) -> Unit, close: () -> Unit) = Menu(close) {
+    Title("Call someone", 22.sp)
+    val others = room.members.filter { it.key != room.me }.sortedBy { Sandio.callable(it).isEmpty() }
+    val can = others.filter { Sandio.callable(it).isNotEmpty() }
+    if (others.isEmpty()) Label("Nobody else is in this room yet. Invite them from the room’s menu.", 15.sp)
+    for (m in others) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        val why = Sandio.whyNot(m)
+        Avatar(m.key, 44.dp, dim = why != null)
+        Column(Modifier.weight(1f)) {
+            Named(m.key, m.name, 16.sp)
+            Label(if (why == null) "Online" else if (why.startsWith("Already")) why else "Not online", 13.sp, lines = 1)
+        }
+        if (why == null) Push("Call", icon = "phone", color = Green) { call(m); close() }
+    }
+    if (can.size > 1) Push("Call everyone", Modifier.fillMaxWidth(), "phone") { call(null); close() }
 }
