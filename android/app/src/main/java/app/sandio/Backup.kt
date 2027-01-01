@@ -15,6 +15,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.LocalDate
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -71,7 +72,14 @@ fun MakeBackup(close: () -> Unit) {
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { to ->
         if (to != null && password.isNotEmpty()) Sandio.backup(to, password) { close() }
     }
-    Menu({ if (!Sandio.packing) close() }, secure = true) {
+    // Android goes on hiding the whole screen from screenshots and sharing when another app's page opens on top of a hidden one.
+    var leaving by remember { mutableIntStateOf(0) }
+    LaunchedEffect(leaving) {
+        if (leaving == 0) return@LaunchedEffect
+        delay(120)
+        save.launch("Sandio ${LocalDate.now()}.sandio")
+    }
+    Menu({ if (!Sandio.packing) close() }, secure = leaving == 0) {
         Title("Back up your account", 22.sp)
         Column(Modifier.fillMaxWidth().background(Side, RoundedCornerShape(20.dp)).padding(16.dp), Arrangement.spacedBy(12.dp)) {
             Fact("check", "Your account, rooms, chats, linked devices, profile and room emojis.")
@@ -84,9 +92,7 @@ fun MakeBackup(close: () -> Unit) {
             Label("Use at least 10 characters. A few random words work well.", 14.sp)
         else if (again.isNotEmpty() && again != password) Label("The two passwords are different.", 14.sp)
         if (Sandio.packing) Busy("Making your backup…")
-        else Push("Save backup", Modifier.fillMaxWidth(), "lock", Accent, password.codePointCount(0, password.length) >= SHORTEST && again == password) {
-            save.launch("Sandio ${LocalDate.now()}.sandio")
-        }
+        else Push("Save backup", Modifier.fillMaxWidth(), "lock", Accent, password.codePointCount(0, password.length) >= SHORTEST && again == password) { leaving++ }
     }
 }
 
