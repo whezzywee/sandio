@@ -122,7 +122,7 @@ private fun Ringback(on: Boolean) = DisposableEffect(on) {
 
 /** The call itself. */
 @Composable
-fun Stage(room: Room, close: () -> Unit, ring: () -> Unit, chat: () -> Unit, page: (Page) -> Unit) {
+fun Stage(room: Room, close: () -> Unit, ring: () -> Unit, chat: () -> Unit, show: (Member) -> Unit, page: (Page) -> Unit) {
     val id = Sandio.voice
     val others = inside(id ?: "")
     val seats = listOf(Seat(null, Sandio.name, "You", Voice.muted || Voice.deaf, Sandio.talking, null)) + others.map {
@@ -151,7 +151,7 @@ fun Stage(room: Room, close: () -> Unit, ring: () -> Unit, chat: () -> Unit, pag
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), Arrangement.spacedBy(10.dp)) {
                 seats.chunked(across).forEach { line ->
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        line.forEach { s -> key(s.id) { Tile(s, Modifier.weight(1f).height(high), if (rows <= 2 && across == 1) 104 else 74, page) } }
+                        line.forEach { s -> key(s.id) { Tile(s, Modifier.weight(1f).height(high), if (rows <= 2 && across == 1) 104 else 74, room.person(s.id ?: "")?.takeIf { it.key != room.me && !s.rings }?.let { m -> { show(m) } }, page) } }
                     }
                 }
             }
@@ -175,11 +175,12 @@ fun Stage(room: Room, close: () -> Unit, ring: () -> Unit, chat: () -> Unit, pag
 }
 
 @Composable
-private fun Tile(s: Seat, modifier: Modifier, face: Int, page: (Page) -> Unit) {
+private fun Tile(s: Seat, modifier: Modifier, face: Int, show: (() -> Unit)?, page: (Page) -> Unit) {
     val edge by animateColorAsStateOf(if (s.speaking) Green else Line)
     val grow by animateFloatAsState(if (s.speaking) 1.05f else 1f, spring(0.5f, 300f), label = "grow")
-    Box(modifier.clip(RoundedCornerShape(28.dp)).border(if (s.speaking) 2.5.dp else 1.dp, edge, RoundedCornerShape(28.dp)), Alignment.Center) {
-        Dusk(Modifier.fillMaxSize(), Offset(0.84f, 0.4f))
+    Box(modifier.clip(RoundedCornerShape(28.dp)).border(if (s.speaking) 2.5.dp else 1.dp, edge, RoundedCornerShape(28.dp))
+        .then(if (show != null) Modifier.clickable(onClickLabel = "Loudness and profile", onClick = show) else Modifier), Alignment.Center) {
+        if ((s.id ?: "me") in Sandio.covers) Cover(s.id, Modifier.fillMaxSize()) else Dusk(Modifier.fillMaxSize(), Offset(0.84f, 0.4f))
         Box(Modifier.fillMaxSize().background(Base.copy(alpha = 0.55f)))
         if (s.speaking || s.rings) Waves((face * 1.8f).dp, face.dp, if (s.rings) Sand else Green) { Avatar(s.id, (face * grow).dp, s.speaking) }
         else Avatar(s.id, (face * grow).dp)

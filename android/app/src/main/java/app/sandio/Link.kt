@@ -315,6 +315,7 @@ class Link private constructor(
             }
             is Control.Live -> Sandio.live(this, c.on)
             is Control.Watch -> if (c.on) send(Control.packet("Live", null))
+            is Control.Access -> if (Screen.watching === this) Screen.allow(c.serial)
             is Control.Paused -> if (Screen.watching === this) Screen.pause(c.on)
             is Control.Offer ->
                 if (offered == null && download == null && c.size in 1..(1L shl 40) && safeName(c.name)) {

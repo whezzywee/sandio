@@ -1,5 +1,6 @@
 package app.sandio
 
+import kotlinx.coroutines.flow.first
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -126,6 +127,21 @@ fun ChatPage(room: Room, close: () -> Unit, stage: () -> Unit, talk: (String) ->
     }
 }
 
+/** Only the messages and the line to write in, for under something else. */
+@Composable
+fun Conversation(room: Room, modifier: Modifier, page: (Page) -> Unit) {
+    if (room.channels.none { it.id == Sandio.channel }) return
+    DisposableEffect(Unit) {
+        Sandio.reading = true
+        Sandio.read()
+        onDispose { Sandio.reading = false }
+    }
+    Column(modifier.background(Base).navigationBarsPadding().imePadding()) {
+        Messages(room, Modifier.weight(1f), page)
+        Composer(room)
+    }
+}
+
 /** Where messages will be, while they are on their way. */
 @Composable
 private fun Ghosts(modifier: Modifier) {
@@ -236,10 +252,16 @@ private fun Picture(room: Room, media: Media, m: Message, hold: () -> Unit, look
     val sharp = Stills.ready[key]
     val busy = Stills.busy[key]
     val online = Sandio.holders(m.author).isNotEmpty() || m.author == room.me
-    DisposableEffect(key, online, busy == null) {
-        val stop = Stills.want(app, room.id, media, m.author)
-        onDispose(stop)
+    // Only leaving the screen stops it. Trying again waits until the last try is really over.
+    LaunchedEffect(key, online) {
+        while (key !in Stills.ready) {
+            val stop = Stills.want(app, room.id, media, m.author)
+            try { snapshotFlow { Stills.busy[key] == null }.first { it } } finally { stop() }
+            delay(1500)
+        }
     }
+    val film = Stills.films[key]
+    val shown by animateFloatAsState(busy ?: 0f, label = "loaded")
     val what = when (media.kind) { Kind.Image -> "Picture"; Kind.Gif -> "GIF"; Kind.Video -> "Video" }
     val from = sharp ?: small
     val ratio = if (from == null) 1.6f else (from.width.toFloat() / from.height).coerceIn(0.6f, 2.6f)
@@ -255,11 +277,13 @@ private fun Picture(room: Room, media: Media, m: Message, hold: () -> Unit, look
             androidx.compose.animation.AnimatedVisibility(sharp != null, enter = fadeIn(tween(300)), exit = fadeOut()) {
                 sharp?.let { Image(remember(it) { it.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
             }
+            if (film != null) Moving(film, Modifier.fillMaxSize())
             if (media.kind == Kind.Video) Box(Modifier.size(62.dp).background(Base.copy(alpha = 0.78f), CircleShape).border(1.dp, Color(0x33ffffff), CircleShape), Alignment.Center) { Sym("play", 27.dp) }
             val note = when {
                 media.kind == Kind.Video -> "Video · ${pretty(media.size)}"
+                sharp == null && busy != null -> (if (media.kind == Kind.Gif) "GIF · " else "") + pretty(media.size)
+                film != null -> null
                 media.kind == Kind.Gif -> "GIF"
-                sharp == null && busy != null -> pretty(media.size)
                 sharp == null && !online -> "Preview only"
                 else -> null
             }
@@ -267,7 +291,7 @@ private fun Picture(room: Room, media: Media, m: Message, hold: () -> Unit, look
                 Modifier.align(Alignment.BottomStart).padding(9.dp).background(Base.copy(alpha = 0.8f), CircleShape).padding(11.dp, 5.dp),
                 Arrangement.spacedBy(7.dp), Alignment.CenterVertically
             ) {
-                if (sharp == null && busy != null) CircularProgressIndicator({ busy }, Modifier.size(13.dp), Sand, 2.dp, Raised)
+                if (sharp == null && busy != null && media.kind != Kind.Video) CircularProgressIndicator({ shown }, Modifier.size(13.dp), Sand, 2.dp, Raised)
                 Label(note, 12.sp, Ink, weight = FontWeight.SemiBold)
             }
         }

@@ -201,6 +201,7 @@ sealed interface Control {
     data class Live(val on: Boolean) : Control
     data class Watch(val on: Boolean) : Control
     data class Paused(val on: Boolean) : Control
+    data class Access(val serial: String?) : Control
     data class Offer(val id: String, val name: String, val size: Long) : Control
     data class Accept(val id: String) : Control
     data class Ack(val id: String, val bytes: Long) : Control
@@ -209,7 +210,7 @@ sealed interface Control {
     data object Other : Control
 
     companion object {
-        private val KNOWN = setOf("Report", "Ping", "ProbeAck", "Profile", "Access", "Input", "PreferJpeg")
+        private val KNOWN = setOf("Report", "Ping", "ProbeAck", "Profile", "Input", "PreferJpeg")
 
         private fun JSONArray.number(i: Int): ULong = requireNotNull(get(i).toString().toULongOrNull())
         private fun JSONArray.text(i: Int): String = get(i) as String
@@ -244,6 +245,7 @@ sealed interface Control {
                 "Live" -> Live(v != JSONObject.NULL)
                 "Watch" -> Watch(v as Boolean)
                 "Paused" -> Paused(v as Boolean)
+                "Access" -> Access(if (v == JSONObject.NULL) null else requireNotNull(v.toString().toULongOrNull()).toString())
                 "Offer" -> (v as JSONArray).let { Offer(it.number(0).toString(), it.text(1), it.number(2).toLong()) }
                 "Accept" -> Accept(requireNotNull(v.toString().toULongOrNull()).toString())
                 "Ack" -> (v as JSONArray).let { Ack(it.number(0).toString(), it.number(1).toLong()) }

@@ -150,3 +150,11 @@ class WireTest {
         assertEquals("ff114c51c3af00e1fcc4816d5e09e30cb4fac8b62ddca55a2447c9adbc88fa50", a.hex())
     }
 }
+
+class AccessTest {
+    @org.junit.Test fun controlKeepsLongNumbers() {
+        val serial = "17446744073709551615"
+        org.junit.Assert.assertEquals(Control.Access(serial), Control.read(Control.packet("{\"Access\":$serial}")))
+        org.junit.Assert.assertEquals(Control.Access(null), Control.read(Control.packet("{\"Access\":null}")))
+    }
+}

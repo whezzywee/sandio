@@ -45,11 +45,16 @@ object Screen {
     var muted by mutableStateOf(false)
         private set
     @Volatile private var silent = false
+    /** Set while this phone may work the other PC. Everything that is sent carries it. */
+    var control by mutableStateOf<String?>(null)
+        private set
+    /** In the small window on top of other apps. */
+    var small by mutableStateOf(false)
 
     /** Main thread. The surface belongs to the open viewing page. */
     fun open(link: Link, surface: Surface) {
         close()
-        size = null; started = false; picture = null; pointer = null; paused = false
+        size = null; started = false; picture = null; pointer = null; paused = false; control = null
         val v = Viewer(link, surface)
         viewer = v
         watching = link
@@ -61,6 +66,7 @@ object Screen {
     fun close() {
         val link = watching ?: return
         watching = null
+        control = null
         Sandio.main.post { Sandio.attach() }
         link.tell(Control.packet("Watch", false))
         viewer?.stop()
@@ -81,7 +87,21 @@ object Screen {
         val p = if (d[1].toInt() == 1) at(2) to at(4) else null
         Sandio.main.post { if (watching != null) pointer = p }
     }
-    fun pause(on: Boolean) { Sandio.main.post { if (watching != null) { paused = on; if (on) pointer = null } } }
+    fun pause(on: Boolean) { Sandio.main.post { if (watching != null) { paused = on; if (on) { pointer = null; control = null } } } }
+    fun allow(serial: String?) { Sandio.main.post { if (watching != null) control = serial } }
+
+    // Main thread, like all touches.
+    private fun input(json: String) {
+        val serial = control ?: return
+        watching?.tell(Control.packet("{\"Input\":[$serial,$json]}"))
+    }
+    /** 0..1 across the picture. */
+    fun move(x: Float, y: Float) = input("{\"Move\":[${(x * 65535).toInt().coerceIn(0, 65535)},${(y * 65535).toInt().coerceIn(0, 65535)}]}")
+    fun button(id: Int, down: Boolean) = input("{\"Button\":[$id,$down]}")
+    fun wheel(up: Boolean) = input("{\"Wheel\":$up}")
+    fun key(code: Int, ctrl: Boolean = false, shift: Boolean = false) = input("{\"Key\":[$code,$ctrl,$shift]}")
+    fun type(c: Int) { if (!Character.isISOControl(c)) input("{\"Text\":${JSONObject.quote(String(Character.toChars(c)))}}") }
+
     fun report(): ByteArray {
         val now = System.nanoTime()
         val secs = (now - since).coerceAtLeast(1) / 1e9
@@ -99,12 +119,15 @@ object Screen {
         private var coded: Pair<Int, Int>? = null
         private var asked = false
         private var first = true
+        private var waiting = 0
+        private var adapts = false
         private var canvas: Bitmap? = null
 
         fun start() {
             thread(name = "screen") {
                 while (running) {
-                    val f = frames.poll(300, TimeUnit.MILLISECONDS)
+                    // A picture that is still in the decoder goes on screen as soon as it is ready.
+                    val f = frames.poll(if (waiting > 0) 3 else 300, TimeUnit.MILLISECONDS)
                     if (f == null) { drain(0); continue }
                     try {
                         if (f[0].toInt() == 2) video(f) else tiles(f)
@@ -140,6 +163,12 @@ object Screen {
             require(w in 2..3840 && h in 2..2160 && w % 2 == 0 && h % 2 == 0)
             if (coded != w to h) {
                 if (p[1].toInt() == 0) return
+            }
+            if (coded != w to h && adapts) {
+                // The decoder follows a new size by itself, without a black moment.
+                coded = w to h
+                show(w, h, null)
+            } else if (coded != w to h) {
                 release()
                 val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
                 format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, minOf(4 shl 20, w * h * 3 / 2 + 1024))
@@ -147,6 +176,15 @@ object Screen {
                 if (android.os.Build.VERSION.SDK_INT >= 30) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                 val c = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                 codec = c
+                val can = c.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                val (most, least) = maxOf(w, h, 1920) to maxOf(minOf(w, h), 1080)
+                adapts = can.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback) &&
+                    can.videoCapabilities?.isSizeSupported(if (w >= h) most else least, if (w >= h) least else most) == true
+                if (adapts) {
+                    format.setInteger(MediaFormat.KEY_MAX_WIDTH, if (w >= h) most else least)
+                    format.setInteger(MediaFormat.KEY_MAX_HEIGHT, if (w >= h) least else most)
+                    format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4 shl 20)
+                }
                 c.configure(format, surface, null, 0)
                 c.start()
                 coded = w to h
@@ -167,7 +205,8 @@ object Screen {
             input.clear()
             input.put(p, 6, p.size - 6)
             c.queueInputBuffer(at, 0, p.size - 6, System.nanoTime() / 1000, 0)
-            drain(8_000)
+            waiting++
+            drain(4_000)
         }
 
         private fun drain(wait: Long) {
@@ -181,6 +220,7 @@ object Screen {
                     head = false
                     if (i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue
                     if (i < 0) break
+                    waiting = maxOf(0, waiting - 1)
                     if (last >= 0) c.releaseOutputBuffer(last, false)
                     last = i
                 }
@@ -231,6 +271,8 @@ object Screen {
             codec?.let { runCatching { it.stop() }; it.release() }
             codec = null
             coded = null
+            adapts = false
+            waiting = 0
         }
 
         fun sound(p: ByteArray) { while (!audio.offer(p)) audio.poll() }

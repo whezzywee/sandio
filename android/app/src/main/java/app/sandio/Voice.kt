@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.os.Process
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.nio.ByteBuffer
@@ -77,10 +78,29 @@ object Voice {
     @Volatile private var deafened = false
     val silent get() = quiet || deafened
 
+    /** How loud someone is for this phone only, 0 to 200 percent. By person, whatever device they use. */
+    val levels = mutableStateMapOf<String, Int>()
+    @Volatile private var gains = emptyMap<String, Int>()
+    fun open(app: Context) {
+        val all = app.getSharedPreferences("voice", Context.MODE_PRIVATE).all
+        for ((k, v) in all) if (v is Int) levels[k] = v.coerceIn(0, 200)
+        gains = levels.toMap()
+    }
+    fun level(app: Context, person: String, percent: Int) {
+        val p = percent.coerceIn(0, 200)
+        if (p == 100) levels.remove(person) else levels[person] = p
+        gains = levels.toMap()
+        app.getSharedPreferences("voice", Context.MODE_PRIVATE).edit().run { if (p == 100) remove(person) else putInt(person, p) }.apply()
+    }
+
     fun receive(peer: String, data: ByteArray): Boolean? {
         val f = Mixer.decode(data) ?: return null
-        if (!deafened) mixer.push(peer, f)
-        return Mixer.loud(f)
+        val loud = Mixer.loud(f)
+        val set = gains
+        val gain = if (set.isEmpty()) 100 else set[Sandio.liveRoom?.person(peer)?.key ?: peer] ?: 100
+        if (gain != 100) for (i in f.indices) f[i] = (f[i] * gain / 100).coerceIn(-32768, 32767).toShort()
+        if (!deafened && gain > 0) mixer.push(peer, f)
+        return loud
     }
     fun remove(peer: String) = mixer.remove(peer)
 

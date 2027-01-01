@@ -182,6 +182,7 @@ object Sandio {
         name = store.name
         background = store.background
         blocked = (0 until store.blocked.length()).map { store.blocked.getString(it) }.toSet()
+        Voice.open(app)
         profile = File(app.noBackupFilesDir, "profile").takeIf { it.isFile }?.readBytes()
         profile?.let { look(null, it) }
         order = (0 until store.rooms.length()).map { store.rooms.getJSONObject(it).getString("id") }
