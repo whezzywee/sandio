@@ -14,11 +14,11 @@ Sandio is a home for small groups of friends. You make a room, give your friends
 ## What it does
 
 <table>
-  <tr>
+  <tr valign="top">
     <td width="50%"><img src=".github/images/call.png" alt="Four friends in a voice channel"><br><b>Voice channels</b><br>Drop in and out, or ring everyone. Noise suppression, a volume for each person and 3D sound for headphones.</td>
     <td width="50%"><img src=".github/images/screen.png" alt="Watching a friend’s shared screen"><br><b>Screen sharing</b><br>Share a window or a whole screen, up to 4K or 60 FPS, with its sound. You can hand a friend the mouse too.</td>
   </tr>
-  <tr>
+  <tr valign="top">
     <td><img src=".github/images/vault.png" alt="A vault full of trip photos"><br><b>Vaults</b><br>Folders the whole room shares. Pictures and videos open right away, without saving them first.</td>
     <td><img src=".github/images/profile.png" alt="A profile card with its own colors"><br><b>Profiles of your own</b><br>Pictures, moving banners and a status. Or design the whole page with HTML and CSS.</td>
   </tr>
