@@ -21,7 +21,7 @@ const PIECE = 64 * 1024
 const EXTRA = sodium.crypto_secretstream_xchacha20poly1305_ABYTES
 const HEAD = MAGIC.length + 8 + sodium.crypto_pwhash_SALTBYTES + sodium.crypto_secretstream_xchacha20poly1305_HEADERBYTES
 const WRONG = 'Wrong password, or this file is damaged'
-const FOLDERS = ['communities', 'looks', 'emojis']
+const FOLDERS = ['communities', 'looks', 'emojis', 'extras']
 // The store writes CORESTORE again. It ties a folder to one disk, so that no log is ever
 // continued from two places. A restored account starts a new log instead.
 const SKIP = ['LOCK', 'CORESTORE']
@@ -241,7 +241,7 @@ async function create({ file, password, state, extra = {} }, app) {
     const ids = new Set(rooms.map(r => r.id))
     for (const room of rooms) await copy(room, path.join(temp, 'communities', room.dir))
     const list = files(temp, 'communities').map(f => ({ ...f, from: path.join(temp, f.path) }))
-    for (const folder of ['looks', 'emojis']) {
+    for (const folder of ['looks', 'emojis', 'extras']) {
       for (const f of files(app.home, folder)) {
         if (ids.has(f.path.split('/')[1])) list.push({ ...f, from: path.join(app.home, f.path) })
       }

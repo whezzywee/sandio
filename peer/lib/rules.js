@@ -288,5 +288,5 @@ function decide(op, state) {
   }
 }
 
-module.exports = { hex, bytes, name, key, secret, messageId, channelId, rank, binding, deviceBinding, renewBinding, signed,
+module.exports = { hex, bytes, name, unsafe, key, secret, messageId, channelId, rank, binding, deviceBinding, renewBinding, signed,
   devices, person, writerOf, fileName, FILE, THUMB, decide }

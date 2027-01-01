@@ -1,3 +1,4 @@
+const b4a = require('b4a')
 const crypto = require('hypercore-crypto')
 const { hex, key, name, secret, rank, devices, person, writerOf } = require('./rules')
 const { read, open, append, page, bans, tails, renew } = require('./rooms')
@@ -5,6 +6,7 @@ const { listen, topics, replicate } = require('./join')
 const Devices = require('./devices')
 const Looks = require('./looks')
 const Emojis = require('./emojis')
+const Extras = require('./extras')
 const { Renew, writes } = require('./renew')
 const backup = require('./backup')
 const { Vault, Cache, Turns } = require('./vault')
@@ -37,6 +39,11 @@ function operation(cmd) {
     case 'channel.remove': return { t: c, id, name, locked, kind }
     default: throw new Error('Unknown command')
   }
+}
+
+// The next owner. Of two with the same role, the one who has been here longer.
+function heir(meta, me) {
+  return meta.members.filter(m => m.key !== me.key).sort((a, b) => rank(b.role) - rank(a.role))[0]
 }
 
 class Room {
@@ -95,6 +102,7 @@ class Room {
       replicate: (conn, mux, peer) => {
         this.looks.attach(conn, mux)
         this.emojis.attach(conn, mux)
+        this.extras.attach(conn, mux)
         this.vault.attach(conn, mux)
         this.renew.attach(conn, mux, peer)
         return replicate(this.base, conn, mux, writerOf(this.meta, peer))
@@ -130,6 +138,7 @@ class Room {
     }
     this.looks?.refresh()
     this.emojis?.refresh()
+    this.extras?.refresh()
     if (rank(this.me?.role) < 1) {
       for (const join of this.joins.values()) if (join.host) join.close()
     }
@@ -176,6 +185,8 @@ class Room {
     this.looks = new Looks(this)
     this.emojis?.close()
     this.emojis = new Emojis(this)
+    this.extras?.close()
+    this.extras = new Extras(this)
     this.vault?.close()
     this.vault = new Vault(this)
     this.renew?.close()
@@ -316,7 +327,17 @@ class Room {
     }
   }
 
+  // The log needs someone else who keeps it in order. Right after a new owner was chosen
+  // nobody does yet, and leaving then would break this room.
+  async replaced() {
+    const own = this.base.local.key
+    const ready = () => !this.base.system.indexers.some(i => b4a.equals(i.key, own)) || this.base.system.indexers.length > 1
+    for (let i = 0; i < 100 && !this.closed && !ready(); i++) await new Promise(resolve => setTimeout(resolve, 100))
+    if (this.closed || !ready()) throw new Error('Wait until the new owner is online')
+  }
+
   async leave() {
+    await this.replaced()
     this.leaving = true
     try {
       const own = this.app.net.key
@@ -337,6 +358,7 @@ class Room {
     this.cancel?.()
     this.looks?.close(forget)
     this.emojis?.close(forget)
+    this.extras?.close(forget)
     this.vault?.close(forget)
     this.renew?.close()
     this.app.net.leave(this.id)
@@ -440,6 +462,12 @@ class Community {
       }
       return
     }
+    // What someone is up to, in all their rooms.
+    if (c === 'status') {
+      for (const room of this.rooms.values()) if (room.me) room.extras.set('status:' + room.me.key, cmd.text)
+      return
+    }
+    if (c === 'account.leave') return this.quit()
     if (c === 'room.active' || c === 'room.view') {
       if (room !== null && !r) throw new Error('Unknown room')
       // A viewed room shows its messages while the active one keeps the live links.
@@ -471,6 +499,10 @@ class Community {
       if (!r.emojis) throw new Error('Not a member')
       return c === 'emoji.add' ? r.emojis.add(cmd.name, cmd.data ?? null, cmd.file) : r.emojis.remove(cmd.name)
     }
+    if (c === 'extra') {
+      if (!r.extras) throw new Error('Not a member')
+      return r.extras.set(cmd.k, cmd.v)
+    }
     if (c.startsWith('vault.')) {
       if (!r.vault) throw new Error('Not a member')
       return r.vault.command(cmd)
@@ -493,6 +525,18 @@ class Community {
       return page(r.base.view, cmd.channel, cmd.before, cmd.limit)
     }
     return r.write(operation(cmd))
+  }
+
+  // Before this account is deleted: says goodbye everywhere, as far as the others are online.
+  // A room that this person owns goes to whoever has the highest role in it.
+  async quit() {
+    if (this.devices.owner) throw new Error('Delete the account on your main device')
+    for (const { key } of [...this.devices.list]) await this.devices.unlink(key).catch(() => {})
+    await Promise.all([...this.rooms.values()].map(async r => {
+      if (!r.me || r.writes || r.meta.members.length === 1) return
+      if (r.me.role === 'owner') await r.write({ t: 'member.role', key: heir(r.meta, r.me).key, role: 'owner' })
+      await r.leave()
+    }).map(p => p.catch(() => {})))
   }
 
   async close() {
