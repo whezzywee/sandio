@@ -42,7 +42,7 @@ const decoder = new Decoder((kind, link, data) => {
   }
   if (queued >= 1024) throw new Error('Too many commands')
   // Reading a file may wait for someone else. Nothing in the app waits with it.
-  if (engine.community && /^vault\.(read|thumb|list|find|who)$/.test(data.c)) {
+  if ((engine.community && /^vault\.(read|thumb|list|find|who)$/.test(data.c)) || data.c.startsWith('backup.')) {
     queued++
     return void command(data).catch(stop).finally(() => queued--)
   }

@@ -269,6 +269,7 @@ impl Room {
         };
         let level = room.role.as_deref().map_or(0, rank);
         level > 0
+            && room.writes.is_none()
             && room
                 .channels
                 .iter()

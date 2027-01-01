@@ -365,6 +365,8 @@ private fun RowScope.Way(icon: String, text: String, click: () -> Unit) = Column
 @Composable
 private fun Composer(room: Room) {
     val channel = room.channels.firstOrNull { it.id == Sandio.channel } ?: return
+    // The banner above says why.
+    if (room.writes != null) return
     if (channel.locked && rank(room.role) < 1) {
         return Row(Modifier.fillMaxWidth().padding(20.dp), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
             Sym("lock", 15.dp, Gray)

@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod attachment;
+mod backup;
 mod banner;
 mod files;
 mod icons;
@@ -71,7 +72,7 @@ fn main() {
         });
     }));
     let args = args();
-    if let Err(e) = trust::finish_sign_out(&args.home) {
+    if let Err(e) = trust::finish_sign_out(&args.home).and_then(|_| backup::finish(&args.home)) {
         trust::startup_error(e)
     }
     let bench = args.bench;

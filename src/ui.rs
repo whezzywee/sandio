@@ -49,6 +49,7 @@ enum Panel {
     Invite,
     Devices,
     Phone,
+    Backup,
     Look,
     Emojis,
     Rooms,
@@ -140,6 +141,7 @@ pub struct Room {
     channel_form: channels::Form,
     person_key: Option<String>,
     linking: Option<phone::Linking>,
+    backup: Option<backup::Backup>,
     /// The action waiting for a second click.
     sure: Option<String>,
     joined: bool,
@@ -291,6 +293,7 @@ fn entry(field: &Entity<TextInput>, w: &Window, cx: &App) -> Div {
         .bg(rgb(BASE))
         .child(field.clone())
 }
+mod backup;
 mod banner;
 mod calls;
 mod channels;
@@ -492,6 +495,7 @@ impl Room {
             channel_form: Default::default(),
             person_key: None,
             linking: None,
+            backup: None,
             sure: None,
             joined: false,
             muted: false,
@@ -858,6 +862,7 @@ impl Room {
     }
     fn show(&mut self, p: Panel, w: &mut Window, cx: &mut Cx) {
         self.stop_linking();
+        self.backup = None;
         self.menu = None;
         if p == Panel::Share {
             self.source = if self.live.is_some() {
@@ -899,6 +904,7 @@ impl Room {
     }
     fn close(&mut self, w: &mut Window, cx: &mut Cx) {
         self.stop_linking();
+        self.backup = None;
         self.menu = None;
         self.modal = None;
         self.sure = None;
@@ -1099,6 +1105,7 @@ impl Room {
             Some(Panel::Preferences) => self.save_name(w, cx),
             Some(Panel::Rooms) if !self.mesh.signed_in() => self.enter(true, w, cx),
             Some(Panel::Phone) => self.link_code(w, cx),
+            Some(Panel::Backup) => self.save_backup(w, cx),
             Some(_) => {}
             None if self.config.room().is_none() => {
                 if self.start < 2 && !self.mesh.signed_in() {
@@ -1326,6 +1333,9 @@ impl Room {
                 .px_4()
                 .py_1(),
             );
+        }
+        if let Some(notice) = self.restored_notice(cx) {
+            area = area.child(notice)
         }
         if self.members.is_empty() && self.open().is_some_and(|r| r.dropped) {
             area = area.child(
@@ -1763,6 +1773,10 @@ impl Room {
             Panel::Phone => {
                 body = self.phone_panel(w, cx);
                 "Your devices"
+            }
+            Panel::Backup => {
+                body = self.backup_panel(w, cx);
+                self.backup_heading()
             }
             Panel::Look => {
                 body = self.look_panel(cx);

@@ -107,6 +107,9 @@ pub struct Owner {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Book {
     pub identity: Key,
+    /// From a backup. Other accounts derive it from the identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<Key>,
     devices: Vec<Device>,
     /// An empty list means that a device was linked once. The engine still answers it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -130,6 +133,7 @@ impl Book {
         };
         let b = Self {
             identity,
+            seed: None,
             devices: vec![],
             linked: None,
             owner: None,
@@ -142,6 +146,28 @@ impl Book {
             return Err(err);
         }
         Ok(b)
+    }
+    /// The account of a backup, in a folder that has none yet.
+    pub fn restore(
+        dir: &Path,
+        identity: Key,
+        seed: Key,
+        devices: Vec<Device>,
+        linked: Vec<Linked>,
+    ) -> Result<()> {
+        ensure!(devices.len() <= 512 && linked.len() <= 4, "Too many saved devices");
+        let book = Self {
+            identity,
+            seed: Some(seed),
+            devices,
+            linked: Some(linked),
+            owner: None,
+        };
+        let data = protect(&serde_json::to_vec(&book)?, true)?;
+        write(&dir.join("identity"), &data, true)
+    }
+    pub fn devices(&self) -> &[Device] {
+        &self.devices
     }
     pub fn list(&self, room: Tag) -> impl Iterator<Item = &Device> {
         self.devices.iter().filter(move |d| d.room == room)
@@ -291,26 +317,29 @@ pub fn sign_out(dir: &Path) -> Result<()> {
 pub fn signed_out(dir: &Path) -> bool {
     dir.join(LEFT).exists()
 }
+/// The previous copy may need a moment to close its files.
+pub fn remove_folder(folder: &Path) -> Result<()> {
+    let start = std::time::Instant::now();
+    while folder.try_exists()? {
+        match fs::remove_dir_all(folder) {
+            Ok(()) => {}
+            Err(_) if start.elapsed().as_secs() < 15 => {
+                std::thread::sleep(std::time::Duration::from_millis(200))
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
 pub fn finish_sign_out(dir: &Path) -> Result<()> {
     if !dir.join(LEFT).try_exists()? {
         return Ok(());
     }
-    // The previous copy may need a moment to close its files.
-    let start = std::time::Instant::now();
-    for name in ["communities", "looks", "vaults", "Previews"] {
-        let folder = dir.join(name);
-        while folder.try_exists()? {
-            match fs::remove_dir_all(&folder) {
-                Ok(()) => {}
-                Err(_) if start.elapsed().as_secs() < 15 => {
-                    std::thread::sleep(std::time::Duration::from_millis(200))
-                }
-                Err(e) => return Err(e.into()),
-            }
-        }
+    for name in ["communities", "looks", "emojis", "vaults", "Previews"] {
+        remove_folder(&dir.join(name))?;
     }
     crate::room::Config::follow(dir, &[])?;
-    for name in ["sent.json", "identity", LEFT] {
+    for name in ["sent.json", "logs.json", "identity", LEFT] {
         match fs::remove_file(dir.join(name)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}

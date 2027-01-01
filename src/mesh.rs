@@ -227,11 +227,13 @@ impl Mesh {
         let book = crate::trust::Book::open(dir)?;
         use blake2::{Blake2s256, Digest};
         use ring::signature::{Ed25519KeyPair, KeyPair};
-        let seed: Key = Blake2s256::new()
-            .chain_update(b"sandio/p2p-identity/v1")
-            .chain_update(book.identity)
-            .finalize()
-            .into();
+        let seed: Key = book.seed.unwrap_or_else(|| {
+            Blake2s256::new()
+                .chain_update(b"sandio/p2p-identity/v1")
+                .chain_update(book.identity)
+                .finalize()
+                .into()
+        });
         let pair = Ed25519KeyPair::from_seed_unchecked(&seed)
             .map_err(|_| anyhow::anyhow!("Invalid device identity"))?;
         Ok(Arc::new(Self {

@@ -33,6 +33,8 @@ const WINDOW: usize = 256 << 10;
 /// What the engine lets one person have on the way here.
 const RECEIVE: usize = 4 * WINDOW;
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// Long chats take a while to encrypt.
+const BACKUP_TIMEOUT: Duration = Duration::from_secs(1800);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -101,6 +103,9 @@ pub struct Community {
     /// A member says this PC was removed. Also only a warning.
     #[serde(default)]
     pub dropped: bool,
+    /// After a restore: "waiting" until someone confirmed this copy, "replaced" in the old one.
+    #[serde(default)]
+    pub writes: Option<String>,
     pub error: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize)]
@@ -618,6 +623,11 @@ impl Mesh {
     pub fn unlink_device(&self, key: &str) -> Result<u64> {
         self.engine.send(json!({"c":"device.unlink","key":key}))
     }
+    /// Goes on in a restored room that has nobody else in it.
+    pub fn resume_room(&self, tag: Tag) -> Result<u64> {
+        self.engine
+            .send(json!({"c":"room.resume","room":hex(&tag)}))
+    }
     pub fn unban(&self, tag: Tag, key: &str) -> Result<u64> {
         self.engine
             .send(json!({"c":"unban","room":hex(&tag),"key":key}))
@@ -663,7 +673,12 @@ impl Session {
             channel: cmd["channel"].as_str().map(str::to_owned),
             link: cmd["link"].as_u64().map(|n| n as u32),
             answer,
-            deadline: Instant::now() + TIMEOUT,
+            deadline: Instant::now()
+                + if cmd["c"].as_str().is_some_and(|c| c.starts_with("backup.")) {
+                    BACKUP_TIMEOUT
+                } else {
+                    TIMEOUT
+                },
         };
         let bytes = frame(0, 0, &serde_json::to_vec(&cmd)?)?;
         let mut pending = self.pending.lock().unwrap();

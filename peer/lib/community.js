@@ -1,10 +1,12 @@
 const crypto = require('hypercore-crypto')
 const { hex, key, name, secret, rank, devices, person, writerOf } = require('./rules')
-const { read, open, append, page, bans, tails } = require('./rooms')
+const { read, open, append, page, bans, tails, renew } = require('./rooms')
 const { listen, topics, replicate } = require('./join')
 const Devices = require('./devices')
 const Looks = require('./looks')
 const Emojis = require('./emojis')
+const { Renew, writes } = require('./renew')
+const backup = require('./backup')
 const { Vault, Cache, Turns } = require('./vault')
 const path = globalThis.Bare ? require('bare-path') : process.getBuiltinModule('path')
 
@@ -65,7 +67,8 @@ class Room {
       role: me?.role ?? null, me: me?.key ?? null,
       members: meta?.members.map(({ key, name, role, devices = [] }) =>
         ({ key, name, role, devices: devices.map(({ key, name }) => ({ key, name })) })) || [],
-      bans: [...this.banned], channels: meta?.channels || [], conflict: !!this.conflict, dropped: !!this.dropped }
+      bans: [...this.banned], channels: meta?.channels || [], conflict: !!this.conflict, dropped: !!this.dropped,
+      writes: this.writes ?? null }
     const json = JSON.stringify(event)
     if (this.last !== json) this.emit(event)
     this.last = json
@@ -91,6 +94,7 @@ class Room {
         this.looks.attach(conn, mux)
         this.emojis.attach(conn, mux)
         this.vault.attach(conn, mux)
+        this.renew.attach(conn, mux, peer)
         return replicate(this.base, conn, mux, writerOf(this.meta, peer))
       },
       join: session => listen(this, session),
@@ -141,6 +145,10 @@ class Room {
         const list = await bans(view)
         if (this.closed || base !== this.base) return
         this.banned = new Set(list)
+        this.writes = await writes(this, view)
+        this.renew.refresh()
+        // Friends should only find the copy that can write.
+        if (this.writes === 'replaced') this.app.net.leave(this.id)
         this.status(this.pending ? 'pending' : undefined)
         if (this.me) await tails(this, view, this.meta.channels)
         if (this.me) await this.vault.update(view)
@@ -165,6 +173,8 @@ class Room {
     this.emojis = new Emojis(this)
     this.vault?.close()
     this.vault = new Vault(this)
+    this.renew?.close()
+    this.renew = new Renew(this)
     this.refresh(meta)
     base.on('update', () => {
       if (!this.closed && this.base === base) this.publish()
@@ -260,8 +270,44 @@ class Room {
 
   async write(op) {
     if (!this.me || this.closed) throw new Error('Not a member')
+    if (this.writes) {
+      throw new Error(this.writes === 'waiting' ? 'Wait until a friend from this room is online'
+        : 'Your account was restored on another device')
+    }
     await append(this.base, op)
     await this.publish()
+  }
+
+  renewal() {
+    return renew(this.app.net, this.key)
+  }
+
+  // For a room with nobody else in it. Only the person knows that nobody joined after the backup.
+  async resume() {
+    if (this.writes !== 'waiting' || this.loading) return
+    // Two different versions of one log would end this person's membership for everyone.
+    if (this.meta.members.length > 1) throw new Error('Wait until a friend from this room is online')
+    const { net } = this.app
+    const op = { t: 'member.writer', key: net.key, ...this.renewal() }
+    const { key, enc } = this
+    this.loading = (async () => {
+      await this.base.close()
+      const old = await open(this, key, enc, null, net.logs[key].slice(0, -1))
+      try {
+        await append(old, op)
+        await old.update()
+      } finally {
+        await old.close()
+      }
+      const base = await open(this, key, enc)
+      this.base = null
+      await this.install(base, await read(base.view, 'meta'))
+    })()
+    try {
+      await this.loading
+    } finally {
+      this.loading = null
+    }
   }
 
   async leave() {
@@ -286,6 +332,7 @@ class Room {
     this.looks?.close(forget)
     this.emojis?.close(forget)
     this.vault?.close(forget)
+    this.renew?.close()
     this.app.net.leave(this.id)
     for (const join of this.joins.values()) join.close()
     await this.loading?.catch(() => {})
@@ -356,6 +403,16 @@ class Community {
   async command(cmd) {
     const { c, room } = cmd
     if (c.startsWith('device.')) return this.devices.command(cmd)
+    if (c === 'backup.create') {
+      if (this.devices.owner) throw new Error('Make the backup on your main device')
+      if (this.saving) throw new Error('A backup is already being made')
+      this.saving = true
+      try {
+        return await backup.create({ ...cmd, state: { ...cmd.state, logs: this.net.logs } }, this)
+      } finally {
+        this.saving = false
+      }
+    }
     const id = idOf(room)
     const r = this.rooms.get(id)
     if (c === 'admit' || c === 'link.close') {
@@ -398,6 +455,7 @@ class Community {
       return this.add(saved, c === 'room.upgrade', cmd.name)
     }
     if (!r) throw new Error('Unknown room')
+    if (c === 'room.resume') return r.resume()
     if (c === 'look') {
       if (!r.looks) throw new Error('Not a member')
       return r.looks.set(cmd.kind, cmd.data, cmd.file)
@@ -413,7 +471,7 @@ class Community {
     if (c === 'room.leave') {
       const alone = r.meta?.members.length === 1
       if (r.me?.role === 'owner' && !alone) throw new Error('Make someone else the owner first')
-      if (r.me && !alone) await r.leave()
+      if (r.me && !alone && !r.writes) await r.leave()
       this.rooms.delete(id)
       this.known.delete(id)
       // Closing the room also closes connections, so tell linked devices first.

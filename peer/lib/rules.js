@@ -26,6 +26,16 @@ function deviceBinding(context, writer, owner) {
   return b4a.concat([b4a.from('sandio/device/v1'), bytes(context), bytes(writer), bytes(owner)])
 }
 
+// After a restore: a new log for the same person, signed with their own key.
+function renewBinding(context, writer) {
+  return b4a.concat([b4a.from('sandio/renew/v1'), bytes(context), bytes(writer)])
+}
+
+function renewed(context, identity, writer, sig) {
+  return key(identity) && key(writer) && typeof sig === 'string' && /^[0-9a-f]{128}$/.test(sig) &&
+    crypto.verify(renewBinding(context, writer), bytes(sig), bytes(identity))
+}
+
 function signed(context, identity, writer, sig, owner) {
   return key(identity) && key(writer) && typeof sig === 'string' && /^[0-9a-f]{128}$/.test(sig) &&
     crypto.verify(owner ? deviceBinding(context, writer, owner) : binding(context, writer),
@@ -225,11 +235,19 @@ function decide(op, state) {
         const linked = devices(member).slice(1).map(d => d.key)
         changes.push(['ban!' + member.key, { devices: linked }], ...linked.map(k => ['ban!' + k, member.key]))
       }
-      return { changes, remove: devices(member).map(d => d.writer) }
+      return { changes, remove: [...devices(member).map(d => d.writer), ...(member.past || [])] }
     }
     case 'member.unban':
       if (level < 1 || !key(op.key) || !banned || typeof banned === 'string') return
       return { changes: [op.key, ...(banned.devices || [])].map(k => ['ban!' + k, null]) }
+    // Anyone can pass it on, but only the person can sign it. What the old log still says counts for nothing.
+    case 'member.writer': {
+      if (!target || bound || !renewed(context, op.key, op.writer, op.sig)) return
+      const past = [...(target.past || []), target.writer]
+      if (past.length > 16) return
+      return { changes: memberChange(meta, { ...target, writer: op.writer, past }), writer: op.writer,
+        indexer: indexer(target.role) }
+    }
     case 'device.add': {
       const list = me.devices || []
       if (!main || list.length >= 4 || person(meta, op.key) || banned || !name(op.name) ||
@@ -270,5 +288,5 @@ function decide(op, state) {
   }
 }
 
-module.exports = { hex, bytes, name, key, secret, messageId, channelId, rank, binding, deviceBinding, signed,
+module.exports = { hex, bytes, name, key, secret, messageId, channelId, rank, binding, deviceBinding, renewBinding, signed,
   devices, person, writerOf, fileName, FILE, THUMB, decide }

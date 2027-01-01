@@ -27,7 +27,7 @@ class Engine(private val app: Context, private val events: (Engine, JSONObject) 
     @Volatile var stopped = false
         private set
 
-    fun start(home: File, init: JSONObject) {
+    fun start(home: File, init: JSONObject?) {
         home.mkdirs()
         val lib = app.applicationInfo.nativeLibraryDir
         process = ProcessBuilder(File(lib, "libsandio-peer.so").path).apply {
@@ -41,7 +41,7 @@ class Engine(private val app: Context, private val events: (Engine, JSONObject) 
         }
         writer = thread(name = "engine-out") { write() }
         thread(name = "engine-in") { read(process.inputStream) }
-        command(init)
+        init?.let { command(it) }
     }
 
     private fun write() {

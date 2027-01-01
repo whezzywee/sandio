@@ -61,6 +61,8 @@ class Net {
     this.keyPair = crypto.keyPair(seed)
     seed.fill(0)
     this.key = hex(this.keyPair.publicKey)
+    // Which log this person writes in, for each room that came from a backup.
+    this.logs = opts.logs ?? {}
     this.io = io
     this.links = new Links(io)
     this.rooms = new Map()

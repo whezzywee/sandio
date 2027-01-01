@@ -8,6 +8,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -16,11 +17,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.SecureFlagPolicy
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Menu(close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Panel) {
+/** [secure]: never in screenshots or a shared screen. */
+fun Menu(close: () -> Unit, secure: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    val policy = if (secure) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit
+    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Panel,
+        properties = ModalBottomSheetProperties(securePolicy = policy)) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState())
             .padding(20.dp, 0.dp, 20.dp, 24.dp), Arrangement.spacedBy(12.dp), content = content)
     }

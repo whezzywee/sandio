@@ -122,20 +122,13 @@ impl Room {
     }
     /// This PC no longer belongs to that account. The rest happens at the next start.
     pub(super) fn signed_out(&mut self, cx: &mut Cx) {
-        let again = || -> anyhow::Result<()> {
-            crate::trust::sign_out(&self.mesh.dir)?;
-            std::process::Command::new(std::env::current_exe()?)
-                .args(std::env::args_os().skip(1))
-                .spawn()?;
-            Ok(())
-        };
-        if again().is_ok() {
-            cx.quit()
+        if crate::trust::sign_out(&self.mesh.dir).is_ok() {
+            self.restart(cx)
         } else {
-            self.notify("Signed out. Restart Sandio to finish.", cx)
+            self.notify("Couldn’t sign out. Check your Sandio folder.", cx)
         }
     }
-    fn progress(id: &'static str, s: impl Into<SharedString>) -> Div {
+    pub(super) fn progress(id: &'static str, s: impl Into<SharedString>) -> Div {
         row()
             .min_h(px(44.))
             .gap_3()
@@ -248,7 +241,8 @@ impl Room {
                 .child(
                     button("new-code", "mobile", "Show a code", ACCENT, cx, Self::show_sign_in)
                         .h(px(46.)),
-                );
+                )
+                .child(self.restore_button(cx));
         };
         body.when(linking.other.is_none(), |d| {
             d.child(text(
@@ -258,6 +252,10 @@ impl Room {
             ))
         })
         .child(self.linking_steps(linking, cx))
+        .when(linking.other.is_none(), |d| d.child(self.restore_button(cx)))
+    }
+    fn restore_button(&self, cx: &mut Cx) -> Stateful<Div> {
+        button("restore", "lock", "Restore a backup", RAISED, cx, Self::pick_backup).h(px(42.))
     }
     fn sign_out_button(&self, cx: &mut Cx) -> Stateful<Div> {
         self.careful(

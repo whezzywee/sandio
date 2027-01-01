@@ -154,6 +154,7 @@ private fun Linking(close: (() -> Unit)? = null) {
                     Label("Talk and share with your friends directly. Your account stays on your own devices.", 15.sp)
                     Push("Create an account", Modifier.fillMaxWidth(), "plus", Accent) { step = 1 }
                     Push("I have Sandio on my PC", Modifier.fillMaxWidth(), "screen") { step = 2 }
+                    RestoreBackup()
                 }
                 1 -> {
                     Title("Create an account", 28.sp)
@@ -580,6 +581,15 @@ fun Head(text: String) = Label(text, 13.sp, modifier = Modifier.padding(22.dp, 2
 fun Banners(open: (Page) -> Unit) = Column(Modifier.fillMaxWidth().animateContentSize(spring(0.85f, 420f))) {
     Sandio.room?.let { room ->
         if (room.conflict) Label("Another community may use this code. The rooms stay separate.", 13.sp, modifier = Modifier.padding(22.dp, 5.dp))
+        restoredText(room)?.let { why ->
+            Banner {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Badge("lock", 42.dp)
+                    Label(why, 14.sp, Ink, Modifier.weight(1f))
+                }
+                if (room.writes == "waiting" && room.members.size < 2) Push("Go on here", Modifier.fillMaxWidth()) { Sandio.resume(room) }
+            }
+        }
         if (room.dropped && room.open && Sandio.peers.isEmpty()) Banner {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Badge("leave", 42.dp)

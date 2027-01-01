@@ -57,6 +57,15 @@ class Store(private val app: Context) {
         }
     }
 
+    /** The account of a backup, with its chats in [from], on a phone that has no account. */
+    fun restore(next: JSONObject, from: File) {
+        peerDir.deleteRecursively()
+        check(from.renameTo(peerDir))
+        val before = state
+        state = next
+        try { save() } catch (e: Exception) { state = before; throw e }
+    }
+
     /** Forgets everything. The next start is a new device with a new identity. */
     fun erase() {
         file.delete()

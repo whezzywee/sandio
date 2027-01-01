@@ -32,8 +32,11 @@ actions!(
 
 #[path = "code_editor.rs"]
 mod editor;
+const DOT: &str = "•";
 pub struct TextInput {
     code: Option<editor::Code>,
+    /// A password: shown as dots and never copied.
+    hidden: bool,
     focus_handle: FocusHandle,
     pub content: SharedString,
     placeholder: SharedString,
@@ -176,14 +179,14 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.hidden {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
         }
     }
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.hidden {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -224,7 +227,24 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        self.real(line.closest_index_for_x(position.x - bounds.left()))
+    }
+    /// Where a place in the text is in what is drawn, and the other way round.
+    fn shown(&self, offset: usize) -> usize {
+        if self.hidden {
+            self.content[..offset].chars().count() * DOT.len()
+        } else {
+            offset
+        }
+    }
+    fn real(&self, index: usize) -> usize {
+        if !self.hidden {
+            return index;
+        }
+        self.content
+            .char_indices()
+            .nth(index / DOT.len())
+            .map_or(self.content.len(), |(i, _)| i)
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -467,17 +487,17 @@ impl EntityInputHandler for TextInput {
             return c.bounds(self.range_from_utf16(&range_utf16).start);
         }
         let last_layout = self.last_layout.as_ref()?;
-        if last_layout.text != self.content {
+        if !self.hidden && last_layout.text != self.content {
             return None;
         }
         let range = self.range_from_utf16(&range_utf16);
         Some(Bounds::from_corners(
             point(
-                bounds.left() + last_layout.x_for_index(range.start),
+                bounds.left() + last_layout.x_for_index(self.shown(range.start)),
                 bounds.top(),
             ),
             point(
-                bounds.left() + last_layout.x_for_index(range.end),
+                bounds.left() + last_layout.x_for_index(self.shown(range.end)),
                 bounds.bottom(),
             ),
         ))
@@ -507,10 +527,10 @@ impl EntityInputHandler for TextInput {
         let line_point = self.last_bounds?.localize(&point)?;
         let last_layout = self.last_layout.as_ref()?;
 
-        if last_layout.text != self.content {
+        if !self.hidden && last_layout.text != self.content {
             return None;
         }
-        let utf8_index = last_layout.closest_index_for_x(line_point.x);
+        let utf8_index = self.real(last_layout.closest_index_for_x(line_point.x));
         Some(self.offset_to_utf16(utf8_index))
     }
 }
@@ -578,12 +598,18 @@ impl Element for TextElement {
         }
         let input = self.input.read(cx);
         let content = input.content.clone();
-        let selected_range = input.selected_range.clone();
-        let cursor = input.cursor_offset();
+        let selected_range =
+            input.shown(input.selected_range.start)..input.shown(input.selected_range.end);
+        let cursor = input.shown(input.cursor_offset());
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
             (input.placeholder.clone(), rgb(0x8d8896).into())
+        } else if input.hidden {
+            (
+                DOT.repeat(content.chars().count()).into(),
+                style.color,
+            )
         } else {
             (content, style.color)
         };
@@ -596,7 +622,11 @@ impl Element for TextElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = if let Some(marked_range) = input.marked_range.as_ref() {
+        let marked = input
+            .marked_range
+            .as_ref()
+            .map(|m| input.shown(m.start)..input.shown(m.end));
+        let runs = if let Some(marked_range) = marked {
             vec![
                 TextRun {
                     len: marked_range.start,
@@ -783,11 +813,17 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, None),
     ]);
 }
+pub fn password(cx: &mut App, placeholder: &str) -> Entity<TextInput> {
+    let field = new(cx, placeholder, "");
+    field.update(cx, |i, _| i.hidden = true);
+    field
+}
 pub fn new(cx: &mut App, placeholder: &str, text: &str) -> Entity<TextInput> {
     let placeholder = SharedString::from(placeholder.to_owned());
     let text = SharedString::from(text.to_owned());
     cx.new(|cx| TextInput {
         code: None,
+        hidden: false,
         focus_handle: cx.focus_handle(),
         selected_range: text.len()..text.len(),
         content: text,

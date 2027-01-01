@@ -6,13 +6,15 @@ const Hypercore = require('hypercore')
 const b4a = require('b4a')
 const path = globalThis.Bare ? require('bare-path') : process.getBuiltinModule('path')
 const crypto = require('hypercore-crypto')
-const { hex, bytes, key, binding, deviceBinding, person, messageId, channelId, decide } = require('./rules')
+const { hex, bytes, key, binding, deviceBinding, renewBinding, person, messageId, channelId, decide } = require('./rules')
 const { hash } = require('./proof')
 
 // A candidate needs its writer before receiving the encryption key. Use the
 // bootstrap key as the signature context, including after an invite rotation.
-function writer(net, context, owner = false) {
-  const seed = hash(net.keyPair.secretKey, owner ? 'sandio/owner/v1' : 'sandio/local/v1', bytes(context))
+function writer(net, context, owner = false, logs = net.logs[context] || []) {
+  // The last one counts after a restore.
+  const label = owner ? 'sandio/owner/v1' : logs.length ? 'sandio/local/v1/' + logs[logs.length - 1] : 'sandio/local/v1'
+  const seed = hash(net.keyPair.secretKey, label, bytes(context))
   const pair = crypto.keyPair(seed)
   seed.fill(0)
   return { pair, id: hex(Hypercore.key(pair.publicKey, { version: 1 })) }
@@ -39,6 +41,11 @@ Writer.prototype.update = async function (boot) {
     this.frozen = true
     return false
   }
+}
+
+function renew(net, context) {
+  const { id } = writer(net, context)
+  return { writer: id, sig: hex(crypto.sign(renewBinding(context, id), net.keyPair.secretKey)) }
 }
 
 async function read(view, k) {
@@ -68,7 +75,7 @@ async function empty(view, vault, folder) {
 async function plan(view, op, context, writer, length) {
   if (!op || typeof op.t !== 'string') return
   const state = { context, writer, length, meta: await read(view, 'meta'), seq: view.version }
-  if (op.t === 'member.add' || op.t === 'member.unban' || op.t === 'device.add') {
+  if (op.t === 'member.add' || op.t === 'member.unban' || op.t === 'member.writer' || op.t === 'device.add') {
     if (key(op.key)) state.banned = await read(view, 'ban!' + op.key)
     if (key(op.writer)) state.bound = await read(view, 'writer!' + op.writer)
   } else if (op.t === 'channel.add' && channelId(op.id)) {
@@ -109,14 +116,16 @@ async function apply(nodes, view, host) {
   }
 }
 
-async function open(room, bootstrap, enc, createName) {
+// logs: of the copy that the backup was made from, to write in its log once more.
+async function open(room, bootstrap, enc, createName, logs = room.app.net.logs[bootstrap] || []) {
   const { net, home } = room.app
   const owner = writer(net, enc, true)
-  const local = !bootstrap || bootstrap === owner.id ? owner : writer(net, bootstrap)
+  const local = !bootstrap || (bootstrap === owner.id && !logs.length) ? owner : writer(net, bootstrap, false, logs)
   const context = bootstrap || owner.id
   // Corestore namespaces share a replicator. A separate database confines
   // discovery-key requests to the community authorized on this connection.
   const dir = hex(crypto.hash([net.keyPair.publicKey, bytes(context), bytes(enc)])).slice(0, 32)
+  room.dir = dir
   const store = new Corestore(path.join(home, 'communities', dir))
   const base = new Autobase(store, bootstrap ? bytes(bootstrap) : null, {
     keyPair: local.pair, encryptionKey: bytes(enc), encrypted: true,
@@ -212,4 +221,4 @@ async function tails(room, view, channels) {
   }
 }
 
-module.exports = { hash, sign, signDevice, read, open, append, bans, page, tails, trail }
+module.exports = { hash, sign, signDevice, renew, read, open, append, bans, page, tails, trail }

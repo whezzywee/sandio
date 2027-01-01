@@ -320,7 +320,12 @@ fun You(signIn: () -> Unit) {
                 Title(Sandio.name, 28.sp, lines = 1)
                 if (!Sandio.primary) Label("Change your name on your main device.", 14.sp)
             }
-            if (Sandio.primary) Account(signIn)
+            if (Sandio.primary) {
+                Account(signIn)
+                var saving by remember { mutableStateOf(false) }
+                Info("lock", "Back up your account", "Your account, rooms and chats in one file with a password.", "Back up") { saving = true }
+                if (saving) MakeBackup { saving = false }
+            }
             Option("wifi", "Stay connected", "For notifications while Sandio is closed. There’s no server that could wake your phone, so it uses some battery.", Sandio.background) { Sandio.keepRunning(it) }
             if (stored > 0) Info("image", "Pictures you sent", "${pretty(stored)} on this phone. Friends get the full picture from here. If you clear them, new friends only see small previews.", "Clear") { Shared.clear(); stored = 0 }
             if (blocked > 0) Info("lock", "Blocked join requests", "$blocked blocked on this phone.", "Unblock all") { Sandio.unblockAll(); blocked = 0 }

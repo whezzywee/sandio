@@ -579,6 +579,16 @@ impl Room {
                     v.show(Panel::Phone, w, cx)
                 },
             ))
+            .when(!self.mesh.signed_in(), |d| {
+                d.child(choice(
+                    "backup",
+                    "lock",
+                    "Back up your account",
+                    "Your account, rooms and chats in one file with a password",
+                    cx,
+                    Self::make_backup,
+                ))
+            })
             .child(head("Voice"))
             .child(option(
                 "filter",

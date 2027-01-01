@@ -40,7 +40,9 @@ data class Room(
     val id: String, val name: String, val state: String, val role: String?, val me: String?,
     val members: List<Member>, val channels: List<Channel>, val error: String?, val invite: String? = null,
     /** Both are only warnings, since any device can claim them. */
-    val conflict: Boolean = false, val dropped: Boolean = false
+    val conflict: Boolean = false, val dropped: Boolean = false,
+    /** After a restore: "waiting" until someone confirmed this copy, "replaced" in the old one. */
+    val writes: String? = null
 ) {
     val open get() = state == "open"
     fun person(device: String) = members.firstOrNull { device in it.keys }
@@ -209,6 +211,76 @@ object Sandio {
         phase = Phase.Ready
         update()
     }
+
+    /** A backup is being made or opened. */
+    var packing by mutableStateOf(false)
+        private set
+
+    fun backup(to: Uri, password: String, done: () -> Unit) {
+        if (packing || !primary) return
+        packing = true
+        val file = File(app.cacheDir, "backup.sandio")
+        command(cmd("backup.create").put("file", file.path).put("password", password).put("state", accountState(store, active))
+            .put("extra", JSONObject().put("profile", File(app.noBackupFilesDir, "profile").path))) { ok, r ->
+            work.execute {
+                val saved = ok && runCatching {
+                    requireNotNull(app.contentResolver.openOutputStream(to, "wt")).use { out -> file.inputStream().use { it.copyTo(out) } }
+                }.isSuccess
+                file.delete()
+                main.post {
+                    packing = false
+                    notice = when {
+                        saved -> "Backup saved. Keep the password safe, nobody can reset it."
+                        ok -> "Couldn’t save the backup there. Try another folder."
+                        else -> r.optString("error").ifEmpty { "Couldn’t make the backup." }
+                    }
+                    if (saved) done()
+                }
+            }
+        }
+    }
+
+    /** Only on the first screen. [failed] gets the reason in words. */
+    fun restore(from: Uri, password: String, failed: (String) -> Unit) {
+        if (packing || linking || phase != Phase.Link || engine != null) return
+        packing = true
+        val file = File(app.cacheDir, "restore.sandio")
+        val into = File(app.noBackupFilesDir, "restored")
+        work.execute {
+            val answer = java.util.concurrent.CompletableFuture<JSONObject>()
+            val lost = JSONObject().put("error", "Couldn’t open this file.")
+            val peer = Engine(app, { _, _ -> }, { answer.complete(lost) })
+            val problem = try {
+                into.deleteRecursively()
+                requireNotNull(app.contentResolver.openInputStream(from)).use { input -> file.outputStream().use { input.copyTo(it) } }
+                peer.start(store.peerDir, null)
+                peer.command(JSONObject().put("c", "backup.open").put("file", file.path).put("password", password).put("into", into.path)) { answer.complete(it) }
+                val r = answer.get()
+                if (!r.optBoolean("ok")) r.optString("error")
+                else {
+                    val next = restoredState(r.getJSONObject("state"))
+                    val picture = File(into, "profile")
+                    if (picture.isFile) picture.copyTo(File(app.noBackupFilesDir, "profile"), true)
+                    picture.delete()
+                    store.restore(next, into)
+                    null
+                }
+            } catch (e: Exception) {
+                Log.w(Engine.TAG, "Restore: ${e.javaClass.simpleName}")
+                "Couldn’t read this backup."
+            }
+            runCatching { peer.stop() }
+            file.delete()
+            into.deleteRecursively()
+            main.post {
+                packing = false
+                if (problem == null) load() else failed(problem)
+            }
+        }
+    }
+
+    /** Goes on in a restored room that has nobody else in it. */
+    fun resume(room: Room) = command(cmd("room.resume").put("room", room.id))
 
     private val again = Runnable { save() }
 
@@ -613,7 +685,8 @@ object Sandio {
                 Channel(it.getString("id"), cleanName(it.optString("name"), "Channel"), it.getString("kind"), it.optBoolean("locked"))
             },
             o.optString("error").ifEmpty { null },
-            o.optString("invite").takeIf { it.unhex(10) != null }, o.optBoolean("conflict"), o.optBoolean("dropped")
+            o.optString("invite").takeIf { it.unhex(10) != null }, o.optBoolean("conflict"), o.optBoolean("dropped"),
+            if (o.isNull("writes")) null else o.getString("writes")
         )
         if (primary && id !in order && id !in adding) return
         if (phase != Phase.Ready && id !in order) return

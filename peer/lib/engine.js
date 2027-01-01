@@ -1,4 +1,19 @@
 const Net = require('./net')
+const backup = require('./backup')
+const { key } = require('./rules')
+const fs = globalThis.Bare ? require('bare-fs') : process.getBuiltinModule('fs')
+const path = globalThis.Bare ? require('bare-path') : process.getBuiltinModule('path')
+
+// Written by a restore, see backup.js.
+function logs(home) {
+  const file = home && path.join(home, 'logs.json')
+  if (!file || !fs.existsSync(file)) return {}
+  const all = JSON.parse(fs.readFileSync(file, 'utf8'))
+  for (const [room, list] of Object.entries(all)) {
+    if (!key(room) || !Array.isArray(list) || !list.every(l => /^[0-9a-f]{32}$/.test(l))) throw new Error('Invalid log list')
+  }
+  return all
+}
 
 class Engine {
   constructor(io, createCommunity = require('./community')) {
@@ -10,7 +25,7 @@ class Engine {
 
   async init(opts) {
     if (this.net || opts.v !== 1 || !Array.isArray(opts.rooms)) throw new Error('Invalid init')
-    const net = new Net(opts, this.io)
+    const net = new Net({ ...opts, logs: logs(opts.home) }, this.io)
     this.net = net
     delete opts.seed
     try {
@@ -24,6 +39,7 @@ class Engine {
 
   async command(cmd) {
     if (cmd.c === 'init') return this.init(cmd)
+    if (cmd.c === 'backup.open') return backup.open(cmd)
     if (!this.net) throw new Error('Expected init')
     switch (cmd.c) {
       case 'network':
