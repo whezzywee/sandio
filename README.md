@@ -1,6 +1,17 @@
-# Sandio 0.15
+# Sandio 0.16
 
 A Windows x64 app for small groups of friends, over the internet or on one home network. PCs connect straight to each other. There is no Sandio account or server. Rust and GPUI provide the desktop interface, and a second program, Sandio-Peer.exe, finds and connects people using the open source Holepunch libraries. Capture and remote input are built in using adapted Rubylight code.
+
+New in 0.16:
+
+- **Profiles** open when you click someone's picture, with their banner, status and page. HTML and CSS pages now show on the phone too.
+- A status for yourself and for each voice channel, **Mention**, names only you see, and roles of your own with a small icon.
+- Several accounts on one PC or phone. Add, switch or delete them.
+- Calls from the phone, and a call bar at the top of every page there.
+- Full screen voice chat, a channel list beside the call, bigger stickers, and a box to select several files in a vault.
+- New, shorter Settings on both.
+
+0.16 works together with 0.15. Older versions ignore statuses and custom roles.
 
 New in 0.15:
 
@@ -30,7 +41,7 @@ Internet connections have so far only been tested from one PC. See [what has and
 
 ## First use
 
-1. Close older Sandio copies. Run **Sandio-Setup-0.15.0-x64.exe** on each PC and choose **Install**. If you use the portable ZIP, extract all of it and keep Sandio.exe and Sandio-Peer.exe together.
+1. Close older Sandio copies. Run **Sandio-Setup-0.16.0-x64.exe** on each PC and choose **Install**. If you use the portable ZIP, extract all of it and keep Sandio.exe and Sandio-Peer.exe together.
 2. On one PC, select **Create a room** and click **Create room**. Open **Invite people** and give the code privately to people you trust.
 3. On each other PC, select **Join a room**, enter the **Room code** and choose **Join room**. Capital letters, spaces and hyphens do not matter. The PCs can be on different networks.
 4. Compare the numbers on both screens, for example over the phone. Select **Numbers match** on both PCs only if they are the same.
@@ -42,7 +53,7 @@ Your rooms are the tabs at the top. Press **+** there to start another or enter 
 ## Channels, roles and history
 
 - Rooms start with a **General** text channel and a **Voice** channel. Owners and admins add more with **+** beside **Chat** or **Voice**. A channel can be limited to moderators and up. A room can have 50 channels and 256 members.
-- Click a person to see their role. The owner and admins change roles. Moderators and up can **Remove** or **Ban** people with a lower role and delete their messages.
+- Click a picture to see that person's profile. Right-click a person under **People** for their role, to remove or ban them, or to give them a role of your own making. The owner and admins change roles. Moderators and up can **Remove** or **Ban** people with a lower role and delete their messages.
 - The owner can hand the room over with **Make owner**. If the owner loses their PC first, nobody can take over, because each PC is its own identity.
 - Click a message for its menu, with **Copy text**, **Edit** and **Delete**. Scroll up or click **Earlier messages** for older ones.
 - Messages are saved, encrypted, on every member's PC. If someone is offline they get them later from any member who has them. Two members need to be online at the same time for messages to spread.
@@ -50,7 +61,7 @@ Your rooms are the tabs at the top. Press **+** there to start another or enter 
 
 ## Room pictures and panels
 
-Admins and the owner set a room picture and a banner in the room menu. Everyone in the room sees them. **Settings > Interface size** makes everything larger. **Auto** picks a size that suits your screen.
+Admins and the owner set a room picture and a banner in the room menu. Everyone in the room sees them. **Settings > Look > Interface size** makes everything larger. **Auto** picks a size that suits your screen.
 
 Drag the title of the chat or people panel to any side of the window, like snapping a window in Windows, or drop it in the middle to float it. Drag an edge to resize it. Double-click the title to put it back. Your layout is saved on this PC.
 
@@ -58,11 +69,11 @@ Drag the title of the chat or people panel to any side of the window, like snapp
 
 Click **Small window over your game** at the top right of a call for a movable, always-on-top speaker indicator and call controls. Use a windowed or borderless game. Exclusive fullscreen can cover the overlay. While watching, click **Small window** for a floating player. Both use the same call and decoder as the main window. Drag the title area to move it. **Open** restores the main view, **×** closes just the floating window, and **Stop** there ends viewing while leaving voice connected.
 
-Click a person under **People** to adjust their local voice volume from 0 to 200%, mute them or reset to 100%. These settings work with 3D sound on or off. **3D sound** is off until you turn it on in **Settings**. **Settings > Noise suppression** runs locally on the microphone. Switch it off for music or if it clips quiet speech.
+Right-click a person, or click them in the voice channel, to adjust their local voice volume from 0 to 200%, mute them or reset to 100%. These settings work with 3D sound on or off. **3D sound** is off until you turn it on in **Settings**. **Settings > Voice and video > Noise suppression** runs locally on the microphone. Switch it off for music or if it clips quiet speech.
 
 ## Updating from 0.10
 
-Versions 0.10 and 0.11 cannot talk to each other, and 0.10 cannot receive 0.11 as an automatic update. Install 0.15 on every PC once.
+Versions 0.10 and 0.11 cannot talk to each other, and 0.10 cannot receive 0.11 as an automatic update. Install 0.16 on every PC once.
 
 1. Close Sandio and run the installer on each PC, using the same Windows accounts. **Do not create a new room.** Rooms, settings and paired PCs are kept.
 2. Open the same room. One person chooses **Upgrade room** and becomes its owner.
@@ -72,13 +83,13 @@ Chat in 0.10 was never saved, so the history starts empty.
 
 ### Later updates
 
-From 0.11 on, members pass newer signed versions to each other over direct or local connections, never through a relay. Install the newer release on one PC and open the same room on both. Sandio downloads when both PCs are out of voice and screen sharing, pauses for file traffic on the connection and shows **Restart for …** after verification. Click it to apply. Closing the app without applying discards the pending download. Turn off **Settings > Updates from friends** to opt out.
+From 0.11 on, members pass newer signed versions to each other over direct or local connections, never through a relay. Install the newer release on one PC and open the same room on both. Sandio downloads when both PCs are out of voice and screen sharing, pauses for file traffic on the connection and shows **Restart for …** after verification. Click it to apply. Closing the app without applying discards the pending download. Turn off **Settings > Connection > Updates from friends** to opt out.
 
 Sandio.exe, Sandio-Peer.exe and their signed release record are exchanged. A pinned ECDSA P-256 public key verifies the version and the size and SHA-256 digest of both programs before they are replaced. The prior pair is kept for recovery and restored if the swap fails. Use the full installer for changes to documentation, bundled source or Windows uninstall information. There is no update server.
 
 ### Saved devices
 
-**Settings > Saved devices** lists PCs you have approved or blocked. **Forget** removes the local record and **Unblock** lets a blocked PC ask again. Neither changes who is a member of the room. To take someone out, use **Remove** or **Ban**. Changing Windows accounts or deleting the local profile gives this PC a new identity, which needs a new approval.
+**Settings > Connection > Saved devices** lists PCs you have approved or blocked. **Forget** removes the local record and **Unblock** lets a blocked PC ask again. Neither changes who is a member of the room. To take someone out, use **Remove** or **Ban**. Changing Windows accounts or deleting the local profile gives this PC a new identity, which needs a new approval.
 
 ## Install and remove
 
@@ -86,7 +97,7 @@ Setup installs to %LOCALAPPDATA%\Programs\Sandio for the current Windows account
 
 ## Your own share
 
-Your own share shows as a tile in the call, with the number of viewers. Click it to switch or stop. The preview pauses while you use another window, and **Settings > Show what I'm sharing** turns it off. **F8** ends screen sharing from any window.
+Your own share shows as a tile in the call, with the number of viewers. Click it to switch or stop. The preview pauses while you use another window, and **Settings > Voice and video > Show what I'm sharing** turns it off. **F8** ends screen sharing from any window.
 
 The line under the name shows the picture height, new pictures a second and the received megabits a second. A still desktop sends very few pictures.
 
@@ -106,7 +117,7 @@ Everyone in a room that uses a vault needs 0.14. Recently streamed vault parts a
 
 ## Backups
 
-**Settings > Back up your account** on the PC, or **You > Back up** on the phone, saves your account, rooms, chats, linked devices, profile and room emojis in one file. Files in vaults and files you sent or received are not inside. Choose a password of at least 10 characters. Nobody can reset it, and whoever has the file and the password can be you.
+**Settings > Account > Back up this account** on the PC, or **You > Back up this account** on the phone, saves your account, rooms, chats, linked devices, profile and room emojis in one file. Files in vaults and files you sent or received are not inside. Choose a password of at least 10 characters. Nobody can reset it, and whoever has the file and the password can be you.
 
 To restore, choose **Restore a backup** on the first screen. You can read your rooms at once, and write as soon as one friend from each room is online. The copy on the old device then becomes read-only, and linked devices follow the restored one. Everyone in your rooms needs 0.15 first.
 
@@ -114,20 +125,20 @@ To restore, choose **Restore a backup** on the first screen. You can read your r
 
 - Press Enter to send to the current channel. Click a message for its menu. A dot marks channels with new messages.
 - Press **+** or drop one file into chat. Check the attachment and press **Send** or Enter. For ordinary files, each member who is online sees the offer and chooses **Save** or **Decline** independently. Transfers have progress and cancel controls. Files are streamed to temporary storage and saved without overwriting existing files. Open **Received files** to find them.
-- Use the small arrow on the microphone button to choose your microphone and speakers. Choices are saved on this PC and apply during calls. The output also handles incoming stream sound and call alerts. Choose **Windows default** to use the system devices. The phone button, **Ring everyone**, rings available members. Click a member and select **Call in room** to ring just that person. Answering joins the voice channel, so others can join too. You only hear people in the same voice channel. Invitations expire after 30 seconds. **Join muted** answers with your microphone off. The call view shows the people in voice, who is speaking and who is sharing. **Chat next to this** shows the messages beside the call. Open another room to read and write there without leaving the call. Files and calls in that room wait until this call ends. **Keep talking, go to chat** returns to the whole chat, and **Back to the call** in the voice bar brings the call back.
+- Use the small arrow on the microphone button to choose your microphone and speakers. Choices are saved on this PC and apply during calls. The output also handles incoming stream sound and call alerts. Choose **Windows default** to use the system devices. The phone button, **Ring everyone**, rings available members. Click a member and select **Call in room** to ring just that person. Answering joins the voice channel, so others can join too. You only hear people in the same voice channel. Invitations expire after 30 seconds. **Join muted** answers with your microphone off. The call view shows the people in voice, who is speaking and who is sharing. **Chat next to this** shows the messages beside the call, and the channel's name above them opens a list of the other channels. **Full screen** gives the call the whole screen. Open another room to read and write there without leaving the call. Files and calls in that room wait until this call ends. Click any channel to read there while you talk, and **Back to the call** in the voice bar brings the call back.
 - Each microphone sends 16 kHz mono PCM. With stereo headphones, turn on **3D sound** in Settings to place voices in a line, arc or grid, or drag each voice in manual mode. The mixer adjusts delay, balance and volume locally. The headphone button deafens voice and mutes your mic.
-- Click **Share** and pick a window or a screen from the live pictures. Then choose **Low data**, **Gaming** or **Fine detail**, check the sound switch and press **Start sharing**. All room members can watch, including people who join later. The pictures are silent, stay on your PC and stop when you close the picker. They are hidden while sharing a whole display to keep other windows private. Network video waits for a viewer. To change sources while sharing, use **Switch** in the live bar. This keeps viewers connected and revokes control. Minimizing a shared window pauses the stream. Closing it ends the stream. The call also shows a small preview of what you share. It pauses while you use another app, and **Settings > Show what I’m sharing** turns it off.
+- Click **Share** and pick a window or a screen from the live pictures. Then choose **Low data**, **Gaming** or **Fine detail**, check the sound switch and press **Start sharing**. All room members can watch, including people who join later. The pictures are silent, stay on your PC and stop when you close the picker. They are hidden while sharing a whole display to keep other windows private. Network video waits for a viewer. To change sources while sharing, use **Switch** in the live bar. This keeps viewers connected and revokes control. Minimizing a shared window pauses the stream. Closing it ends the stream. The call also shows a small preview of what you share. It pauses while you use another app, and **Settings > Voice and video > Show what I’m sharing** turns it off.
 - **Give control** is only available on the main display and requires the host to select and confirm a viewer. Check who it is. One viewer at a time can use the mouse and basic keyboard input on the ordinary Windows desktop. Use **Take back control** to keep sharing. Stop sharing with **F8** on the host or the red button. The app refuses to start sharing if F8 is busy. Administrator prompts, the lock screen, protected content and system shortcuts are outside the supported scope.
 - Sandio uses Desktop Duplication on an upright main SDR display and Windows Graphics Capture for other monitors and individual windows. **Share its sound** includes the selected app's process tree, which can include other windows and tabs. **Share this PC’s sound** defaults to on and captures games, notifications and other apps as 48 kHz stereo, excluding Sandio. It requires Windows support for process loopback. Switch it off before sharing sensitive audio. Microphone audio requires joining voice.
 - In the viewer, **Fill the window** hides the sidebar. **Chat next to this** keeps the stream in view. Escape restores the panels or returns to chat. Use **Back to screen** to reopen the viewer. The call controls keep voice mute and deafen separate from stream sound. **Sound on** and **Stop watching** affect only your own stream playback. A switch to the secure desktop pauses capture, blanks the new viewer and revokes control. After Windows returns, sharing retries automatically. To restore control the host must grant it again.
 
 ## Profile customization
 
-Open **Settings > Your profile** and choose **Media**. Import a JPG, PNG, WebP, animated GIF or a video supported by Windows Media Foundation such as an H.264 MP4. Banners also accept animated WebP and APNG. Video support depends on installed Windows codecs. The file limit is 150 MB. Animations are cropped to silent GIFs of up to ten seconds and 100 stored frames. Short GIF banners preserve each frame with a minimum delay of 20 ms. Longer GIFs use the available frames across the clip and retain slow holds where possible. Videos and avatars are sampled at about 10 FPS. The loop is 96 × 96 for avatars and 288 × 96 for banners. Very large GIFs may be shortened to limit decoding work. Members get the processed media over the encrypted connection when they connect and after edits. They never receive the original file or its audio. Banners loop while visible, even with your microphone off. Sandio checks the motion and frame timings. It leaves natural loops alone, overlaps moving sections of uneven loops, and can play a localized gesture forward and backward when both ends are still. The loop duration can change. Existing banners gain the new playback automatically. Reimport the original GIF to restore frames discarded by older versions. Avatars stay still until you speak. Use **Preview avatar** to test this without opening your microphone. Turning off **Settings > Animations** stops these effects locally.
+Click your picture at the bottom left and choose **Edit profile**. **Simple** has your name, status, pictures, a few words about you and a color. What others see is always beside it. Choose a JPG, PNG, WebP, animated GIF or a video supported by Windows Media Foundation such as an H.264 MP4. Banners also accept animated WebP and APNG. Video support depends on installed Windows codecs. The file limit is 150 MB. Animations are cropped to silent GIFs of up to ten seconds and 100 stored frames. Short GIF banners preserve each frame with a minimum delay of 20 ms. Longer GIFs use the available frames across the clip and retain slow holds where possible. Videos and avatars are sampled at about 10 FPS. The loop is 96 × 96 for avatars and 288 × 96 for banners. Very large GIFs may be shortened to limit decoding work. Members get the processed media over the encrypted connection when they connect and after edits. They never receive the original file or its audio. Banners loop while visible, even with your microphone off. Sandio checks the motion and frame timings. It leaves natural loops alone, overlaps moving sections of uneven loops, and can play a localized gesture forward and backward when both ends are still. The loop duration can change. Existing banners gain the new playback automatically. Reimport the original GIF to restore frames discarded by older versions. Avatars stay still until you speak. Turning off **Settings > Look > Animations** stops these effects locally.
 
 ### Design a profile page
 
-Open **HTML & CSS** in Edit profile. The HTML and CSS tabs support multiline input, visual line numbers, indentation with Tab, scrolling, Ctrl+Z and Ctrl+Y. The preview and combined byte count update while you type. Drop a UTF-8 .html file directly onto the editor to load it as a draft. Only **Save profile** publishes changes. To start from a template, try **Retro**, **Orbit** or **Mint** and watch the preview. **Copy page** copies the code for editing in a text editor. Use **Load .html** to import a local UTF-8 file like [Retro.html](Retro.html). Begin with a style block followed by your profile content. Save the profile to publish it to your room.
+Open **HTML & CSS** in Edit profile. The HTML and CSS tabs support multiline input, visual line numbers, indentation with Tab, scrolling, Ctrl+Z and Ctrl+Y. The preview and combined byte count update while you type. Drop a UTF-8 .html file directly onto the editor to load it as a draft. Only **Save profile** publishes changes. To start from a template, try **Retro**, **Neon**, **Cozy** or **Mint** and watch the preview. **Copy page** copies the code for editing in a text editor. Use **Load .html** to import a local UTF-8 file like [Retro.html](Retro.html). Begin with a style block followed by your profile content. Save the profile to publish it to your room.
 
 ~~~html
 <style>
@@ -152,9 +163,9 @@ You can start on the phone or on the PC, and then be the same person on both, wi
 1. Copy the APK to an Android 10 or newer phone and open it. Android asks once to allow installing from that app.
 2. Choose **Create an account** to start on the phone. If you already use Sandio on a PC, choose **I have Sandio on my PC**.
 
-To bring your PC's account to the phone, open **Settings > Your devices** on the PC, choose **Link a phone** and scan the code with the phone. To bring the phone's account to a new PC, choose **Sign in** on the PC's first screen, then **You > Sign in on a PC** on the phone, and scan the code on the PC. You can type the 16-letter code instead. The numbers on both must match before you confirm. A code works once, for 10 minutes. A second PC can also join a PC: type its code under **Settings > Your devices**.
+To bring your PC's account to the phone, open **Settings > Account > Phone and other PCs** on the PC, choose **Link a phone** and scan the code with the phone. To bring the phone's account to a new PC, choose **Sign in** on the PC's first screen, then **You > Your devices > Sign in on a PC** on the phone, and scan the code on the PC. You can type the 16-letter code instead. The numbers on both must match before you confirm. A code works once, for 10 minutes. A second PC can also join a PC: type its code under **Settings > Account > Phone and other PCs**.
 
-The phone can chat, send pictures, videos and files, approve newcomers, talk in voice channels and watch shared screens. It works while the PC is off. Rooms are created, joined and left on your main device. It can also share its own screen, and control a PC whose owner gives it control. Spatial audio and profile pages are not on the phone.
+The phone can chat, send pictures, videos and files, approve newcomers, talk in voice channels and watch shared screens. It works while the PC is off. Rooms are created, joined and left on your main device. It can also share its own screen, and control a PC whose owner gives it control. 3D sound is not on the phone.
 
 The phone has three pages: **Chats**, **People** and **You**. Voice, calls and shared screens open over them, and a bar keeps the call within reach while you do something else. Pictures load by themselves, up to 48 MB on Wi-Fi and 4 MB on mobile data. Tap a message to copy, edit or delete it.
 
@@ -166,7 +177,7 @@ Notifications need **Stay connected** under **You**, because there is no server 
 
 **Without internet.** Sandio also finds PCs on the same network with UDP broadcasts on port 42638 and connects over TCP on the same port. Only private on-link addresses are accepted, and common tunnel adapters are skipped. Rooms keep working on a home network with no internet.
 
-**When a direct connection fails.** Some mobile and company networks cannot connect to each other directly. Sandio can use a relay in that case, but does not include one. Add relay keys under **Settings > Connection help** if someone you trust runs one. Relays only see encrypted data.
+**When a direct connection fails.** Some mobile and company networks cannot connect to each other directly. Sandio can use a relay in that case, but does not include one. Add relay keys under **Settings > Connection > A friend doesn’t show up** if someone you trust runs one. Relays only see encrypted data.
 
 **Who can see what.** Every connection is encrypted and tied to both device keys. The code alone does not let anyone in: a moderator or higher must approve them, and only after comparing numbers. Members see each other's internet addresses. Anyone who has the code can see the addresses of members who are online, but not messages. If the code leaks, choose **Invite people > Reset invite code**. After a ban, reset it too. The app has not had an independent security review. [SECURITY.md](docs/p2p/SECURITY.md) lists the protections and the accepted risks.
 
@@ -174,7 +185,7 @@ Notifications need **Stay connected** under **You**, because there is no server 
 
 **On this PC.** Everything is under %LOCALAPPDATA%\Sandio. Sandio uses [Windows Data Protection](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) for room codes and keys in config.json and for the device key in identity. Saved messages in communities are encrypted with the room key. Programs running as your Windows user may still access them. Profile text, preferences, files in Inbox, the sharp pictures in Previews and the list of files you shared in sent.json are stored without this protection. Room pictures and recently streamed vault parts are also kept unencrypted on the device. Do not restore an old copy of the communities folder. Distribute the installer or portable ZIP only.
 
-If no one appears, check for an older copy still running, mismatched codes, and that a moderator, admin or the owner has the room open. On a home network, check Windows Firewall and guest Wi-Fi isolation. **Settings > Connection help** shows local addresses and lets you try the other PC directly. [LIMITS.md](docs/p2p/LIMITS.md) has more.
+If no one appears, check for an older copy still running, mismatched codes, and that a moderator, admin or the owner has the room open. On a home network, check Windows Firewall and guest Wi-Fi isolation. **Settings > Connection > A friend doesn’t show up** shows local addresses and lets you try the other PC directly. [LIMITS.md](docs/p2p/LIMITS.md) has more.
 
 ## Screen measurements
 
@@ -210,9 +221,9 @@ Pop-Location
 .\package.ps1 -Installer
 ~~~
 
-The standalone binary is target/release/sandio-desktop.exe. It needs Sandio-Peer.exe beside it. The package script builds both, signs them and produces dist/Sandio-0.15 and dist/Sandio-0.15-Windows-x64.zip with source and license notices.
+The standalone binary is target/release/sandio-desktop.exe. It needs Sandio-Peer.exe beside it. The package script builds both, signs them and produces dist/Sandio-0.16 and dist/Sandio-0.16-Windows-x64.zip with source and license notices.
 
-The -Installer switch builds dist/Sandio-Setup-0.15.0-x64.exe independently of the portable package. The build script verifies the pinned Tools.InnoSetup 6.7.3 NuGet archive, uses its local compiler, and includes the x64 desktop runtime from Visual Studio's C++ redistributable directory. Only the first compiler download needs network access. The installer is unsigned in Windows. The separate release signature, which lets members pass updates on, uses the non-exportable Windows CNG key Sandio.LanRelease.v1 in the original release account. Keep that account and key available to package future versions. Builds on other machines without that key do not participate in automatic updates. Losing the key requires distributing a new installer with a new pinned public key to all users.
+The -Installer switch builds dist/Sandio-Setup-0.16.0-x64.exe independently of the portable package. The build script verifies the pinned Tools.InnoSetup 6.7.3 NuGet archive, uses its local compiler, and includes the x64 desktop runtime from Visual Studio's C++ redistributable directory. Only the first compiler download needs network access. The installer is unsigned in Windows. The separate release signature, which lets members pass updates on, uses the non-exportable Windows CNG key Sandio.LanRelease.v1 in the original release account. Keep that account and key available to package future versions. Builds on other machines without that key do not participate in automatic updates. Losing the key requires distributing a new installer with a new pinned public key to all users.
 
 ~~~powershell
 cargo test --release --locked gpu_motion_feedback -- --ignored --nocapture

@@ -149,7 +149,12 @@ fun RoomMenu(room: Room, showing: Boolean, close: () -> Unit) {
     var action by remember { mutableStateOf(Action.Room) }
     val admin = room.open && rank(room.role) >= 2
     Menu(close) {
-        Title(room.name, 22.sp, lines = 2)
+        val title = when (action) {
+            Action.Roles -> "Roles"
+            Action.Emojis -> "Emojis and stickers"
+            else -> room.name
+        }
+        Title(title, 22.sp, lines = 2)
         when {
             action == Action.Leave && Sandio.primary -> Leave(room, close)
             action == Action.Emojis && room.open -> EmojiList(room)

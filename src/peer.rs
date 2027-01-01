@@ -648,6 +648,10 @@ impl Mesh {
     pub fn set_status(&self, text: &str) -> Result<u64> {
         self.engine.send(json!({"c":"status","text":text}))
     }
+    /// Looks for the members of every room again.
+    pub fn search(&self) -> Result<u64> {
+        self.engine.send(json!({"c":"search"}))
+    }
     /// Leaves every room for good before the account is erased. Answers when that is done.
     pub fn leave_account(&self) -> Result<()> {
         self.engine.ask(json!({"c":"account.leave"})).map(|_| ())

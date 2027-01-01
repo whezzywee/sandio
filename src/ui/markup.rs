@@ -564,7 +564,9 @@ impl Room {
                 }
             },
         );
-        let left = col().w(px(440.)).flex_none().gap_3().child(tabs).map(|d| {
+        // The form scrolls. What others see and the buttons stay where they are.
+        let height = (w.viewport_size().height - px(210.)).min(px(600.));
+        let left = col().gap_3().child(tabs).map(|d| {
             if self.styling {
                 d.child(self.code_editor(w, cx))
             } else {
@@ -592,7 +594,30 @@ impl Room {
             ));
         col()
             .gap_4()
-            .child(div().flex().gap_5().items_start().child(left).child(right))
+            .child(
+                row()
+                    .h(height)
+                    .gap_5()
+                    .items_start()
+                    .child(
+                        div()
+                            .id(("profile-form", usize::from(self.styling)))
+                            .w(px(440.))
+                            .flex_none()
+                            .h_full()
+                            .overflow_y_scroll()
+                            .child(left),
+                    )
+                    .child(
+                        div()
+                            .id("profile-preview")
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_y_scroll()
+                            .child(right),
+                    ),
+            )
             .child(
                 row()
                     .justify_end()

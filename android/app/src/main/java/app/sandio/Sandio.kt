@@ -364,11 +364,13 @@ object Sandio {
 
     private var searched = 0L
 
-    // Some networks only let this phone call the others, so it looks again while nobody is here.
+    // Some networks only let this phone call the others. Who comes online later is found only by
+    // looking again, so it goes on while anyone is missing.
+    private val missing get() = peers.isEmpty() || room?.members.orEmpty().any { m -> m.key != room?.me && m.keys.none { it in peers } }
     private val seeking = object : Runnable {
         override fun run() {
             if (!visible) return
-            if (connected && peers.isEmpty()) command(cmd("search")) { _, _ -> }
+            if (connected && missing) command(cmd("search")) { _, _ -> }
             main.postDelayed(this, if (SystemClock.elapsedRealtime() - since < 180_000) 15_000 else 60_000)
         }
     }

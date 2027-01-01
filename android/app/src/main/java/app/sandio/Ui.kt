@@ -198,7 +198,7 @@ private fun SignIn(primary: Boolean) {
     Title(if (primary) "Sign in on a PC" else "Link this phone", 28.sp)
     if (primary) Step("1", "Open Sandio on your PC and choose Sign in.")
     else {
-        Step("1", "In Sandio on your PC, open Settings, then Your devices, then Link a phone.")
+        Step("1", "In Sandio on your PC, open Settings, then Phone and other PCs, then Link a phone.")
         Entry(device, { device = it.take(64) }, "Name of this phone", Modifier.fillMaxWidth())
     }
     Step("2", "Scan the QR code or type the code shown on your PC.")

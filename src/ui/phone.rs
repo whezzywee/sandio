@@ -246,7 +246,7 @@ impl Room {
         };
         body.when(linking.other.is_none(), |d| {
             d.child(text(
-                "On your phone, open Sandio, then You, then Sign in on a PC, and point the camera here. You can also type the code.",
+                "On your phone, open Sandio, then You, Your devices, Sign in on a PC, and point the camera here. You can also type the code.",
                 14.,
                 GRAY,
             ))

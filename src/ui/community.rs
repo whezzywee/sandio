@@ -332,6 +332,22 @@ impl Room {
         }
         1 + self.people(self.members.keys().filter(|id| !self.mine(**id)))
     }
+    /// Some networks only let a device call out. Whoever comes online there later is found only
+    /// by looking again, so this goes on while anyone is missing.
+    pub(super) fn seek(&mut self) {
+        if self.sought.elapsed() < Duration::from_secs(60) {
+            return;
+        }
+        self.sought = Instant::now();
+        let me = self.mesh.person();
+        let others = self.open().into_iter().flat_map(|r| &r.members);
+        if others
+            .filter(|m| m.key != me)
+            .any(|m| !self.members.keys().any(|id| m.keys().any(|k| peer_id(k) == Some(*id))))
+        {
+            let _ = self.mesh.search();
+        }
+    }
     /// How many people these connections belong to.
     pub(super) fn people<'a>(&self, ids: impl Iterator<Item = &'a PeerId>) -> usize {
         let of = |id: PeerId| self.by_id(id).and_then(|m| peer_id(&m.key)).unwrap_or(id);

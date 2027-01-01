@@ -190,6 +190,8 @@ pub struct Room {
     viewer: FocusHandle,
     control: bool,
     expanded: bool,
+    /// When this PC last looked for people who are missing.
+    sought: Instant,
     viewing: bool,
     paused: bool,
     menu: Option<menus::Menu>,
@@ -426,6 +428,7 @@ impl Room {
                     .update(cx, |v, cx| {
                         v.tick_calls(cx);
                         v.retry_posts(cx);
+                        v.seek();
                         if v.live.is_some()
                             || v.watch.is_some()
                             || v.joined
@@ -566,6 +569,7 @@ impl Room {
             viewer: cx.focus_handle(),
             control: false,
             expanded: false,
+            sought: Instant::now(),
             viewing: false,
             paused: false,
             menu: None,
@@ -1967,8 +1971,7 @@ impl Room {
             .child(
                 if matches!(
                     p,
-                    Panel::Preferences
-                        | Panel::Rooms
+                    Panel::Rooms
                         | Panel::Phone
                         | Panel::Help
                 ) {

@@ -86,9 +86,16 @@ What to expect, read from the source of the installed HyperDHT 6.37.0. It has **
   after the phone restarts.
 - A picture or video sent from the phone needs the phone online to open in full. The app keeps a copy of it until you
   clear it in the phone's settings.
-- A phone on a network that lets nothing in can take up to 10 minutes to find a PC that was off. It looks again 15 and 75 seconds
-  after losing someone, and at once when you open the app.
+- A phone on a network that lets nothing in finds a PC that was off when it looks again. It does that every 15 seconds
+  at first, then once a minute while someone is missing and the app is open.
 - Relay keys cannot be set on the phone.
+
+## Profiles, roles and accounts
+
+- Statuses, voice channel statuses and custom roles need 0.16. Older versions stay in the room and ignore them.
+- A name you give a friend is saved on that device only, and nobody else sees it.
+- Only the open account gets messages and calls. The others catch up when you switch to them.
+- Deleting an account cannot be undone without a backup. Do it while friends are online, so a room you own gets a new owner.
 
 ## Platform
 
@@ -118,6 +125,7 @@ Tested on one Windows PC. "Real app" means the finished program with separate pr
 | Backup and restore | Yes | Yes, PC to PC, PC to phone and phone to PC | **No** |
 | Room emojis, same picture on all devices | Yes | Yes | **No** |
 | Phone: calls, sharing its screen | Partly | Yes, in the emulator | **No** |
+| Profiles, statuses, custom roles, several accounts | Engine part | Yes, PC and emulator | **No** |
 | Phone: controlling a PC | Typing and packets | Clicks and keys arrived. They were logged, not carried out | **No** |
 | Phone: a real one (ARM) | Signature and contents only | **No** | **No** |
 | 0.11 signed package | Signature and update logic | Yes, from the ZIP | Does not apply |
