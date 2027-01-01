@@ -58,9 +58,11 @@ class Slot(private val time: () -> Long = System::nanoTime) {
     private var answered = 0L
     var delivered = 0L
         private set
+    var offered = 0L
+        private set
     /** Has every picture since a whole one. Only the sharing thread uses it. */
     var synced = false
-    var counted = 0L
+    var counted = 0L to 0L
 
     private fun base() = minOf(quickest[0], quickest[1]).let { if (it == Long.MAX_VALUE) 0 else it }
     @Synchronized fun free() = waiting.isEmpty() && outstanding.size < if (base() == 0L) 5 else (ceil(base() * 60 / 1e9).toInt() + 4).coerceIn(5, 30)
@@ -69,6 +71,7 @@ class Slot(private val time: () -> Long = System::nanoTime) {
         if (waiting.size >= 4) return false
         waiting.addLast(data)
         outstanding.addLast(longArrayOf(time(), data.size.toLong()))
+        offered += data.size
         return true
     }
     /** The next piece to send, like on a PC: 2 marks a new picture and 1 its end. */
@@ -112,12 +115,14 @@ class Pace(var bits: Int = 4_000_000) {
     private var votes = 0
 
     fun changed() { level = 0; votes = 0 }
-    fun update(top: Int, queue: Long, blocked: Int, got: Double, interval: Long) {
+    fun update(top: Int, queue: Long, blocked: Int, got: Double, sent: Double, interval: Long) {
         val late = maxOf(interval * 2, 45)
         if (queue > late || blocked >= 4) {
             calm = 0
             // The last step needs a moment before it shows.
             if (wait > 0 && queue < late * 5) { wait--; return }
+            // Hardly anything moves, so a hiccup of the network isn't caused by this stream.
+            if (blocked < 4 && sent * 3 < bits) return
             bits = (got * 0.88).coerceIn(bits * 0.5, bits * 0.88).toInt()
             full = bits
             wait = 2
@@ -364,12 +369,14 @@ object Share {
                     if (now - judged >= 600_000_000) {
                         val secs = (now - judged) / 1e9
                         var got = Double.MAX_VALUE
+                        var sent = 0.0
                         for (s in slots.values) {
-                            val total = s.delivered
-                            got = minOf(got, (total - s.counted) * 8 / secs)
+                            val total = s.delivered to s.offered
+                            got = minOf(got, (total.first - s.counted.first) * 8 / secs)
+                            sent = maxOf(sent, (total.second - s.counted.second) * 8 / secs)
                             s.counted = total
                         }
-                        pace.update(chosen.bits, slots.values.maxOfOrNull { it.queue() } ?: 0, blocked, got, interval / 1_000_000)
+                        pace.update(chosen.bits, slots.values.maxOfOrNull { it.queue() } ?: 0, blocked, got, sent, interval / 1_000_000)
                         pace.resize(size.first, size.second, chosen)
                         current?.rate(pace.bits)
                         judged = now

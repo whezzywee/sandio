@@ -55,7 +55,7 @@ class ShareTest {
             queue = maxOf(0.0, queue + sent - got)
             val late = (queue / mbps * 1000).toLong()
             if (late > 250) queue = mbps * 0.25
-            pace.update(clarity.bits, minOf(late, 250), if (late > 200) 5 else 0, got / 0.6 * 1e6, 16)
+            pace.update(clarity.bits, minOf(late, 250), if (late > 200) 5 else 0, got / 0.6 * 1e6, sent / 0.6 * 1e6, 16)
             pace.resize(1080, 2400, clarity)
         }
         return pace.bits to pace.level
@@ -65,6 +65,9 @@ class ShareTest {
         val (fast, sharp) = settle(200.0)
         assertEquals(25_000_000, fast)
         assertEquals(0, sharp)
+        val still = Pace(10_000_000)
+        repeat(9) { still.update(25_000_000, 400, 1, 1e4, 1e4, 16) }
+        assertEquals(10_000_000, still.bits)
         val (middle, _) = settle(10.0)
         assertTrue("$middle", middle in 6_500_000..11_500_000)
         val (slow, small) = settle(2.0)

@@ -65,6 +65,7 @@ struct Delivery {
     quickest: [Option<Duration>; 2],
     since: Option<Instant>,
     delivered: u64,
+    offered: u64,
 }
 impl Delivery {
     fn available(&self) -> bool {
@@ -137,6 +138,7 @@ impl VideoSlot {
         }
         if let Some(d) = &mut delivery {
             d.outstanding.push_back((Instant::now(), bytes));
+            d.offered += bytes as u64;
         }
         true
     }
@@ -169,6 +171,12 @@ impl VideoSlot {
         self.delivery
             .as_ref()
             .map_or(0, |d| d.lock().unwrap().delivered)
+    }
+    /// Bytes that went out to the viewer.
+    pub fn offered(&self) -> u64 {
+        self.delivery
+            .as_ref()
+            .map_or(0, |d| d.lock().unwrap().offered)
     }
     fn finish(&self, bytes: usize, took: Duration) {
         // Small frames finish inside the send buffer and say nothing about the link.

@@ -596,7 +596,15 @@ impl Pace {
         self.votes = 0;
         self.bits = self.bits.max(START);
     }
-    fn update(&mut self, top: u32, queue: Duration, blocked: u32, got: f64, interval: Duration) {
+    /// `got` and `sent` are bits per second that a viewer confirmed and was sent.
+    fn update(
+        &mut self,
+        top: u32,
+        queue: Duration,
+        blocked: u32,
+        (got, sent): (f64, f64),
+        interval: Duration,
+    ) {
         let late = (interval * 2).max(Duration::from_millis(45));
         if queue > late || blocked >= 4 {
             self.calm = 0;
@@ -606,6 +614,10 @@ impl Pace {
                 return;
             }
             let bits = f64::from(self.bits);
+            // Hardly anything moves, so a hiccup of the network isn't caused by this stream.
+            if blocked < 4 && sent * 3. < bits {
+                return;
+            }
             self.bits = (got * 0.88).clamp(bits * 0.5, bits * 0.88) as u32;
             self.full = Some(self.bits);
             self.wait = 2;
@@ -849,14 +861,22 @@ pub fn capture(host: &Host, changed_state: impl Fn(bool)) -> Result<()> {
                 .max()
                 .unwrap_or_default();
             let mut got = f64::INFINITY;
+            let mut sent = 0f64;
             confirmed.retain(|id, _| viewers.iter().any(|v| v.id == *id));
             for v in &viewers {
-                let total = v.slot.delivered();
+                let total = (v.slot.delivered(), v.slot.offered());
                 if let Some(before) = confirmed.insert(v.id, total) {
-                    got = got.min((total.saturating_sub(before)) as f64 * 8. / secs);
+                    got = got.min((total.0.saturating_sub(before.0)) as f64 * 8. / secs);
+                    sent = sent.max((total.1.saturating_sub(before.1)) as f64 * 8. / secs);
                 }
             }
-            pace.update(quality.bits(hardware), queue, blocked, got, interval);
+            pace.update(
+                quality.bits(hardware),
+                queue,
+                blocked,
+                (got, sent),
+                interval,
+            );
             pace.resize(quality, hardware);
             if let Some(enc) = &mut gpu
                 && dynamic
@@ -1491,7 +1511,13 @@ pub(crate) mod tests {
                 let moved = (sent + *waiting).min(carry * 0.6);
                 *waiting = (sent + *waiting - moved).min(carry * 0.5);
                 let queue = Duration::from_secs_f64(*waiting / carry);
-                pace.update(q.bits(true), queue, 0, moved / 0.6, interval);
+                pace.update(
+                    q.bits(true),
+                    queue,
+                    0,
+                    (moved / 0.6, f64::from(pace.bits)),
+                    interval,
+                );
                 pace.resize(q, true);
                 f64::from(pace.bits)
             })
@@ -1527,10 +1553,23 @@ pub(crate) mod tests {
             q.bits(true),
             Duration::ZERO,
             0,
-            10_000.,
+            (10_000., 10_000.),
             Duration::from_millis(17),
         );
         assert_eq!(pace.bits, before);
+        // Nor does a hiccup of the network while it is still. While it moves, it does.
+        for (sent, holds) in [(10_000., true), (f64::from(before), false)] {
+            for _ in 0..3 {
+                pace.update(
+                    q.bits(true),
+                    Duration::from_millis(400),
+                    1,
+                    (10_000., sent),
+                    Duration::from_millis(17),
+                );
+            }
+            assert_eq!(pace.bits == before, holds);
+        }
     }
     #[test]
     fn a_limit_holds_and_every_size_has_one() {
