@@ -24,8 +24,8 @@ android {
         applicationId = "app.sandio"
         minSdk = 29
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.15.0"
+        versionCode = 16
+        versionName = "0.15.1"
         // -Pabi=arm64-v8a builds only for real phones and halves the download.
         val abi = providers.gradleProperty("abi").orNull
         ndk { abiFilters += if (abi != null) listOf(abi) else listOf("arm64-v8a", "x86_64") }

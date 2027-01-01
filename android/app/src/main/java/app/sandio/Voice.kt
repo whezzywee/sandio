@@ -138,12 +138,16 @@ object Voice {
         private var echo: android.media.audiofx.AcousticEchoCanceler? = null
         private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(attributes())
-            .setOnAudioFocusChangeListener { change ->
-                // A phone call takes the microphone. Leave instead of listening in.
-                if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-                    Sandio.main.post { Sandio.leaveVoice("Another app is using the sound. You left the voice channel.") }
-                }
-            }.build()
+            // Videos, music and games take this from us. People talk over them, and share them.
+            .setOnAudioFocusChangeListener { }.build()
+        // A phone call takes the microphone. Leave instead of listening in.
+        private val calls = object : Runnable {
+            override fun run() {
+                if (!running) return
+                if (audio.mode == AudioManager.MODE_IN_CALL) Sandio.leaveVoice("You took a phone call, so you left the voice channel.")
+                else Sandio.main.postDelayed(this, 500)
+            }
+        }
         private val devices = object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>?) = route()
             override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>?) = route()
@@ -179,6 +183,7 @@ object Voice {
             wake.acquire(12 * 3600 * 1000L)
             mic.startRecording()
             out.play()
+            Sandio.main.postDelayed(calls, 500)
             thread(name = "voice-in") { capture() }
             thread(name = "voice-out") { play() }
         }
@@ -251,6 +256,7 @@ object Voice {
 
         fun stop() {
             running = false
+            Sandio.main.removeCallbacks(calls)
             audio.unregisterAudioDeviceCallback(devices)
             if (Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice()
             else @Suppress("DEPRECATION") { audio.isSpeakerphoneOn = false }
