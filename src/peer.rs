@@ -1519,6 +1519,10 @@ mod tests {
             a.receive(1, &data[5..]).unwrap();
         }
         assert_eq!(a.flow.lock().unwrap().available, 0);
+        // The other side may have four windows on the way, and nothing more.
+        for _ in 4..RECEIVE / packet.len() {
+            a.receive(1, &packet).unwrap();
+        }
         assert!(a.receive(1, &[9]).is_err());
         assert!(b.receive(3, &1u32.to_le_bytes()).is_err());
         b.send(&[9]).unwrap();
