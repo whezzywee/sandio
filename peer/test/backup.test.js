@@ -84,6 +84,25 @@ test('a restored account goes on in a new log, and the old copy stops', { timeou
   await until(() => last.current.writes === null)
 })
 
+test('friends reach the restored copy while the old one still runs', { timeout: 100000 }, async t => {
+  const { bootstrap } = await testnet(3, t)
+  const room = saved()
+  const owner = await new Peer(t, bootstrap, room, 'Owner').create()
+  const friend = await join(owner, new Peer(t, bootstrap, room, 'Friend'))
+  const copy = await restore(t, owner, await backup(owner, 'x.sandio'), room)
+  await until(() => copy.me && copy.current.writes === null, 'confirmed', 40000)
+  await until(() => owner.current.writes === 'replaced', 'the old copy knows', 40000)
+  for (const again of [friend, owner, friend]) {
+    await again.restart()
+    const text = 'hello ' + Math.random()
+    await until(() => friend.me && copy.engine.net.sessions.has(friend.key), 'the friend is back', 30000)
+    await friend.post(text)
+    await until(async () => (await bodies(copy)).endsWith(text), 'the message arrives')
+    t.absent(owner.engine.net.sessions.size, 'nobody ends up at the old copy')
+  }
+  t.is(owner.current.writes, 'replaced')
+})
+
 test('alone, wrong passwords and changed files', { timeout: 58000 }, async t => {
   const { bootstrap } = await testnet(3, t)
   const room = saved()

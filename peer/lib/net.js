@@ -75,6 +75,7 @@ class Net {
     this.closed = false
     this.addresses = []
     this.busy = false
+    this.timers = new Set()
 
     if (bootstrap?.length !== 0) {
       this.swarm = new Hyperswarm({
@@ -176,6 +177,28 @@ class Net {
     for (const room of this.rooms.values()) {
       for (const d of room.discoveries) d.refresh().catch(() => {})
     }
+  }
+
+  // Soon after someone is gone, looks for them and says where to find this device. The network
+  // does so by itself only every ten minutes, and an old copy of a restored account takes
+  // the address that both share with it when it stops.
+  again() {
+    if (this.closed || !this.swarm || this.timers.size) return
+    for (const ms of [15000, 75000]) {
+      const timer = setTimeout(() => {
+        this.timers.delete(timer)
+        this.swarm.server.refresh()
+        for (const room of this.rooms.values()) {
+          for (const d of room.discoveries) d.refresh().catch(() => {})
+        }
+      }, ms)
+      this.timers.add(timer)
+    }
+  }
+
+  // The account was restored on another device. Friends who dial it must not end up here.
+  hide() {
+    this.swarm?.server.close().catch(() => {})
   }
 
   // Call synchronously on every membership change, including local removal.
@@ -358,7 +381,9 @@ class Net {
     if (this.sessions.get(s.peer) !== s) return
     this.sessions.delete(s.peer)
     this.presence()
-    if (this.closed || !this.swarm || s.route !== 'lan') return
+    if (this.closed || !this.swarm) return
+    if (s.authorized.size) this.again()
+    if (s.route !== 'lan') return
     // A LAN upgrade may have cancelled the swarm's normal retry.
     for (const room of s.authorized) {
       if (this.rooms.get(room.id) !== room || !room.members.has(s.peer)) continue
@@ -369,6 +394,7 @@ class Net {
   async close() {
     if (this.closed) return
     this.closed = true
+    for (const timer of this.timers) clearTimeout(timer)
     this.lan?.close()
     for (const s of this.sessions.values()) this.drop(s)
     this.rooms.clear()

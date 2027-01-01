@@ -8,8 +8,8 @@ const random = n => hex(crypto.randomBytes(n))
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 const saved = () => ({ id: random(8), secret: random(10), name: 'Group' })
 
-async function until(condition, label) {
-  const end = Date.now() + 7000
+async function until(condition, label, ms = 7000) {
+  const end = Date.now() + ms
   while (!await condition()) {
     if (Date.now() >= end) throw new Error('Timeout waiting for ' + label)
     await delay(15)

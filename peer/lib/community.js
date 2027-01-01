@@ -86,6 +86,8 @@ class Room {
 
   discover() {
     const topic = this.topic = topics(this.invite || this.secret, this.enc)
+    // Friends should only find the copy that can write.
+    if (this.writes === 'replaced') return
     for (const join of this.joins.values()) join.close()
     this.app.net.join(this.id, {
       memberTopic: topic.memberTopic, inviteTopic: topic.inviteTopic,
@@ -145,10 +147,13 @@ class Room {
         const list = await bans(view)
         if (this.closed || base !== this.base) return
         this.banned = new Set(list)
+        const before = this.writes
         this.writes = await writes(this, view)
         this.renew.refresh()
-        // Friends should only find the copy that can write.
-        if (this.writes === 'replaced') this.app.net.leave(this.id)
+        if (this.writes === 'replaced') {
+          this.app.net.leave(this.id)
+          this.app.net.hide()
+        } else if (before === 'waiting' && !this.writes) this.app.net.again()
         this.status(this.pending ? 'pending' : undefined)
         if (this.me) await tails(this, view, this.meta.channels)
         if (this.me) await this.vault.update(view)
@@ -175,6 +180,7 @@ class Room {
     this.vault = new Vault(this)
     this.renew?.close()
     this.renew = new Renew(this)
+    this.writes = await writes({ me: person(meta, this.app.net.key), base, app: this.app }, base.view)
     this.refresh(meta)
     base.on('update', () => {
       if (!this.closed && this.base === base) this.publish()
