@@ -95,7 +95,7 @@ impl Room {
                 self.dht = false;
             }
             Event::Net(net) => self.dht = net.dht,
-            Event::Room(info) => {
+            Event::Room(mut info) => {
                 let Ok(tag) = peer::decode(&info.room) else {
                     return;
                 };
@@ -109,6 +109,12 @@ impl Room {
                     .rooms
                     .get(&tag)
                     .is_some_and(|r| r.key.is_some() && r.key != info.key);
+                for m in &mut info.members {
+                    self.real.insert(m.key.clone(), m.name.clone());
+                    if let Some(name) = self.config.names.get(&m.key) {
+                        m.name = name.clone()
+                    }
+                }
                 let shown = self.tag() == Some(tag);
                 let live = self.mesh.tag() == Some(tag);
                 let open = info.state == "open";
@@ -136,6 +142,9 @@ impl Room {
                                 .any(|c| c.id == *id && c.kind == "text"))
                 });
                 self.rooms.insert(tag, info);
+                if shown {
+                    self.recall_faces(cx)
+                }
                 if shown && open && self.channel.is_none() && self.vault.is_none() {
                     self.first_text(w, cx);
                 }
@@ -180,6 +189,10 @@ impl Room {
             }
             Event::Look(tag, look) => self.look_event(tag, look, cx),
             Event::Emojis(tag, list) => self.emoji_event(tag, list, cx),
+            Event::Extras(tag, e) => {
+                let e = roles::Extras::read(e, self.extras.get(&tag));
+                self.extras.insert(tag, e);
+            }
             Event::Vault(tag, news) => self.vault_event(tag, news, cx),
             Event::Job(tag, job) => self.vault_job(tag, job, cx),
             Event::Sources(tag, files) => self.vault_sources(tag, files),
@@ -236,6 +249,7 @@ impl Room {
         self.look_turns.remove(&tag);
         self.room_emojis.remove(&tag);
         self.emoji_turns.remove(&tag);
+        self.extras.remove(&tag);
         self.feeds.retain(|(t, _), _| *t != tag);
         self.jobs.retain(|(t, _), _| *t != tag);
         self.vaults.forget(tag);
@@ -361,6 +375,11 @@ impl Room {
                 if let Some((m, device)) = self.other_device(id) {
                     return Some((id, format!("{} ({device})", m.name)));
                 }
+                if let Some(m) = self.by_id(id)
+                    && let Some(name) = self.config.names.get(&m.key).or(self.real.get(&m.key))
+                {
+                    return Some((id, name.clone()));
+                }
                 // On a PC that signed in from a phone, that phone.
                 self.mine(id)
                     .then(|| (id, format!("{} (other device)", self.config.name)))
@@ -444,9 +463,14 @@ impl Room {
         if self.apart() {
             self.attach(cx);
         }
-        if self.joined && self.voice.as_ref() != Some(&id) {
+        if self.joined
+            && let Some(old) = self.voice.clone().filter(|v| *v != id)
+        {
             self.cancel_calls();
+            self.clear_voice_status(&old)
         }
+        // Left behind by someone whose PC went away in the middle of it.
+        self.clear_voice_status(&id);
         self.incoming = None;
         self.collapsed = false;
         self.viewing = false;

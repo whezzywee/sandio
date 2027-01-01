@@ -1,9 +1,10 @@
 // Compact, local-only profile source editor. Offsets stay in UTF-8 bytes.
 use super::*;
-const ROWS: usize = 9;
-const LH: f32 = 19.;
+pub(super) const LH: f32 = 19.;
 #[derive(Default)]
 pub(super) struct Code {
+    /// Plain words: no numbers, and lines break between words.
+    prose: bool,
     top: usize,
     rows: Vec<Range<usize>>,
     visible: Vec<Line>,
@@ -18,7 +19,7 @@ pub(super) struct Line {
     selection: Option<PaintQuad>,
     cursor: Option<PaintQuad>,
 }
-fn rows(text: &str, columns: usize) -> Vec<Range<usize>> {
+fn rows(text: &str, columns: usize, words: bool) -> Vec<Range<usize>> {
     let mut result = Vec::new();
     let (mut start, mut x) = (0, 0);
     for (i, c) in text.grapheme_indices(true) {
@@ -29,9 +30,11 @@ fn rows(text: &str, columns: usize) -> Vec<Range<usize>> {
             continue;
         }
         if x == columns {
-            result.push(start..i);
-            start = i;
-            x = 0;
+            let space = text[start..i].rfind(' ').filter(|_| words && c != " ");
+            let end = space.map_or(i, |n| start + n + 1);
+            result.push(start..end);
+            start = end;
+            x = text[start..i].graphemes(true).count();
         }
         x += 1;
     }
@@ -39,6 +42,18 @@ fn rows(text: &str, columns: usize) -> Vec<Range<usize>> {
     result
 }
 impl Code {
+    pub(super) fn prose() -> Self {
+        Self {
+            prose: true,
+            ..Default::default()
+        }
+    }
+    pub(super) fn plain(&self) -> bool {
+        self.prose
+    }
+    pub(super) fn count(&self) -> usize {
+        if self.prose { 5 } else { 9 }
+    }
     pub(super) fn index(&self, p: Point<Pixels>, text: &str) -> usize {
         let Some(l) = self
             .visible
@@ -143,7 +158,7 @@ impl TextInput {
     ) {
         if let Some(code) = &mut self.code {
             let dy = f32::from(e.delta.pixel_delta(px(LH)).y);
-            let max = code.rows.len().saturating_sub(ROWS);
+            let max = code.rows.len().saturating_sub(code.count());
             let to = code
                 .top
                 .saturating_add_signed(if dy > 0. { -2 } else { 2 })
@@ -159,21 +174,26 @@ impl TextInput {
         let pos = self.cursor_offset();
         let code = self.code.as_mut().unwrap();
         let style = w.text_style();
-        let width = ((f32::from(bounds.size.width) - 39.) / 7.25).max(8.) as usize;
-        code.rows = rows(&self.content, width);
+        let (count, prose) = (code.count(), code.prose);
+        let indent = if prose { 2. } else { 34. };
+        let letter = if prose { 7.4 } else { 7.25 };
+        let width = ((f32::from(bounds.size.width) - indent - 5.) / letter).max(8.) as usize;
+        code.rows = rows(&self.content, width, prose);
         let y = code
             .rows
             .partition_point(|r| r.start <= pos)
             .saturating_sub(1);
         if code.previous != Some(pos) {
-            code.top = code.top.min(y).max((y + 1).saturating_sub(ROWS));
+            code.top = code.top.min(y).max((y + 1).saturating_sub(count));
             code.previous = Some(pos);
         }
-        code.top = code.top.min(code.rows.len().saturating_sub(ROWS));
+        code.top = code.top.min(code.rows.len().saturating_sub(count));
         let mut lines = Vec::new();
-        for (i, range) in code.rows.iter().enumerate().skip(code.top).take(ROWS) {
+        for (i, range) in code.rows.iter().enumerate().skip(code.top).take(count) {
             let val = &self.content[range.clone()];
-            let color = if val.trim_start().starts_with('<') {
+            let color = if prose {
+                0xf2eff8
+            } else if val.trim_start().starts_with('<') {
                 0x9ce4d2
             } else if val.contains('{') {
                 0xeabaf9
@@ -183,7 +203,7 @@ impl TextInput {
             let shape = |s: &str, col| {
                 w.text_system().shape_line(
                     SharedString::from(s.to_string()),
-                    px(13.),
+                    px(if prose { 14. } else { 13. }),
                     &[TextRun {
                         len: s.len(),
                         font: style.font(),
@@ -197,11 +217,11 @@ impl TextInput {
             };
             let line = shape(val, color);
             let at = point(
-                bounds.left() + px(34.),
+                bounds.left() + px(indent),
                 bounds.top() + px((i - code.top) as f32 * LH),
             );
             let num = shape(
-                &format!("{:>3}", i + 1),
+                &if prose { String::new() } else { format!("{:>3}", i + 1) },
                 if i == y { 0xa9afff } else { 0x717991 },
             );
             lines.push(Line {
@@ -266,7 +286,10 @@ impl TextInput {
 #[core::prelude::v1::test]
 fn editor_wraps_graphemes() {
     let src = "ab🌒cd\n\nζ";
-    let lines = rows(src, 3);
+    let lines = rows(src, 3, false);
     let parts: Vec<_> = lines.into_iter().map(|r| &src[r]).collect();
     assert_eq!(parts, ["ab🌒", "cd", "", "ζ"]);
+    let src = "one two threefour five";
+    let parts: Vec<_> = rows(src, 6, true).into_iter().map(|r| &src[r]).collect();
+    assert_eq!(parts, ["one ", "two ", "threef", "our ", "five"]);
 }

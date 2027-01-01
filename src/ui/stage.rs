@@ -271,29 +271,8 @@ impl Room {
                 cx,
                 Self::pop_out,
             ))
-            .child(round(
-                "zoom",
-                if self.expanded { "shrink" } else { "expand" },
-                if self.expanded {
-                    "Show the panels"
-                } else {
-                    "Fill the window"
-                },
-                36.,
-                (PANEL, INK),
-                cx,
-                |v, _, _| v.expanded = !v.expanded,
-            ))
             .child(self.chat_button(cx))
-            .child(round(
-                "viewer-min",
-                "down",
-                "Keep watching later, go to chat",
-                36.,
-                (PANEL, INK),
-                cx,
-                Self::chat,
-            ));
+            .child(self.full_button(cx));
         col()
             .flex_1()
             .min_h_0()

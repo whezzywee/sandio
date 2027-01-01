@@ -176,7 +176,7 @@ pub fn room_picture(path: &Path, banner: bool) -> Result<String> {
 }
 /// A picture or GIF as an emoji: small and square, with its see-through parts.
 pub fn emoji(path: &Path) -> Result<Vec<u8>> {
-    for n in [96, 72, 48] {
+    for n in [160, 128, 96, 72, 48] {
         match film(path, (n, n), true, true)? {
             Some(data) if data.len() <= 512 << 10 => return Ok(data),
             Some(_) => {}
@@ -184,13 +184,38 @@ pub fn emoji(path: &Path) -> Result<Vec<u8>> {
         }
     }
     let image = crate::attachment::load_still(path)?;
-    let image = image::DynamicImage::from(image).resize(96, 96, FilterType::Lanczos3);
-    let mut square = image::RgbaImage::new(96, 96);
-    let (x, y) = ((96 - image.width()) / 2, (96 - image.height()) / 2);
+    // Alone in a message it is shown large, so it keeps enough detail for that.
+    const N: u32 = 256;
+    let image = image::DynamicImage::from(image).resize(N, N, FilterType::Lanczos3);
+    let mut square = image::RgbaImage::new(N, N);
+    let (x, y) = ((N - image.width()) / 2, (N - image.height()) / 2);
     image::imageops::overlay(&mut square, &image.to_rgba8(), x.into(), y.into());
     let mut data = Cursor::new(Vec::new());
     square.write_to(&mut data, image::ImageFormat::Png)?;
     Ok(data.into_inner())
+}
+/// The little picture of a role. It travels inside a record, so it has to be tiny.
+pub fn role_icon(path: &Path) -> Result<Vec<u8>> {
+    for n in [64, 48, 32] {
+        match film(path, (n, n), false, true)? {
+            Some(data) if data.len() <= 23_000 => return Ok(data),
+            Some(_) => {}
+            None => break,
+        }
+    }
+    let image = image::DynamicImage::from(crate::attachment::load_still(path)?);
+    for n in [64, 48, 32] {
+        let image = image.resize(n, n, FilterType::Lanczos3);
+        let mut square = image::RgbaImage::new(n, n);
+        let (x, y) = ((n - image.width()) / 2, (n - image.height()) / 2);
+        image::imageops::overlay(&mut square, &image.to_rgba8(), x.into(), y.into());
+        let mut data = Cursor::new(Vec::new());
+        square.write_to(&mut data, image::ImageFormat::Png)?;
+        if data.get_ref().len() <= 23_000 {
+            return Ok(data.into_inner());
+        }
+    }
+    anyhow::bail!("Picture too detailed")
 }
 #[test]
 fn room_pictures_are_sharp_and_small() {
@@ -202,9 +227,12 @@ fn room_pictures_are_sharp_and_small() {
     .save(&path)
     .unwrap();
     let small = image::load_from_memory(&emoji(&path).unwrap()).unwrap();
-    assert_eq!((small.width(), small.height()), (96, 96));
-    assert_eq!(small.to_rgba8().get_pixel(50, 2)[3], 0);
-    assert_eq!(small.to_rgba8().get_pixel(80, 48)[3], 255);
+    assert_eq!((small.width(), small.height()), (256, 256));
+    assert_eq!(small.to_rgba8().get_pixel(128, 5)[3], 0);
+    assert_eq!(small.to_rgba8().get_pixel(213, 128)[3], 255);
+    let tiny = role_icon(&path).unwrap();
+    assert!(tiny.len() <= 23_000);
+    assert_eq!(image::load_from_memory(&tiny).unwrap().width(), 64);
     for (banner, size, kind) in [
         (false, (256, 256), image::ImageFormat::Png),
         (true, (960, 400), image::ImageFormat::Jpeg),

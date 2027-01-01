@@ -91,6 +91,12 @@ impl Room {
                     .h_full()
                     .window_control_area(WindowControlArea::Drag),
             );
+        b = b.child(
+            round("prefs", "gear", "Settings", 34., (BASE, GRAY), cx, |v, w, cx| {
+                v.open_settings(0, w, cx)
+            })
+            .mr_2(),
+        );
         if self.config.lan_updates
             && let Some(version) = self.mesh.updates.available()
         {
@@ -264,7 +270,20 @@ impl Room {
             .child(self.enter_panel(
                 ("start", if signing { 1usize } else { 0 }),
                 if signing { self.sign_in_form(cx) } else { form },
-            ));
+            ))
+            .when(self.accounts.len() > 1, |d| {
+                d.child(
+                    button(
+                        "other-accounts",
+                        "swap",
+                        "Use another account",
+                        SIDE,
+                        cx,
+                        |v, w, cx| v.open_settings(0, w, cx),
+                    )
+                    .h(px(42.)),
+                )
+            });
         row()
             .flex_1()
             .min_h_0()
@@ -277,7 +296,8 @@ impl Room {
         self.selected = id;
         self.person_key = id.and_then(|id| self.by_id(id)).map(|m| m.key.clone());
         self.show(
-            if id.is_some() {
+            // Before the first room there is nothing to show yet.
+            if id.is_some() || self.config.room().is_some() {
                 Panel::Person
             } else {
                 Panel::Preferences
@@ -336,11 +356,14 @@ impl Room {
             ("Speaking".into(), GREEN)
         } else if let Some(channel) = channel {
             (format!("In {channel}"), GRAY)
+        } else if let Some(status) = self.by_id(id).and_then(|m| self.status_of(&m.key)) {
+            (status, GRAY)
         } else {
             ("Online".into(), GRAY)
         };
         row()
             .id(("person", id as usize))
+            .group("person")
             .h(px(50.))
             .px_2()
             .gap(px(10.))
@@ -355,11 +378,17 @@ impl Room {
                     .child(
                         row()
                             .gap(px(6.))
-                            .child(title(m.name.clone(), 14.).min_w_0().truncate())
+                            .child(self.named(
+                                format!("person-{id}"),
+                                self.by_id(id).map(|m| m.key.as_str()),
+                                m.name.clone(),
+                                14.,
+                            ))
                             .children(self.role_of(id).map(|r| chip(r, SAND))),
                     )
                     .child(text(state, 12., color).truncate()),
             )
+            .child(self.person_more(id, cx))
             .when(m.live.is_some() && self.watch != Some(id), |r| {
                 r.child(
                     button(
@@ -377,15 +406,32 @@ impl Room {
                     .px(px(10.)),
                 )
             })
-            .on_click(
-                cx.listener(move |v, e: &ClickEvent, w, cx| v.open_person(id, e.position(), w, cx)),
-            )
+            .on_click(cx.listener(move |v, _, w, cx| {
+                v.show_person(Some(id), w, cx);
+                cx.notify()
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |v, e: &MouseDownEvent, w, cx| {
-                    v.open_person(id, e.position, w, cx)
+                    v.open_person(id, true, e.position, w, cx)
                 }),
             )
+    }
+    /// Everything else a person's row can do.
+    fn person_more(&self, id: PeerId, cx: &mut Cx) -> Stateful<Div> {
+        div()
+            .id(("person-more", id as usize))
+            .flex_none()
+            .p(px(4.))
+            .rounded(px(8.))
+            .invisible()
+            .group_hover("person", |s| s.visible())
+            .hover(|s| s.bg(rgb(RAISED)))
+            .child(icon("more", 16., GRAY))
+            .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
+                cx.stop_propagation();
+                v.open_person(id, true, e.position(), w, cx)
+            }))
     }
     /// An avatar with a dot that says whether they are here.
     pub(super) fn faced(
@@ -461,13 +507,32 @@ impl Room {
                         col()
                             .flex_1()
                             .min_w_0()
-                            .child(title(self.config.name.clone(), 14.).truncate())
-                            .child(text("You", 12., GRAY)),
+                            .child(self.named(
+                                "person-me",
+                                Some(&self.mesh.person()),
+                                self.config.name.clone(),
+                                14.,
+                            ))
+                            .child(
+                                text(
+                                    self.status_of(&self.mesh.person())
+                                        .unwrap_or_else(|| "You".into()),
+                                    12.,
+                                    GRAY,
+                                )
+                                .truncate(),
+                            ),
                     )
                     .on_click(cx.listener(|v, _, w, cx| {
                         v.show_person(None, w, cx);
                         cx.notify()
-                    })),
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|v, e: &MouseDownEvent, w, cx| {
+                            v.open_items(menus::Items::Me, e.position, w, cx)
+                        }),
+                    ),
             );
         for (&id, m) in here {
             list = list
@@ -535,7 +600,8 @@ impl Room {
     ) -> Stateful<Div> {
         row()
             .id(key)
-            .h(px(44.))
+            .group("person")
+            .h(px(46.))
             .px_2()
             .gap(px(10.))
             .rounded(px(12.))
@@ -543,15 +609,26 @@ impl Room {
             .when(!here, |d| d.opacity(0.6))
             .hover(|s| s.bg(rgb(PANEL)).opacity(1.))
             .child(self.faced(Some(id), &m.name, 34., false, here))
-            .child(text(m.name.clone(), 14., INK).flex_1().min_w_0().truncate())
-            .children(self.role_of(id).map(|r| chip(r, GRAY)))
-            .on_click(
-                cx.listener(move |v, e: &ClickEvent, w, cx| v.open_person(id, e.position(), w, cx)),
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.named(format!("away-{id}"), Some(&m.key), m.name.clone(), 14.))
+                    .children(
+                        self.status_of(&m.key)
+                            .map(|s| text(s, 12., GRAY).truncate()),
+                    ),
             )
+            .children(self.role_of(id).map(|r| chip(r, GRAY)))
+            .child(self.person_more(id, cx))
+            .on_click(cx.listener(move |v, _, w, cx| {
+                v.show_person(Some(id), w, cx);
+                cx.notify()
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |v, e: &MouseDownEvent, w, cx| {
-                    v.open_person(id, e.position, w, cx)
+                    v.open_person(id, true, e.position, w, cx)
                 }),
             )
     }
@@ -608,62 +685,28 @@ impl Room {
                 MouseButton::Right,
                 cx.listener(|v, e: &MouseDownEvent, w, cx| v.open_room_menu(e.position, w, cx)),
             );
-        let muted = self.muted || self.deaf;
+        // Only who you are. Everything else is in its menu, in the call and at the top.
         let me = row()
+            .id("my-profile")
             .p_2()
-            .gap(px(4.))
+            .gap(px(10.))
             .rounded(px(14.))
             .bg(rgb(PANEL))
-            .child(
-                row()
-                    .id("my-profile")
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(9.))
-                    .cursor_pointer()
-                    .tooltip(tip("Edit profile"))
-                    .child(self.avatar(None, "", 36., self.speaking_self()))
-                    .child(title(self.config.name.clone(), 14.).min_w_0().truncate())
-                    .on_click(cx.listener(|v, _, w, cx| {
-                        v.show_person(None, w, cx);
-                        cx.notify()
-                    })),
-            )
-            .child(round(
-                "my-mic",
-                if muted { "mute" } else { "mic" },
-                if muted { "Unmute" } else { "Mute" },
-                32.,
-                if muted { (MUTED, ROSE) } else { (PANEL, INK) },
-                cx,
-                Self::toggle_mic,
-            ))
-            .child(round(
-                "my-deaf",
-                if self.deaf { "deaf" } else { "headphones" },
-                if self.deaf {
-                    "Hear others again"
-                } else {
-                    "Stop hearing others"
-                },
-                32.,
-                if self.deaf {
-                    (MUTED, ROSE)
-                } else {
-                    (PANEL, INK)
-                },
-                cx,
-                Self::deafen,
-            ))
-            .child(round(
-                "prefs",
-                "gear",
-                "Settings",
-                32.,
-                (PANEL, INK),
-                cx,
-                |v, w, cx| v.show(Panel::Settings, w, cx),
-            ));
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(RAISED)))
+            .tooltip(tip("Your profile"))
+            .child(self.faced(None, "", 38., self.speaking_self(), !self.offline))
+            .child(title(self.config.name.clone(), 14.5).flex_1().min_w_0().truncate())
+            .on_click(cx.listener(|v, _, w, cx| {
+                v.show_person(None, w, cx);
+                cx.notify()
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|v, e: &MouseDownEvent, w, cx| {
+                    v.open_items(menus::Items::Me, e.position, w, cx)
+                }),
+            );
         let mut side = island()
             .w(px(self.config.panels.side()))
             .flex_none()
@@ -743,17 +786,6 @@ impl Room {
                 ))
             },
         )
-        .when(self.live.is_none() && !apart, |d| {
-            d.child(round(
-                "share",
-                "screen",
-                "Share your screen",
-                36.,
-                (PANEL, INK),
-                cx,
-                |v, w, cx| v.show(Panel::Share, w, cx),
-            ))
-        })
         .child(round(
             "inbox",
             "folder",
@@ -763,7 +795,10 @@ impl Room {
             cx,
             Self::inbox,
         ))
-        .child(round(
+        .child(self.people_toggle(cx))
+    }
+    pub(super) fn people_toggle(&self, cx: &mut Cx) -> Stateful<Div> {
+        round(
             "people-toggle",
             "users",
             if self.people_open {
@@ -779,7 +814,7 @@ impl Room {
             },
             cx,
             |v, _, _| v.people_open = !v.people_open,
-        ))
+        )
     }
     fn attached(&self, path: &std::path::Path, cx: &mut Cx) -> Div {
         let kind = crate::attachment::kind(path);

@@ -11,6 +11,8 @@ pub(super) enum Picker {
     Icon,
     Banner,
     Emoji,
+    /// The icon of a role.
+    Role,
 }
 #[derive(Clone)]
 pub(super) struct Artwork {
@@ -47,7 +49,7 @@ impl Artwork {
 pub(super) struct Look {
     pub face: Artwork,
     pub cover: Artwork,
-    pub card: Option<super::markup::Card>,
+    pub page: Arc<crate::markup::Page>,
 }
 
 impl Look {
@@ -69,7 +71,7 @@ impl Look {
             )
         };
         Self {
-            card: super::markup::parse(&p.html, &p.css).ok(),
+            page: Arc::new(crate::markup::parse(&p.html, &p.css)),
             face: get(&p.avatar, false, &faces[p.face as usize % faces.len()]),
             cover: get(&p.banner, true, &themes[p.theme as usize % themes.len()]),
         }
@@ -90,9 +92,17 @@ fn vector(svg: String) -> Arc<Image> {
     Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
 }
 pub(super) fn faces() -> Vec<Arc<Image>> {
-    // Small illustrated portraits share the same curved silhouette and eye line.
-    [
-        ("9682fb","262547","f6c1df",r#"M24 56 20 15Q21 8 51 30Q64 27 77 30Q108 8 108 15L104 56"#,0),
+    // Everyone starts with the first one. The others were there to choose from before 0.16,
+    // and stay with the people who chose them.
+    let first = vector(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 128 128">
+        <defs><linearGradient id="g" x1="0" y1="0" x2=".35" y2="1"><stop stop-color="#4b3b7a"/><stop offset=".62" stop-color="#b0668f"/><stop offset="1" stop-color="#ffab6e"/></linearGradient>
+        <linearGradient id="p" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#fff1e2"/><stop offset="1" stop-color="#ffd3ae"/></linearGradient></defs>
+        <rect width="128" height="128" fill="url(#g)"/><circle cx="98" cy="26" r="46" fill="white" opacity=".08"/>
+        <circle cx="64" cy="51" r="23" fill="url(#p)"/><path d="M20 128Q22 84 64 84T108 128Z" fill="url(#p)"/></svg>"##
+            .into(),
+    );
+    let chosen = [
         ("ffc971","e76038","fff0ce","M21 59 23 12 56 33H72L105 12 107 59",1),
         ("81deca","c3f080","24374d","M22 58C-3 14 54 8 54 40H74C74 8 131 14 106 58",2),
         ("f2a8ce","fff3e9","2e244b","M26 53C6 0 55 -10 54 39H74C73 -10 122 0 102 53",3),
@@ -103,7 +113,6 @@ pub(super) fn faces() -> Vec<Arc<Image>> {
             1=>r##"<path fill="#fff0ce" d="M19 66Q52 60 64 95Q76 60 109 66Q98 109 64 108Q30 109 19 66"/>"##,
             4=>r##"<rect x="23" y="48" width="82" height="42" rx="16" fill="#111633"/><circle cx="64" cy="14" r="8" fill="#aefffb"/>"##,
             5=>r##"<g fill="#292744"><circle cx="43" cy="65" r="15"/><circle cx="85" cy="65" r="15"/></g>"##,
-            0=>r##"<path fill="#9892ef" d="M26 23 40 34 28 42M102 23 88 34 100 42"/><path fill="#fee19e" d="M64 29 67 36 74 39 67 42 64 49 61 42 54 39 61 36Z"/>"##,
             _=>""
         };
         let eyes=match kind{1=>"31283e",5=>"ffffff",_=>eye};
@@ -117,7 +126,8 @@ pub(super) fn faces() -> Vec<Arc<Image>> {
         <path d="M56 78Q64 87 72 78" stroke="#{eye}" stroke-width="4" fill="none" stroke-linecap="round"/>
         <g fill="#ff99ad" opacity=".7"><ellipse cx="32" cy="78" rx="7" ry="4"/><ellipse cx="96" cy="78" rx="7" ry="4"/></g>
         </svg>"##))
-    }).collect()
+    });
+    std::iter::once(first).chain(chosen).collect()
 }
 pub(super) fn themes() -> Vec<Arc<Image>> {
     [("242046","7165dc","faa0c5","ffddc0","27254d"),("042d50","168eaa","80fddc","d6ffdb","11274e"),
@@ -205,12 +215,18 @@ impl Room {
                 });
                 return;
             }
-            if kind == Picker::Emoji {
+            if matches!(kind, Picker::Emoji | Picker::Role) {
                 let path = picked.ok().flatten();
                 let made = match path.clone() {
                     Some(p) => Some(
                         cx.background_executor()
-                            .spawn(async move { profile::emoji(&p) })
+                            .spawn(async move {
+                                if kind == Picker::Role {
+                                    profile::role_icon(&p)
+                                } else {
+                                    profile::emoji(&p)
+                                }
+                            })
                             .await,
                     ),
                     None => None,
@@ -219,6 +235,7 @@ impl Room {
                     v.picking = false;
                     cx.notify();
                     match made {
+                        Some(Ok(data)) if kind == Picker::Role => v.role_icon(&data, cx),
                         Some(Ok(data)) if room == v.tag() => {
                             v.draft_emoji(&path.unwrap(), data, cx)
                         }
@@ -356,62 +373,62 @@ impl Room {
             .child(div().id(id).size_full().child(layer))
     }
     pub(super) fn appearance(&self, w: &Window, cx: &mut Cx) -> Div {
-        let mut faces = row().gap_2();
-        for (i, f) in self.faces.iter().enumerate() {
-            faces = faces.child(
-                div()
-                    .id(("face", i))
-                    .rounded_full()
-                    .border_2()
-                    .cursor_pointer()
-                    .border_color(rgb(
-                        if self.draft.avatar.is_empty() && self.draft.face as usize == i {
-                            SAND
-                        } else {
-                            PANEL
-                        },
-                    ))
-                    .hover(|s| s.border_color(rgb(INK)))
-                    .child(Self::portrait(f.clone(), 41., false))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        v.draft.face = i as u8;
-                        v.draft.avatar.clear();
-                        v.refresh_preview();
-                        cx.notify()
-                    })),
-            );
-        }
-        let mut themes = row().gap_2();
-        for (i, f) in self.themes.iter().enumerate() {
-            themes = themes.child(
-                div()
-                    .id(("theme", i))
-                    .w(px(75.))
-                    .h(px(46.))
-                    .rounded_lg()
-                    .overflow_hidden()
-                    .cursor_pointer()
-                    .border_2()
-                    .border_color(rgb(
-                        if self.draft.banner.is_empty() && self.draft.theme as usize == i {
-                            SAND
-                        } else {
-                            PANEL
-                        },
-                    ))
-                    .hover(|s| s.border_color(rgb(INK)))
-                    .child(img(f.clone()).size_full().object_fit(ObjectFit::Cover))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        v.draft.theme = i as u8;
-                        v.draft.banner.clear();
-                        v.refresh_preview();
-                        cx.notify()
-                    })),
-            );
-        }
+        let art = |own: bool, small: AnyElement, name: &'static str, pick: Picker, cx: &mut Cx| {
+            let id = if pick == Picker::Cover { "banner" } else { "face" };
+            row()
+                .gap_3()
+                .p_2()
+                .rounded(px(14.))
+                .bg(rgb(SIDE))
+                .child(small)
+                .child(title(name, 14.).flex_1().min_w_0().truncate())
+                .when(own, |d| {
+                    d.child(
+                        round(
+                            SharedString::from(format!("remove-{id}")),
+                            "trash",
+                            "Back to the default",
+                            32.,
+                            (SIDE, GRAY),
+                            cx,
+                            move |v, _, _| {
+                                if pick == Picker::Cover {
+                                    v.draft.banner.clear();
+                                    v.draft.theme = 0
+                                } else {
+                                    v.draft.avatar.clear();
+                                    v.draft.face = 0
+                                }
+                                v.refresh_preview()
+                            },
+                        ),
+                    )
+                })
+                .child(
+                    button(
+                        SharedString::from(format!("upload-{id}")),
+                        "image",
+                        "Choose",
+                        RAISED,
+                        cx,
+                        move |v, _, cx| v.choose(pick, cx),
+                    )
+                    .h(px(32.)),
+                )
+        };
+        let face = Self::portrait(self.preview.face.frame(false), 44., false).into_any_element();
+        let cover = div()
+            .relative()
+            .w(px(104.))
+            .h(px(44.))
+            .flex_none()
+            .child(self.cover("small-cover", Some(&self.preview.cover), 10.))
+            .into_any_element();
+        let own_face = !self.draft.avatar.is_empty() || self.draft.face > 0;
+        let own_cover = !self.draft.banner.is_empty() || self.draft.theme > 0;
         col()
             .gap_3()
-            .child(title("Display name", 14.))
+            .child(title("Name", 14.))
             .child(if self.mesh.signed_in() {
                 text(
                     format!("{}. Change it on your main device.", self.config.name),
@@ -421,88 +438,27 @@ impl Room {
             } else {
                 entry(&self.name, w, cx)
             })
-            .child(title("Profile picture", 14.))
-            .child(faces.child(div().flex_1()).child(button(
-                "upload-face",
-                "plus",
-                "Media",
-                RAISED,
-                cx,
-                |v, _, cx| v.choose(Picker::Face, cx),
-            )))
-            .child(title("Animated banner", 14.))
-            .child(themes.child(div().flex_1()).child(button(
-                "upload-banner",
-                "plus",
-                "Media",
-                RAISED,
-                cx,
-                |v, _, cx| v.choose(Picker::Cover, cx),
-            )))
-            .child(
+            .when(self.config.room().is_some(), |d| {
+                d.child(title("Status", 14.)).child(entry(&self.status, w, cx))
+            })
+            .child(title("Picture and banner", 14.))
+            .child(art(own_face, face, "Picture", Picker::Face, cx))
+            .child(art(own_cover, cover, "Banner", Picker::Cover, cx))
+            .child(if self.picking {
+                row()
+                    .gap_2()
+                    .child(spinner("media-busy", 15., SAND))
+                    .child(text("Preparing it…", 13., SAND))
+            } else {
                 text(
-                    if self.picking{"Preparing media… Keep this window open."}else{"Banners loop continuously with a smooth transition. Avatars move when you speak. Up to 10 seconds, silent."},
+                    "Photos, GIFs and short videos work. A moving picture plays while you talk.",
                     13.,
                     GRAY,
                 )
-                .my_1(),
-            )
-    }
-    pub(super) fn person_card(&self, cx: &mut Cx) -> Div {
-        let Some(id) = self.selected else {
-            return col();
-        };
-        let Some(look) = self.look(Some(id)) else {
-            return col().child(title(self.who(id), 20.));
-        };
-        let page = self.profile_page(
-            look,
-            self.who(id),
-            Some(id),
-            look.card.as_ref().ok_or("Profile unavailable"),
-        );
-        col().gap_2().child(page).child(
-            row()
-                .gap_3()
-                .justify_end()
-                .when(
-                    !self.apart()
-                        && self.members.get(&id).is_some_and(|m| self.callable(m))
-                        && self.outgoing.is_empty(),
-                    |r| {
-                        r.child(button(
-                            "ring-person",
-                            "phone",
-                            "Call in room",
-                            ACCENT,
-                            cx,
-                            move |v, w, cx| {
-                                v.close(w, cx);
-                                v.call(Some(id), w, cx)
-                            },
-                        ))
-                    },
-                )
-                .when(
-                    !self.apart() && self.members.get(&id).is_some_and(|m| m.live.is_some()),
-                    |r| {
-                        r.child(button(
-                            "person-watch",
-                            "screen",
-                            "Watch",
-                            ACCENT,
-                            cx,
-                            move |v, w, cx| {
-                                v.close(w, cx);
-                                v.start_watch(id, w, cx)
-                            },
-                        ))
-                    },
-                ),
-        )
+            })
     }
     /// Everything larger or smaller, for screens where it comes out tiny.
-    fn size_setting(&self, cx: &mut Cx) -> Div {
+    pub(super) fn size_setting(&self, cx: &mut Cx) -> Div {
         let screen = self.window.map(crate::scale::screen);
         let mut all = vec![0];
         all.extend(
@@ -549,148 +505,6 @@ impl Room {
                     v.config.scale = all[i];
                     v.save(cx)
                 },
-            ))
-    }
-    pub(super) fn settings(&self, cx: &mut Cx) -> Div {
-        let head = |s: &'static str| {
-            text(s, 12.5, GRAY)
-                .font_weight(FontWeight::SEMIBOLD)
-                .px_3()
-                .mt_3()
-                .mb_1()
-        };
-        col()
-            .child(choice(
-                "edit",
-                "pencil",
-                "Your profile",
-                "Name, picture and banner",
-                cx,
-                |v, w, cx| v.show(Panel::Preferences, w, cx),
-            ))
-            .child(choice(
-                "phone",
-                "mobile",
-                "Your devices",
-                "Be yourself on your phone and other PCs",
-                cx,
-                |v, w, cx| {
-                    v.field = input::new(cx, "Code from the other PC", "");
-                    v.show(Panel::Phone, w, cx)
-                },
-            ))
-            .when(!self.mesh.signed_in(), |d| {
-                d.child(choice(
-                    "backup",
-                    "lock",
-                    "Back up your account",
-                    "Your account, rooms and chats in one file with a password",
-                    cx,
-                    Self::make_backup,
-                ))
-            })
-            .child(head("Voice"))
-            .child(option(
-                "filter",
-                "mic",
-                "Noise suppression",
-                "Keeps fans and keyboards out of your voice",
-                self.config.noise_suppression,
-                cx,
-                |v, _, cx| {
-                    v.config.noise_suppression = !v.config.noise_suppression;
-                    v.mesh
-                        .suppress
-                        .store(v.config.noise_suppression, Ordering::Relaxed);
-                    v.save(cx)
-                },
-            ))
-            .child(option(
-                "spatial",
-                "radar",
-                "3D sound",
-                "Adds a button to calls that places each voice around you",
-                self.config.spatial_sound,
-                cx,
-                |v, _, cx| {
-                    v.config.spatial_sound = !v.config.spatial_sound;
-                    if !v.config.spatial_sound {
-                        v.config.spatial.enabled = false;
-                        v.sync_positions()
-                    }
-                    v.save(cx)
-                },
-            ))
-            .when(self.config.spatial_sound, |d| {
-                d.child(choice(
-                    "spatial-place",
-                    "headphones",
-                    "Place the voices",
-                    "Where you hear each person",
-                    cx,
-                    |v, w, cx| v.show(Panel::Spatial, w, cx),
-                ))
-            })
-            .child(head("Sharing your screen"))
-            .child(option(
-                "share-preview",
-                "eye",
-                "Show what I’m sharing",
-                "A small live picture of your own screen in the call",
-                self.config.share_preview,
-                cx,
-                |v, _, cx| {
-                    v.config.share_preview = !v.config.share_preview;
-                    v.save(cx)
-                },
-            ))
-            .child(head("App"))
-            .child(self.size_setting(cx))
-            .child(option(
-                "motion",
-                "motion",
-                "Animations",
-                "Turn off for a calmer screen",
-                !self.config.reduce_motion,
-                cx,
-                |v, _, cx| {
-                    v.config.reduce_motion = !v.config.reduce_motion;
-                    cx.set_reduce_motion(v.config.reduce_motion);
-                    v.save(cx)
-                },
-            ))
-            .child(option(
-                "local-updates",
-                "download",
-                "Updates from friends",
-                "Checks the signature before anything is installed",
-                self.config.lan_updates,
-                cx,
-                |v, _, cx| {
-                    v.config.lan_updates = !v.config.lan_updates;
-                    v.mesh
-                        .updates
-                        .enabled
-                        .store(v.config.lan_updates, Ordering::Relaxed);
-                    v.save(cx)
-                },
-            ))
-            .child(head("Connection"))
-            .child(choice(
-                "network",
-                "wifi",
-                "Connection help",
-                "When you and a friend can’t find each other",
-                cx,
-                |v, w, cx| v.show(Panel::Help, w, cx),
-            ))
-            .child(choice(
-                "paired",
-                "screen",
-                "Saved devices",
-                "PCs you have met, and blocked ones",
-                cx,
-                |v, w, cx| v.show(Panel::Devices, w, cx),
             ))
     }
 }

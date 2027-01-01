@@ -20,7 +20,6 @@ zune-core = "0.5"
 rayon = "1"
 image = {version="0.25", default-features=false, features=["jpeg","png","webp","gif"]}
 base64 = "0.23"
-roxmltree = "0.21"
 crossbeam-channel = '0.5'
 tempfile = '3'
 gpui = {version="0.3.0", default-features=false, features=["windows-manifest"]}

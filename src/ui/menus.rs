@@ -7,10 +7,17 @@ pub(super) enum Items {
     Tab(usize),
     Message(usize),
     File(String),
-    Person(PeerId),
+    /// The flag adds what the people list can do: ranks, roles and removing.
+    Person(PeerId, bool),
     Channel(String),
+    /// Your own row.
+    Me,
     /// The empty space of a vault.
     Folder,
+    /// The files chosen together in a vault.
+    Picked,
+    /// The other channels, for the chat next to a call.
+    Chats,
     Emojis,
     /// How the running share looks.
     Quality,
@@ -193,16 +200,61 @@ impl Room {
         .detach();
         cx.notify();
     }
+    fn my_menu(&self, card: Div, cx: &mut Cx) -> Div {
+        let muted = self.muted || self.deaf;
+        card.child(self.menu_line("me-status", "smile", "Set a status", INK, cx, |v, w, cx| {
+            v.edit_status(None, w, cx)
+        }))
+        .child(self.menu_line("me-edit", "pencil", "Edit profile", INK, cx, |v, w, cx| {
+            v.show(Panel::Preferences, w, cx)
+        }))
+        .when(self.level() >= 3, |d| {
+            let roles = self.role_lines(&self.mesh.person(), cx);
+            d.when(!roles.is_empty(), |d| {
+                d.child(Self::rule()).child(
+                    col()
+                        .id("my-roles")
+                        .max_h(px(176.))
+                        .overflow_y_scroll()
+                        .children(roles),
+                )
+            })
+        })
+        .child(Self::rule())
+        .child(self.menu_line(
+            "me-mic",
+            if muted { "mute" } else { "mic" },
+            if muted { "Unmute" } else { "Mute" },
+            INK,
+            cx,
+            Self::toggle_mic,
+        ))
+        .child(self.menu_line(
+            "me-deaf",
+            if self.deaf { "deaf" } else { "headphones" },
+            if self.deaf { "Hear others again" } else { "Stop hearing others" },
+            INK,
+            cx,
+            Self::deafen,
+        ))
+        .child(Self::rule())
+        .child(self.menu_line("me-accounts", "swap", "Switch account", INK, cx, |v, w, cx| {
+            v.open_settings(0, w, cx)
+        }))
+        .child(self.menu_line("me-settings", "gear", "Settings", INK, cx, |v, w, cx| {
+            v.open_settings(0, w, cx)
+        }))
+    }
     fn room_menu(&self, mut card: Div, cx: &mut Cx) -> Div {
         let level = self.level();
-        if self.on_stage() {
+        if level > 0 && self.live.is_none() && !self.apart() {
             card = card.child(self.menu_line(
-                "menu-chat",
-                "chat",
-                "Go to the chat",
+                "menu-share",
+                "screen",
+                "Share your screen",
                 INK,
                 cx,
-                |v, w, cx| v.chat(w, cx),
+                |v, w, cx| v.show(Panel::Share, w, cx),
             ));
         }
         if level > 0 {
@@ -238,6 +290,7 @@ impl Room {
                     cx,
                     |v, w, cx| v.show(Panel::Look, w, cx),
                 ))
+                .child(self.menu_line("menu-roles", "tag", "Roles", INK, cx, Self::open_roles))
                 .child(self.menu_line(
                     "menu-channel",
                     "plus",
@@ -258,6 +311,19 @@ impl Room {
                         v.show(Panel::Emojis, w, cx)
                     }),
                 )
+                .child(self.menu_line(
+                    "menu-people",
+                    "users",
+                    if self.people_open { "Hide people" } else { "Show people" },
+                    INK,
+                    cx,
+                    |v, w, cx| {
+                        v.people_open = !v.people_open;
+                        if v.people_open && v.on_stage() {
+                            v.chat(w, cx)
+                        }
+                    },
+                ))
                 .child(Self::rule());
         }
         card.child(self.menu_line(
@@ -269,7 +335,7 @@ impl Room {
             |v, w, cx| v.show(Panel::Leave, w, cx),
         ))
     }
-    fn endpoint_list(&self, input: bool, options: &[Endpoint], cx: &mut Cx) -> Div {
+    pub(super) fn endpoint_list(&self, input: bool, options: &[Endpoint], cx: &mut Cx) -> Div {
         let chosen = if input {
             &self.config.devices.input
         } else {
@@ -322,7 +388,7 @@ impl Room {
     pub(super) fn dropdown(&self, menu: &Menu, w: &Window, cx: &mut Cx) -> Stateful<Div> {
         let width = match menu.items {
             Some(Items::Audio(..) | Items::Quality | Items::Emojis) | None => 365.,
-            Some(Items::Person(_)) => 290.,
+            Some(Items::Person(..)) => 290.,
             _ => 256.,
         };
         let viewport = w.viewport_size();
@@ -374,9 +440,14 @@ impl Room {
             Some(Items::Tab(i)) => self.tab_menu(*i, card.p_2().gap_0(), cx),
             Some(Items::Message(seq)) => self.message_menu(*seq, card.p_2().gap_0(), cx),
             Some(Items::File(id)) => self.file_menu(id, card.p_2().gap_0(), cx),
-            Some(Items::Person(id)) => self.person_menu(*id, card.p_2().gap_0(), cx),
+            Some(Items::Person(id, manage)) => {
+                self.person_menu(*id, *manage, card.p_2().gap_0(), cx)
+            }
             Some(Items::Channel(id)) => self.channel_menu(id, card.p_2().gap_0(), cx),
             Some(Items::Emojis) => self.emoji_picker(card, cx),
+            Some(Items::Me) => self.my_menu(card.p_2().gap_0(), cx),
+            Some(Items::Picked) => self.picked_menu(card.p_2().gap_0(), cx),
+            Some(Items::Chats) => self.chats_menu(card.p_2().gap_0(), cx),
             Some(Items::Folder) => self.folder_menu(card.p_2().gap_0(), cx),
         };
         div()

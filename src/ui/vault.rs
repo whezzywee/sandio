@@ -28,8 +28,16 @@ impl Library {
 
 enum Edit {
     Create,
-    Rename(Item),
-    Move(Item),
+    Rename(Box<Item>),
+    Move(Vec<Item>),
+}
+/// The box that is drawn with the button held down, in the list's own places.
+struct Lasso {
+    from: (f32, f32),
+    to: (f32, f32),
+    /// What was chosen before, when Ctrl is held.
+    before: HashSet<String>,
+    moved: bool,
 }
 
 pub(super) struct View {
@@ -51,15 +59,49 @@ pub(super) struct View {
     asking: bool,
     thumbs: BTreeMap<String, pictures::Still>,
     scroll: UniformListScrollHandle,
+    picked: HashSet<String>,
+    /// Where a range with Shift starts.
+    anchor: usize,
+    lasso: Option<Lasso>,
+    /// Where the list is in the window.
+    area: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+/// Columns, the height of a line and its items. The list and the box share them.
+fn grid_of(grid: bool, width: f32) -> (usize, f32) {
+    if grid {
+        (((width / 204.) as usize).clamp(1, 12), 204.)
+    } else {
+        (1, 72.)
+    }
+}
+const GAP: f32 = 8.;
+/// Every item that a box touches.
+fn caught(a: (f32, f32), b: (f32, f32), width: f32, grid: bool, count: usize) -> Vec<usize> {
+    let (cols, height) = grid_of(grid, width);
+    let (left, right) = (a.0.min(b.0), a.0.max(b.0));
+    let (top, bottom) = (a.1.min(b.1).max(0.), a.1.max(b.1));
+    let each = (width - GAP * (cols - 1) as f32) / cols as f32;
+    let (first, last) = ((top / height) as usize, (bottom.max(0.) / height) as usize);
+    let mut all = vec![];
+    for r in first..=last.min(count.div_ceil(cols)) {
+        let y = r as f32 * height;
+        for c in 0..cols {
+            let (i, x) = (r * cols + c, c as f32 * (each + GAP));
+            if i < count && x < right && x + each > left && y < bottom && y + height - GAP > top {
+                all.push(i)
+            }
+        }
+    }
+    all
 }
 
 impl View {
     fn item(&self, id: &str) -> Option<&Item> {
         self.page.as_ref()?.items.iter().find(|i| i.id == id)
     }
-    fn moving(&self) -> Option<&Item> {
+    fn moving(&self) -> Option<&[Item]> {
         match &self.edit {
-            Some(Edit::Move(item)) => Some(item),
+            Some(Edit::Move(items)) => Some(items),
             _ => None,
         }
     }
@@ -159,6 +201,10 @@ impl Room {
             asking: false,
             thumbs: Default::default(),
             scroll: Default::default(),
+            picked: Default::default(),
+            anchor: 0,
+            lasso: None,
+            area: Default::default(),
         });
         self.neutral.focus(w, cx);
         self.load_vault(cx)
@@ -170,6 +216,9 @@ impl Room {
         view.query = query;
         view.page = None;
         view.scroll = Default::default();
+        view.picked.clear();
+        view.lasso = None;
+        view.anchor = 0;
         view.loading = false;
         view.dirty = false;
         if view.moving().is_none() {
@@ -416,6 +465,34 @@ impl Room {
             self.request_page(true, cx)
         }
     }
+    /// The same command for many files, one after the other. Says once what went wrong.
+    fn vault_commands(&self, op: &'static str, all: Vec<Value>, cx: &mut Cx) {
+        let Some(tag) = self.tag() else { return };
+        let mesh = self.mesh.clone();
+        cx.spawn(async move |this, cx| {
+            let error = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut error = None;
+                    for args in all {
+                        if let Err(e) = mesh.vault(tag, op, args) {
+                            error.get_or_insert(e.to_string());
+                        }
+                    }
+                    error
+                })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                if v.tag() == Some(tag) {
+                    if let Some(e) = error {
+                        v.notify(e, cx)
+                    }
+                    v.load_vault(cx)
+                }
+            });
+        })
+        .detach()
+    }
     fn vault_command(&self, op: &'static str, args: Value, cx: &mut Cx) {
         let Some(tag) = self.tag() else { return };
         let mesh = self.mesh.clone();
@@ -581,8 +658,8 @@ impl Room {
     }
     fn edit_file(&mut self, edit: Edit, w: &mut Window, cx: &mut Cx) {
         let Some(view) = &mut self.vault else { return };
-        if let Edit::Move(item) = &edit {
-            let parent = item.parent.clone();
+        if let Edit::Move(items) = &edit {
+            let parent = items.first().and_then(|i| i.parent.clone());
             view.edit = Some(edit);
             self.browse(parent, String::new(), cx);
             self.neutral.focus(w, cx);
@@ -601,7 +678,11 @@ impl Room {
         let Some(view) = &mut self.vault else { return };
         self.neutral.focus(w, cx);
         match view.edit.take() {
-            Some(Edit::Move(item)) => self.browse(item.parent, String::new(), cx),
+            Some(Edit::Move(items)) => {
+                let parent = items.into_iter().next().and_then(|i| i.parent);
+                self.browse(parent, String::new(), cx)
+            }
+            None if !view.picked.is_empty() => view.picked.clear(),
             None if !view.query.is_empty() => {
                 let folder = view.folder.clone();
                 self.browse(folder, String::new(), cx)
@@ -647,22 +728,20 @@ impl Room {
             Edit::Rename(i) => {
                 self.vault_command("edit", json!({"id":i.id,"parent":i.parent,"name":name}), cx)
             }
-            Edit::Move(i) => {
-                if view.page.is_none()
-                    || view.folder == i.parent
-                    || view
-                        .page
-                        .as_ref()
-                        .is_some_and(|p| p.trail.iter().any(|f| f.id == i.id))
-                {
+            Edit::Move(items) => {
+                let trail = view.page.as_ref().map(|p| &p.trail);
+                if items.iter().any(|i| {
+                    view.folder == i.parent
+                        || trail.is_none_or(|t| t.iter().any(|f| f.id == i.id))
+                }) {
                     self.notify("Choose another folder.", cx);
                     return;
                 }
-                self.vault_command(
-                    "edit",
-                    json!({"id":i.id,"parent":view.folder,"name":i.name}),
-                    cx,
-                )
+                let all = items
+                    .iter()
+                    .map(|i| json!({"id":i.id,"parent":view.folder,"name":i.name}))
+                    .collect();
+                self.vault_commands("edit", all, cx)
             }
         }
         self.vault.as_mut().unwrap().edit = None;
@@ -805,7 +884,7 @@ impl Room {
                     "Rename",
                     INK,
                     cx,
-                    move |v, w, cx| v.edit_file(Edit::Rename(rename.clone()), w, cx),
+                    move |v, w, cx| v.edit_file(Edit::Rename(rename.clone().into()), w, cx),
                 ))
                 .child(self.menu_line(
                     "file-move",
@@ -813,7 +892,7 @@ impl Room {
                     "Move to another folder",
                     INK,
                     cx,
-                    move |v, w, cx| v.edit_file(Edit::Move(mov.clone()), w, cx),
+                    move |v, w, cx| v.edit_file(Edit::Move(vec![mov.clone()]), w, cx),
                 ));
             if self.can_remove(item) {
                 let id = id.to_owned();
@@ -832,6 +911,216 @@ impl Room {
             }
         }
         card
+    }
+    /// The chosen files that are still there, in their order on screen.
+    fn picked(&self) -> Vec<Item> {
+        let Some(view) = self.vault.as_ref().filter(|v| !v.picked.is_empty()) else {
+            return vec![];
+        };
+        view.page.as_ref().map_or_else(Vec::new, |p| {
+            let chosen = p.items.iter().filter(|i| view.picked.contains(&i.id));
+            chosen.cloned().collect()
+        })
+    }
+    pub(super) fn pick_all(&mut self) {
+        if let Some(view) = self.vault.as_mut().filter(|v| v.edit.is_none())
+            && let Some(page) = &view.page
+        {
+            view.picked = page.items.iter().map(|i| i.id.clone()).collect()
+        }
+    }
+    fn save_picked(&mut self, cx: &mut Cx) {
+        let Some((tag, channel)) = self.tag().zip(self.vault_channel()) else {
+            return;
+        };
+        let name = channel.name.clone();
+        let files: Vec<_> = self
+            .picked()
+            .into_iter()
+            .filter(|i| !i.folder() && i.path.is_none() && safe_name(&i.name))
+            .filter(|i| !self.jobs.contains_key(&(tag, i.id.clone())))
+            .map(|i| i.id)
+            .collect();
+        if files.is_empty() {
+            return self.notify("These are already on this PC.", cx);
+        }
+        let Ok(dir) = download_folder(&name) else {
+            return self.notify("Couldn’t make a folder for them.", cx);
+        };
+        let all = files.iter().map(|id| json!({"id":id,"dir":dir})).collect();
+        self.vault_commands("save", all, cx);
+        if let Some(view) = &mut self.vault {
+            view.picked.clear()
+        }
+    }
+    fn remove_picked(&mut self, cx: &mut Cx) {
+        let all: Vec<_> = self.picked().into_iter().filter(|i| self.can_remove(i)).collect();
+        if all.is_empty() {
+            return self.notify("You can only remove what you added.", cx);
+        }
+        let all = all.into_iter().map(|i| json!({"id":i.id})).collect();
+        self.vault_commands("remove", all, cx);
+        if let Some(view) = &mut self.vault {
+            view.picked.clear()
+        }
+    }
+    /// What the files chosen together can do.
+    pub(super) fn picked_menu(&self, mut card: Div, cx: &mut Cx) -> Div {
+        let all = self.picked();
+        card = card.child(title(format!("{} selected", all.len()), 14.).px_3().py_1());
+        if all.iter().any(|i| !i.folder() && i.path.is_none()) {
+            card = card.child(self.menu_line(
+                "picked-save",
+                "download",
+                "Save to this PC",
+                INK,
+                cx,
+                |v, _, cx| v.save_picked(cx),
+            ))
+        }
+        if self.can_change() {
+            card = card.child(self.menu_line(
+                "picked-move",
+                "move",
+                "Move to another folder",
+                INK,
+                cx,
+                |v, w, cx| {
+                    let all = v.picked();
+                    v.edit_file(Edit::Move(all), w, cx)
+                },
+            ));
+            if all.iter().any(|i| self.can_remove(i)) {
+                card = card.child(self.menu_careful(
+                    "picked-remove",
+                    "trash",
+                    "Remove for everyone",
+                    "Remove all of them?",
+                    cx,
+                    |v, _, cx| v.remove_picked(cx),
+                ))
+            }
+        }
+        card
+    }
+    fn inside_list(&self, at: Point<Pixels>) -> Option<(f32, f32, Bounds<Pixels>)> {
+        let view = self.vault.as_ref()?;
+        let area = view.area.get()?;
+        let scrolled = view.scroll.0.borrow().base_handle.offset().y;
+        Some((
+            f32::from(at.x - area.left()),
+            f32::from(at.y - area.top() - scrolled),
+            area,
+        ))
+    }
+    fn start_lasso(&mut self, e: &MouseDownEvent) {
+        let Some((x, y, _)) = self.inside_list(e.position) else {
+            return;
+        };
+        let Some(view) = self.vault.as_mut().filter(|v| v.edit.is_none()) else {
+            return;
+        };
+        let keep = e.modifiers.control || e.modifiers.shift;
+        view.lasso = Some(Lasso {
+            from: (x, y),
+            to: (x, y),
+            before: if keep { view.picked.clone() } else { Default::default() },
+            moved: false,
+        })
+    }
+    fn stretch_lasso(&mut self, e: &MouseMoveEvent, cx: &mut Cx) {
+        if e.pressed_button != Some(MouseButton::Left) {
+            return self.drop_lasso(false, cx);
+        }
+        let Some((_, _, area)) = self.inside_list(e.position) else {
+            return;
+        };
+        // Past an edge the list moves along.
+        let over = f32::from(e.position.y - area.bottom()).max(0.)
+            - f32::from(area.top() - e.position.y).max(0.);
+        if over != 0.
+            && let Some(view) = self.vault.as_ref().filter(|v| v.lasso.as_ref().is_some_and(|l| l.moved))
+        {
+            let handle = view.scroll.0.borrow().base_handle.clone();
+            let (at, most) = (handle.offset(), handle.max_offset());
+            let y = (at.y - px(over.clamp(-28., 28.))).clamp(-most.y, px(0.));
+            handle.set_offset(point(at.x, y))
+        }
+        let Some((x, y, area)) = self.inside_list(e.position) else {
+            return;
+        };
+        let Some(view) = &mut self.vault else { return };
+        let (Some(lasso), Some(page)) = (&mut view.lasso, &view.page) else {
+            return;
+        };
+        lasso.to = (x, y);
+        if !lasso.moved && (x - lasso.from.0).hypot(y - lasso.from.1) < 6. {
+            return;
+        }
+        lasso.moved = true;
+        let width = f32::from(area.size.width);
+        let inside = caught(lasso.from, lasso.to, width, view.grid, page.items.len());
+        view.picked = lasso.before.clone();
+        view.picked.extend(inside.into_iter().map(|i| page.items[i].id.clone()));
+        cx.notify()
+    }
+    /// A click next to everything lets go of what was chosen.
+    fn drop_lasso(&mut self, click: bool, cx: &mut Cx) {
+        if let Some(view) = &mut self.vault
+            && let Some(lasso) = view.lasso.take()
+        {
+            if click && !lasso.moved && lasso.before.is_empty() {
+                view.picked.clear()
+            }
+            cx.notify()
+        }
+    }
+    fn lasso_box(&self, cx: &mut Cx) -> Option<Div> {
+        let view = self.vault.as_ref()?;
+        let lasso = view.lasso.as_ref()?;
+        let room = cx.entity();
+        let up = room.clone();
+        let watch = canvas(
+            |_, _, _| {},
+            move |_, _, w, _| {
+                let room = room.clone();
+                w.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                    if phase.bubble() {
+                        room.update(cx, |v, cx| v.stretch_lasso(e, cx))
+                    }
+                });
+                w.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase.bubble() {
+                        let room = up.clone();
+                        // The click on a file looks at the box first.
+                        cx.defer(move |cx| room.update(cx, |v, cx| v.drop_lasso(true, cx)))
+                    }
+                });
+            },
+        );
+        let scrolled = f32::from(view.scroll.0.borrow().base_handle.offset().y);
+        let (a, b) = (lasso.from, lasso.to);
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .child(watch.absolute().inset_0().size_full())
+                .when(lasso.moved, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(px(a.0.min(b.0)))
+                            .top(px(a.1.min(b.1) + scrolled))
+                            .w(px((a.0 - b.0).abs()))
+                            .h(px((a.1 - b.1).abs()))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(rgb(ACCENT))
+                            .bg(rgb(ACCENT).opacity(0.14)),
+                    )
+                }),
+        )
     }
     /// The open folder as an item of its own. None at the top of the vault.
     fn inside(&self) -> Option<Item> {
@@ -921,7 +1210,7 @@ impl Room {
             "Rename this folder",
             INK,
             cx,
-            move |v, w, cx| v.edit_file(Edit::Rename(rename.clone()), w, cx),
+            move |v, w, cx| v.edit_file(Edit::Rename(rename.clone().into()), w, cx),
         ));
         if self.can_remove(&here) {
             card = card.child(self.menu_careful(
@@ -999,9 +1288,13 @@ impl Room {
         let mut tools = row().gap_2().flex_none().h(px(50.));
         if let Some(edit) = &view.edit {
             let (sym, label) = match edit {
-                Edit::Move(i) => {
+                Edit::Move(all) => {
+                    let what = match &all[..] {
+                        [one] => format!("Move {}", one.name),
+                        all => format!("Move {} items", all.len()),
+                    };
                     tools = tools.child(
-                        text(format!("Move {}", i.name), 14., INK)
+                        text(what, 14., INK)
                             .flex_1()
                             .min_w_0()
                             .truncate(),
@@ -1033,6 +1326,50 @@ impl Room {
                     "cancel-file",
                     "close",
                     "Cancel",
+                    34.,
+                    (PANEL, INK),
+                    cx,
+                    |v, w, cx| v.cancel_vault(w, cx),
+                ));
+        }
+        let picked = self.picked();
+        if !picked.is_empty() {
+            let small = view.width < 520;
+            let word = |s: &'static str| if small { "" } else { s };
+            let count = picked.len();
+            let fresh = picked.iter().any(|i| !i.folder() && i.path.is_none());
+            return tools
+                .child(title(format!("{count} selected"), 14.5).flex_1().min_w_0().truncate())
+                .when(fresh, |d| {
+                    d.child(
+                        button("bar-save", "download", word("Save"), RAISED, cx, |v, _, cx| {
+                            v.save_picked(cx)
+                        })
+                        .tooltip(tip("Save to this PC")),
+                    )
+                })
+                .when(self.can_change(), |d| {
+                    d.child(
+                        button("bar-move", "move", word("Move"), RAISED, cx, |v, w, cx| {
+                            let all = v.picked();
+                            v.edit_file(Edit::Move(all), w, cx)
+                        })
+                        .tooltip(tip("Move to another folder")),
+                    )
+                })
+                .when(picked.iter().any(|i| self.can_remove(i)), |d| {
+                    d.child(self.careful(
+                        "bar-remove".into(),
+                        "Remove",
+                        "Remove for everyone?",
+                        cx,
+                        |v, _, cx| v.remove_picked(cx),
+                    ))
+                })
+                .child(round(
+                    "bar-clear",
+                    "close",
+                    "Let go",
                     34.,
                     (PANEL, INK),
                     cx,
@@ -1210,7 +1547,9 @@ impl Room {
         let id = item.id.clone();
         let other = id.clone();
         let moving = view.moving();
-        let disabled = moving.is_some_and(|m| !folder || m.id == id);
+        let disabled = moving.is_some_and(|m| !folder || m.iter().any(|m| m.id == id));
+        let chosen = view.picked.contains(&id);
+        let busy = view.lasso.as_ref().is_some_and(|l| l.moved);
         let mut tile = if grid { col() } else { row() };
         tile = tile
             .flex_1()
@@ -1220,7 +1559,27 @@ impl Room {
             .gap_2()
             .rounded(px(13.))
             .bg(rgb(PANEL))
-            .child(art);
+            .border_1()
+            .border_color(rgb(PANEL))
+            .when(chosen, |d| {
+                d.relative()
+                    .border_color(rgb(ACCENT))
+                    .bg(rgb(ACCENT).opacity(0.13))
+            })
+            .child(art)
+            .when(chosen, |d| {
+                d.child(
+                    row()
+                        .absolute()
+                        .top(px(5.))
+                        .left(px(5.))
+                        .size(px(21.))
+                        .justify_center()
+                        .rounded_full()
+                        .bg(rgb(ACCENT))
+                        .child(icon("check", 14., DARK)),
+                )
+            });
         if grid {
             info = info.child(status);
             tile = tile.child(info)
@@ -1228,7 +1587,7 @@ impl Room {
             tile = tile.child(info).child(status)
         }
         // The name would cover the menu or the picture that a click opens.
-        let covered = self.menu.is_some() || self.playing.is_some();
+        let covered = self.menu.is_some() || self.playing.is_some() || busy;
         let tile = tile
             .id(("vault-file", index))
             .when(!covered, |d| d.tooltip(tip(item.name.clone())));
@@ -1236,9 +1595,27 @@ impl Room {
             return tile.opacity(0.45);
         }
         tile.cursor_pointer()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .hover(|d| d.bg(rgb(RAISED)))
+            .when(!chosen && !busy, |d| d.hover(|d| d.bg(rgb(RAISED))))
             .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
+                let keys = e.modifiers();
+                let Some(view) = &mut v.vault else { return };
+                if view.lasso.as_ref().is_some_and(|l| l.moved) {
+                    return;
+                }
+                if view.edit.is_none() && (keys.control || keys.shift) {
+                    if keys.shift {
+                        let (a, b) = (view.anchor.min(index), view.anchor.max(index));
+                        let page = view.page.as_ref().map_or(&[][..], |p| &p.items);
+                        let more = page.iter().skip(a).take(b - a + 1).map(|i| i.id.clone());
+                        view.picked.extend(more)
+                    } else if !view.picked.remove(&id) {
+                        view.picked.insert(id.clone());
+                    }
+                    view.anchor = index;
+                    return cx.notify();
+                }
+                view.anchor = index;
+                view.picked.clear();
                 if folder {
                     v.browse(Some(id.clone()), String::new(), cx)
                 } else {
@@ -1250,18 +1627,20 @@ impl Room {
                     MouseButton::Right,
                     cx.listener(move |v, e: &MouseDownEvent, w, cx| {
                         cx.stop_propagation();
-                        v.open_items(menus::Items::File(other.clone()), e.position, w, cx)
+                        let many = chosen && v.picked().len() > 1;
+                        let what = if many {
+                            menus::Items::Picked
+                        } else {
+                            menus::Items::File(other.clone())
+                        };
+                        v.open_items(what, e.position, w, cx)
                     }),
                 )
             })
     }
     fn vault_list(&self, tag: Tag, view: &View, count: usize, cx: &mut Cx) -> AnyElement {
-        let cols = if view.grid {
-            (view.width / 204).clamp(1, 12)
-        } else {
-            1
-        };
-        let height = if view.grid { 204. } else { 72. };
+        let width = view.area.get().map_or(view.width as f32 - 24., |a| a.size.width.into());
+        let (cols, height) = grid_of(view.grid, width);
         let room = cx.entity();
         let round = view.round;
         // Layout measures a sample before it requests the actual visible rows.
@@ -1318,6 +1697,7 @@ impl Room {
             .gap_2()
             .flex_none()
             .child(self.crumb_bar(view, name, cx));
+        let people = self.people_toggle(cx);
         for (grid, sym, label) in [(true, "grid", "Grid view"), (false, "list", "List view")] {
             let style = if grid == view.grid {
                 (RAISED, SAND)
@@ -1330,6 +1710,7 @@ impl Room {
                 }
             }));
         }
+        header = header.child(people);
         let room = cx.entity();
         let width = view.width;
         let mut body = col()
@@ -1383,16 +1764,33 @@ impl Room {
         let page = view.page.as_ref();
         let count = page.map_or(0, |p| p.items.len());
         let space = col().flex_1().min_h_0().w_full();
-        let space = [MouseButton::Left, MouseButton::Right]
-            .into_iter()
-            .fold(space, |d, b| {
-                d.on_mouse_down(
-                    b,
-                    cx.listener(|v, e: &MouseDownEvent, w, cx| v.open_space(e.position, w, cx)),
-                )
-            });
+        let space = space
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|v, e: &MouseDownEvent, w, cx| v.open_space(e.position, w, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|v, e: &MouseDownEvent, w, cx| {
+                    v.neutral.focus(w, cx);
+                    v.start_lasso(e);
+                    cx.notify()
+                }),
+            );
         if count > 0 {
-            body = body.child(space.child(self.vault_list(tag, view, count, cx)));
+            let area = view.area.clone();
+            body = body.child(
+                space
+                    .relative()
+                    .child(
+                        canvas(move |b, _, _| area.set(Some(b)), |_, _, _, _| {})
+                            .absolute()
+                            .inset_0()
+                            .size_full(),
+                    )
+                    .child(self.vault_list(tag, view, count, cx))
+                    .children(self.lasso_box(cx)),
+            );
         } else {
             let label = if view.error {
                 "Couldn’t load these files."
@@ -1417,17 +1815,12 @@ impl Room {
             );
         }
         // A full list leaves little empty space, so the strip below it counts too.
-        let mut footer = [MouseButton::Left, MouseButton::Right].into_iter().fold(
-            row().flex_none().gap_2().h(px(34.)),
-            |d, b| {
-                d.when(!view.error, |d| {
-                    d.on_mouse_down(
-                        b,
-                        cx.listener(|v, e: &MouseDownEvent, w, cx| v.open_space(e.position, w, cx)),
-                    )
-                })
-            },
-        );
+        let mut footer = row().flex_none().gap_2().h(px(34.)).when(!view.error, |d| {
+            d.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|v, e: &MouseDownEvent, w, cx| v.open_space(e.position, w, cx)),
+            )
+        });
         if let Some(total) = self.vaults.totals.get(&(tag, view.id.clone())) {
             let unit = if total.items == 1 { "item" } else { "items" };
             footer = footer.child(
@@ -1461,6 +1854,18 @@ impl Room {
     }
 }
 
+#[cfg(test)]
+#[core::prelude::v1::test]
+fn a_box_catches_what_it_touches() {
+    // Three columns of 200 with gaps of 8 in a grid.
+    let w = 616.;
+    assert_eq!(caught((210., 10.), (620., 100.), w, true, 7), [1, 2]);
+    assert_eq!(caught((620., 300.), (0., 0.), w, true, 7), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(caught((201., 0.), (207., 900.), w, true, 7), [0usize; 0]);
+    assert_eq!(caught((5., -50.), (9., 190.), w, true, 7), [0]);
+    assert_eq!(caught((5., 410.), (600., 9000.), w, true, 7), [6]);
+    assert_eq!(caught((5., 70.), (600., 150.), w, false, 3), [1, 2]);
+}
 fn progress(done: u64, size: u64) -> f32 {
     done.min(size) as f32 / size.max(1) as f32
 }

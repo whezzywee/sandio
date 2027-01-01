@@ -1,6 +1,6 @@
 use super::*;
 
-fn label(role: &str) -> &'static str {
+pub(super) fn label(role: &str) -> &'static str {
     match role {
         "owner" => "Owner",
         "admin" => "Admin",
@@ -25,7 +25,7 @@ impl Room {
             .map(|m| label(&m.role))
             .filter(|r| *r != "Member")
     }
-    fn target(&self) -> Option<&peer::Member> {
+    pub(super) fn target(&self) -> Option<&peer::Member> {
         let key = self.person_key.as_ref()?;
         self.open()?.members.iter().find(|m| m.key == *key)
     }
@@ -69,15 +69,22 @@ impl Room {
     pub(super) fn open_person(
         &mut self,
         id: PeerId,
+        manage: bool,
         at: Point<Pixels>,
         w: &mut Window,
         cx: &mut Cx,
     ) {
         self.selected = Some(id);
         self.person_key = self.by_id(id).map(|m| m.key.clone());
-        self.open_items(menus::Items::Person(id), at, w, cx)
+        self.open_items(menus::Items::Person(id, manage), at, w, cx)
     }
-    pub(super) fn person_menu(&self, id: PeerId, mut card: Div, cx: &mut Cx) -> Div {
+    pub(super) fn person_menu(
+        &self,
+        id: PeerId,
+        manage: bool,
+        mut card: Div,
+        cx: &mut Cx,
+    ) -> Div {
         let member = self.target();
         let live = self.members.get(&id).filter(|_| !self.apart());
         let here = live.is_some() || member.is_some_and(|m| self.reachable(m));
@@ -131,6 +138,26 @@ impl Room {
                 move |v, w, cx| v.call(Some(id), w, cx),
             ));
         }
+        if member.is_some() && self.open().is_some() {
+            card = card.child(self.menu_line(
+                "person-mention",
+                "at",
+                "Mention",
+                INK,
+                cx,
+                move |v, w, cx| v.mention(id, w, cx),
+            ));
+        }
+        if member.is_some() {
+            card = card.child(self.menu_line(
+                "person-rename",
+                "pencil",
+                "Rename for yourself",
+                INK,
+                cx,
+                |v, w, cx| v.rename_person(w, cx),
+            ));
+        }
         card = card.child(self.menu_line(
             "person-profile",
             "users",
@@ -139,8 +166,33 @@ impl Room {
             cx,
             move |v, w, cx| v.show_person(Some(id), w, cx),
         ));
-        let Some(member) = member else { return card };
+        // Ranks, roles and removing belong to the people list.
+        let Some(member) = member.filter(|_| manage) else {
+            return card;
+        };
         let (mine, theirs) = (self.level(), rank(&member.role));
+        if mine >= 3 {
+            let roles = self.role_lines(&member.key, cx);
+            card = card
+                .child(Self::rule())
+                .when(!roles.is_empty(), |d| {
+                    d.child(
+                        col()
+                            .id("give-roles")
+                            .max_h(px(176.))
+                            .overflow_y_scroll()
+                            .children(roles),
+                    )
+                })
+                .child(self.menu_line(
+                    "person-roles",
+                    "tag",
+                    "Make and change roles",
+                    INK,
+                    cx,
+                    Self::open_roles,
+                ));
+        }
         if mine < 2 || mine <= theirs {
             return card;
         }
@@ -150,39 +202,20 @@ impl Room {
                 .into_iter()
                 .filter(|r| rank(r) < mine)
                 .collect();
-            for (i, r) in open.into_iter().enumerate() {
-                let now = r == member.role;
-                card = card.child(
-                    row()
-                        .id(("person-role", i))
-                        .h(px(34.))
-                        .px_3()
-                        .gap_3()
-                        .rounded(px(11.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(RAISED)))
-                        .child(
-                            row()
-                                .size(px(17.))
-                                .flex_none()
-                                .justify_center()
-                                .rounded_full()
-                                .border_1()
-                                .border_color(rgb(if now { ACCENT } else { GRAY }))
-                                .when(now, |d| {
-                                    d.child(div().size(px(9.)).rounded_full().bg(rgb(ACCENT)))
-                                }),
-                        )
-                        .child(text(label(r), 14., if now { INK } else { GRAY }))
-                        .on_click(cx.listener(move |v, _, _, cx| {
-                            if !now {
-                                v.act(|m, tag, key| m.set_role(tag, key, r), cx);
-                            }
-                            cx.stop_propagation();
-                            cx.notify()
-                        })),
-                );
-            }
+            let words: Vec<_> = open.iter().map(|r| ("", label(r))).collect();
+            let now = open.iter().position(|r| *r == member.role).unwrap_or(0);
+            card = card.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(segments("person-role", &words, now, cx, move |v, i, _, cx| {
+                        if i != now {
+                            let role = open[i];
+                            v.act(|m, tag, key| m.set_role(tag, key, role), cx);
+                        }
+                    })),
+            );
             card = card.child(Self::rule());
         }
         if mine == 4 {
@@ -356,7 +389,7 @@ impl Room {
             return col()
                 .gap_3()
                 .child(text(
-                    "You own this room. Click someone in the people list and choose Make owner, then you can leave.",
+                    "You own this room. Right-click someone in the people list and choose Make owner, then you can leave.",
                     14.,
                     GRAY,
                 ))

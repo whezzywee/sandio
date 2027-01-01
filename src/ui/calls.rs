@@ -245,6 +245,9 @@ impl Room {
                     v.side_chat = !v.side_chat;
                     v.unread = 0;
                     if v.side_chat {
+                        if v.channel.is_none() {
+                            v.first_text(w, cx)
+                        }
                         v.scroll.scroll_to_bottom();
                         v.composer.focus_handle(cx).focus(w, cx)
                     }
@@ -344,26 +347,50 @@ impl Room {
                         cx.notify()
                     })),
             )
-            .child(
+            .child({
+                let muted = self.muted || self.deaf;
+                let off = (MUTED, ROSE);
+                let plain = (RAISED, INK);
+                let cell = |b: Stateful<Div>| b.flex_1().w_auto().rounded(px(11.));
                 row()
                     .gap(px(6.))
-                    .child(
-                        button("dock-share", "screen", "Share", RAISED, cx, |v, w, cx| {
-                            v.show(Panel::Share, w, cx)
-                        })
-                        .flex_1()
-                        .min_w_0()
-                        .px_2()
-                        .h(px(34.)),
-                    )
-                    .child(
-                        button("hangup", "hangup", "Leave", RED, cx, Self::toggle_voice)
-                            .flex_1()
-                            .min_w_0()
-                            .px_2()
-                            .h(px(34.)),
-                    ),
-            )
+                    .child(cell(round(
+                        "dock-mic",
+                        if muted { "mute" } else { "mic" },
+                        if muted { "Unmute" } else { "Mute" },
+                        34.,
+                        if muted { off } else { plain },
+                        cx,
+                        Self::toggle_mic,
+                    )))
+                    .child(cell(round(
+                        "dock-deaf",
+                        if self.deaf { "deaf" } else { "headphones" },
+                        if self.deaf { "Hear others again" } else { "Stop hearing others" },
+                        34.,
+                        if self.deaf { off } else { plain },
+                        cx,
+                        Self::deafen,
+                    )))
+                    .child(cell(round(
+                        "dock-share",
+                        "screen",
+                        "Share your screen",
+                        34.,
+                        plain,
+                        cx,
+                        |v, w, cx| v.show(Panel::Share, w, cx),
+                    )))
+                    .child(cell(round(
+                        "hangup",
+                        "hangup",
+                        "Leave",
+                        34.,
+                        (RED, 0xffffff),
+                        cx,
+                        Self::toggle_voice,
+                    )))
+            })
     }
     /// The small arrow on the microphone that opens the list of devices.
     fn devices_arrow(&self, id: &'static str, cx: &mut Cx) -> Stateful<Div> {
@@ -630,13 +657,14 @@ impl Room {
             })
             .when(id.is_some(), |d| {
                 d.cursor_pointer()
-                    .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
-                        v.open_person(id.unwrap(), e.position(), w, cx)
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.show_person(id, w, cx);
+                        cx.notify()
                     }))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |v, e: &MouseDownEvent, w, cx| {
-                            v.open_person(id.unwrap(), e.position, w, cx)
+                            v.open_person(id.unwrap(), false, e.position, w, cx)
                         }),
                     )
             });
@@ -784,6 +812,8 @@ impl Room {
             .voice_choice()
             .map(|c| (c.name.clone(), self.in_voice(&c.id)));
         let (name, count) = voice.unwrap_or(("Voice".into(), 1));
+        let channel = self.voice_choice().map(|c| c.id.clone());
+        let words = channel.as_ref().and_then(|c| self.voice_status(c)).cloned();
         row()
             .h(px(58.))
             .flex_none()
@@ -804,7 +834,37 @@ impl Room {
                 ),
                 13.,
                 GRAY,
-            ))
+            ).flex_none())
+            .when_some(channel, |d, channel| {
+                let set = words.is_some();
+                d.child(
+                    row()
+                        .id("stage-status")
+                        .min_w_0()
+                        .h(px(30.))
+                        .px_3()
+                        .gap(px(6.))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .when(set, |d| d.bg(rgb(PANEL)))
+                        .hover(|s| s.bg(rgb(RAISED)))
+                        .tooltip(tip("What is this channel up to?"))
+                        .child(icon("pencil", 13., GRAY))
+                        .child(
+                            text(
+                                words.unwrap_or_else(|| "Set a status".into()),
+                                13.,
+                                if set { SAND } else { GRAY },
+                            )
+                            .min_w_0()
+                            .truncate(),
+                        )
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            v.edit_status(Some(channel.clone()), w, cx);
+                            cx.notify()
+                        })),
+                )
+            })
             .child(div().flex_1())
             .when(
                 self.outgoing.is_empty() && self.members.values().any(|m| self.callable(m)),
@@ -830,15 +890,107 @@ impl Room {
                 Self::pop_out,
             ))
             .child(self.chat_button(cx))
-            .child(round(
-                "stage-min",
-                "shrink",
-                "Keep talking, go to chat",
-                36.,
-                (PANEL, INK),
-                cx,
-                Self::chat,
-            ))
+            .child(self.full_button(cx))
+    }
+    /// Fills the whole screen with the call or the stream, and goes back again.
+    pub(super) fn full_button(&self, cx: &mut Cx) -> Stateful<Div> {
+        round(
+            "stage-full",
+            if self.expanded { "shrink" } else { "expand" },
+            if self.expanded { "Leave full screen" } else { "Full screen" },
+            36.,
+            if self.expanded { (RAISED, SAND) } else { (PANEL, INK) },
+            cx,
+            |v, _, _| {
+                v.expanded = !v.expanded;
+                if v.expanded {
+                    v.side_chat = false
+                }
+            },
+        )
+    }
+    /// The name on top of the chat next to a call. It opens the other channels.
+    pub(super) fn chat_picker(&self, cx: &mut Cx) -> Stateful<Div> {
+        let name = self.text_channel().map_or("Chat", |c| &c.name).to_owned();
+        let other = self.open().is_some_and(|r| {
+            let here = self.channel.as_ref().map(|(_, id)| id);
+            let mut all = r.channels.iter().filter(|c| c.kind == "text" && Some(&c.id) != here);
+            all.any(|c| {
+                let key = self.tag().map(|t| (t, c.id.clone()));
+                key.and_then(|k| self.feeds.get(&k)).is_some_and(|f| f.unread)
+            })
+        });
+        row()
+            .id("pick-chat")
+            .min_w_0()
+            .gap(px(7.))
+            .px_2()
+            .h(px(36.))
+            .rounded(px(11.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(RAISED)))
+            .tooltip(tip("Choose a channel"))
+            .child(icon("hash", 18., GRAY))
+            .child(title(name, 15.).min_w_0().truncate())
+            .child(icon("chevron", 15., GRAY))
+            .when(other, |d| d.child(dot(ACCENT)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|v, e: &ClickEvent, w, cx| {
+                v.open_items(menus::Items::Chats, e.position(), w, cx)
+            }))
+    }
+    pub(super) fn chats_menu(&self, mut card: Div, cx: &mut Cx) -> Div {
+        let mut list = col().id("chats").max_h(px(360.)).overflow_y_scroll();
+        let all = self.open().map_or(&[][..], |r| &r.channels);
+        for (i, c) in all.iter().filter(|c| c.kind == "text").enumerate() {
+            let here = self.channel.as_ref().is_some_and(|(_, id)| *id == c.id);
+            let key = self.tag().map(|t| (t, c.id.clone()));
+            let unread = key.and_then(|k| self.feeds.get(&k)).is_some_and(|f| f.unread);
+            let id = c.id.clone();
+            list = list.child(
+                row()
+                    .id(("chat-choice", i))
+                    .h(px(38.))
+                    .px_3()
+                    .gap_3()
+                    .rounded(px(11.))
+                    .cursor_pointer()
+                    .when(here, |d| d.bg(rgb(RAISED)))
+                    .hover(|s| s.bg(rgb(RAISED)))
+                    .child(icon("hash", 16., if here { SAND } else { GRAY }))
+                    .child(
+                        text(c.name.clone(), 14., if here || unread { INK } else { GRAY })
+                            .when(unread, |d| d.font_weight(FontWeight::SEMIBOLD))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .when(unread, |d| d.child(dot(ACCENT)))
+                    .when(here, |d| d.child(icon("check", 15., SAND)))
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.dismiss_menu(w, cx);
+                        v.select_text(Some(id.clone()), w, cx);
+                        v.composer.focus_handle(cx).focus(w, cx);
+                        cx.stop_propagation();
+                        cx.notify()
+                    })),
+            );
+        }
+        card = card.child(list);
+        card
+    }
+    /// A voice channel's status goes when the last person does.
+    pub(super) fn clear_voice_status(&mut self, channel: &str) {
+        let Some(tag) = self.mesh.tag() else { return };
+        let set = self
+            .extras
+            .get(&tag)
+            .is_some_and(|e| e.voice.contains_key(channel));
+        if set && !self.voices.values().any(|v| v == channel) {
+            let _ = self
+                .mesh
+                .extra(tag, &format!("voice:{channel}"), "".into());
+        }
     }
     fn slider_change(&mut self, i: usize, t: f32, cx: &mut Cx) {
         let t = t.clamp(0., 1.);

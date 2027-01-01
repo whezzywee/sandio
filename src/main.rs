@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod accounts;
 mod attachment;
 mod backup;
 mod banner;
@@ -7,6 +8,7 @@ mod icons;
 mod input;
 mod lan;
 mod media;
+mod markup;
 mod mesh;
 pub mod peer;
 pub use mesh::Mesh;
@@ -31,6 +33,8 @@ use std::{net::SocketAddrV4, path::PathBuf, time::Instant};
 /// `--home <dir>` keeps a separate identity and settings, `--port <n>` moves
 /// discovery, and `--connect <ip:port>` dials a copy directly.
 pub struct Args {
+    /// Where all accounts of this PC are. `home` is the folder of the open one.
+    pub root: PathBuf,
     pub home: PathBuf,
     pub port: u16,
     pub connect: Option<SocketAddrV4>,
@@ -38,6 +42,7 @@ pub struct Args {
 }
 fn args() -> Args {
     let mut a = Args {
+        root: PathBuf::new(),
         home: directories::BaseDirs::new()
             .expect("Windows user profile")
             .data_local_dir()
@@ -71,8 +76,14 @@ fn main() {
             );
         });
     }));
-    let args = args();
-    if let Err(e) = trust::finish_sign_out(&args.home).and_then(|_| backup::finish(&args.home)) {
+    let mut args = args();
+    args.root = args.home.clone();
+    let opened = accounts::open(&args.root).and_then(|home| {
+        args.home = home;
+        trust::finish_sign_out(&args.home)?;
+        backup::finish(&args.home)
+    });
+    if let Err(e) = opened {
         trust::startup_error(e)
     }
     let bench = args.bench;

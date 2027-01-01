@@ -19,7 +19,9 @@ impl Room {
         }
         self.community()
             .and_then(|r| r.members.iter().find(|m| m.key == line.data.author))
-            .map_or(&line.data.name, |m| &m.name)
+            .map(|m| &m.name)
+            .or_else(|| self.config.names.get(&line.data.author))
+            .unwrap_or(&line.data.name)
             .clone()
     }
     /// The engine enforces this too. Here it only decides which buttons show.
@@ -228,8 +230,25 @@ impl Room {
                 GRAY,
             ))
     }
+    /// What people in this room are called in a mention, and whether that is this person.
+    fn mentionable(&self) -> Vec<(String, bool)> {
+        let me = self.mesh.person();
+        let members = self.community().map_or(&[][..], |r| &r.members);
+        members
+            .iter()
+            .map(|m| {
+                let own = m.key == me;
+                let name = if own {
+                    &self.config.name
+                } else {
+                    self.real.get(&m.key).unwrap_or(&m.name)
+                };
+                (name.clone(), own)
+            })
+            .collect()
+    }
     /// Text with links that open in the browser. A few emoji alone are shown large.
-    fn body(&self, line: &Message) -> AnyElement {
+    fn body(&self, line: &Message, cx: &mut Cx) -> AnyElement {
         let body = &line.data.body;
         let short = body.chars().count() <= 8
             && body.chars().all(|c| {
@@ -237,18 +256,27 @@ impl Room {
                     || matches!(c as u32, 0x200d | 0x2600..=0x27bf | 0xfe0f | 0x1f000..=0x1faff)
             });
         let color = if line.delivery.is_some() { GRAY } else { INK };
-        if let Some(page) = self.with_emojis(line.seq, body, color) {
+        if let Some(page) = self.with_emojis(line.seq, body, color, cx) {
             return page.into_any_element();
         }
         let links = links(body);
         let base = div()
-            .text_size(px(if short { 38. } else { 15. }))
+            .text_size(px(if short { 54. } else { 15. }))
             .text_color(rgb(color))
-            .line_height(px(if short { 48. } else { 22. }))
+            .line_height(px(if short { 68. } else { 22. }))
             .min_w_0();
-        if links.is_empty() {
+        let named = mentions(body, &self.mentionable());
+        if links.is_empty() && named.is_empty() {
             return base.child(body.clone()).into_any_element();
         }
+        let call = |own: bool| HighlightStyle {
+            color: Some(rgb(if own { DARK } else { SAND }).into()),
+            background_color: Some(
+                rgb(ACCENT).opacity(if own { 0.95 } else { 0.16 }).into(),
+            ),
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..Default::default()
+        };
         let style = HighlightStyle {
             color: Some(rgb(SAND).into()),
             underline: Some(UnderlineStyle {
@@ -262,7 +290,16 @@ impl Room {
             InteractiveText::new(
                 ("links", line.seq),
                 StyledText::new(body.clone())
-                    .with_highlights(links.iter().map(|r| (r.clone(), style))),
+                    .with_highlights({
+                        let mut all: Vec<_> = links.iter().map(|r| (r.clone(), style)).collect();
+                        let apart = |r: &std::ops::Range<usize>| {
+                            links.iter().all(|l| l.end <= r.start || r.end <= l.start)
+                        };
+                        let named = named.into_iter().filter(|(r, _)| apart(r));
+                        all.extend(named.map(|(r, own)| (r, call(own))));
+                        all.sort_by_key(|(r, _)| r.start);
+                        all
+                    }),
             )
             .on_click(links, move |i, _, cx| {
                 cx.open_url(&urls[i]);
@@ -333,6 +370,7 @@ impl Room {
                     cx.notify()
                 }
             }));
+        let people = self.mentionable();
         let mut day = None;
         let mut above: Option<&Message> = None;
         for (i, line) in self.lines().iter().enumerate() {
@@ -422,6 +460,10 @@ impl Room {
                     }))
                     .into_any_element()
             };
+            let calls_me = !line.data.deleted
+                && line.author.is_some()
+                && line.data.body.contains('@')
+                && mentions(&line.data.body, &people).iter().any(|(_, own)| *own);
             let chosen = matches!(
                 self.menu.as_ref().and_then(|m| m.items.as_ref()),
                 Some(menus::Items::Message(s)) if *s == seq
@@ -432,6 +474,11 @@ impl Room {
                 .relative()
                 .rounded(px(12.))
                 .hover(|s| s.bg(rgba(0xffffff07)))
+                .when(calls_me, |d| {
+                    d.bg(rgb(ACCENT).opacity(0.09))
+                        .border_l_2()
+                        .border_color(rgb(ACCENT))
+                })
                 .when(chosen, |d| d.bg(rgba(0xffffff0d)))
                 .when(!line.data.deleted, |d| {
                     d.on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
@@ -459,14 +506,14 @@ impl Room {
                                 row()
                                     .gap_2()
                                     .h(px(20.))
-                                    .child(title(name, 14.5).min_w_0().truncate())
+                                    .child(self.named(format!("line-{seq}"), Some(&line.data.author), name, 14.5))
                                     .child(text(clock, 12., GRAY)),
                             )
                         })
                         .when(line.data.deleted, |d| {
                             d.child(text("Message deleted", 14., GRAY).italic())
                         })
-                        .when(!line.data.body.is_empty(), |d| d.child(self.body(line)))
+                        .when(!line.data.body.is_empty(), |d| d.child(self.body(line, cx)))
                         .when_some(line.media.as_ref(), |d, media| {
                             d.child(self.media_card(line, media, cx))
                         })
@@ -565,6 +612,26 @@ impl Room {
     }
 }
 
+/// Every @name in a message. The longest name that fits wins.
+fn mentions(body: &str, names: &[(String, bool)]) -> Vec<(std::ops::Range<usize>, bool)> {
+    let mut found = vec![];
+    let mut from = 0;
+    while let Some(i) = body[from..].find('@').map(|i| from + i) {
+        let rest = &body[i + 1..];
+        let whole = |n: &str| {
+            !n.is_empty()
+                && rest.starts_with(n)
+                && !rest[n.len()..].starts_with(|c: char| c.is_alphanumeric())
+        };
+        let best = names.iter().filter(|(n, _)| whole(n)).max_by_key(|(n, own)| (n.len(), *own));
+        from = i + 1;
+        if let Some((name, own)) = best {
+            from += name.len();
+            found.push((i..from, *own))
+        }
+    }
+    found
+}
 /// Web addresses in a message, as ranges of its text.
 pub(super) fn links(body: &str) -> Vec<std::ops::Range<usize>> {
     let mut found = vec![];
@@ -586,6 +653,15 @@ pub(super) fn links(body: &str) -> Vec<std::ops::Range<usize>> {
     found
 }
 
+#[cfg(test)]
+#[core::prelude::v1::test]
+fn finds_mentions_in_text() {
+    let names = [("Sam".to_owned(), true), ("Sam Lee".to_owned(), false), (String::new(), false)];
+    assert_eq!(
+        mentions("@Sam, ask @Sam Lee or @Samuel @", &names),
+        [(0..4, true), (10..18, false)]
+    );
+}
 #[cfg(test)]
 #[core::prelude::v1::test]
 fn finds_links_in_text() {

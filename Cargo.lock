@@ -4592,7 +4592,6 @@ dependencies = [
  "nnnoiseless",
  "rayon",
  "ring",
- "roxmltree",
  "serde",
  "serde_json",
  "snow",

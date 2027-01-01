@@ -568,10 +568,9 @@ impl Element for TextElement {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = if self.input.read(cx).code.is_some() {
-            px(171.)
-        } else {
-            window.line_height()
+        style.size.height = match &self.input.read(cx).code {
+            Some(code) => px(code.count() as f32 * editor::LH),
+            None => window.line_height(),
         }
         .into();
         (window.request_layout(style, [], cx), ())
@@ -775,14 +774,17 @@ impl Render for TextInput {
             .overflow_hidden()
             .line_height(px(22.))
             .text_size(px(14.5))
-            .when(self.code.is_some(), |d| {
-                d.font_family("Consolas")
+            .when_some(self.code.as_ref(), |d, code| {
+                d.when(!code.plain(), |d| d.font_family("Consolas"))
                     .on_key_down(cx.listener(Self::editor_keys))
                     .on_scroll(cx.listener(Self::scroll_code))
             })
             .child(
                 div()
-                    .h(px(if self.code.is_some() { 187. } else { 38. }))
+                    .h(px(self
+                        .code
+                        .as_ref()
+                        .map_or(38., |c| c.count() as f32 * editor::LH + 16.)))
                     .w_full()
                     .py(px(8.))
                     .child(TextElement { input: cx.entity() }),
@@ -841,6 +843,14 @@ pub fn code(cx: &mut App, text: &str) -> Entity<TextInput> {
     input.update(cx, |t, _| {
         t.code = Some(editor::Code::default());
         t.selected_range = 0..0;
+    });
+    input
+}
+/// Several lines of plain words.
+pub fn page(cx: &mut App, placeholder: &str, text: &str) -> Entity<TextInput> {
+    let input = new(cx, placeholder, text);
+    input.update(cx, |t, _| {
+        t.code = Some(editor::Code::prose());
     });
     input
 }

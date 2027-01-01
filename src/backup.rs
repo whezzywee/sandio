@@ -163,7 +163,7 @@ pub fn finish(dir: &Path) -> Result<()> {
     }
     if from.join(READY).try_exists()? {
         // Each one leaves the new folder when it is in place, so a second run skips it.
-        for name in ["communities", "looks", "emojis"] {
+        for name in ["communities", "looks", "emojis", "extras"] {
             if from.join(name).try_exists()? {
                 trust::remove_folder(&dir.join(name))?;
                 fs::rename(from.join(name), dir.join(name))?;

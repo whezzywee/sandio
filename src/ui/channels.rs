@@ -41,6 +41,10 @@ impl Room {
         self.voices.values().filter(|v| *v == channel).count()
             + usize::from(self.joined && self.voice.as_deref() == Some(channel))
     }
+    /// Whether this PC is in the call of this channel.
+    pub(super) fn in_this_voice(&self, channel: &str) -> bool {
+        self.joined && !self.apart() && self.voice.as_deref() == Some(channel)
+    }
     fn channel_head(&self, kind: Kind, cx: &mut Cx) -> Div {
         let room = self.level() >= 3 && self.open().is_some_and(|r| r.channels.len() < 50);
         row()
@@ -205,15 +209,32 @@ impl Room {
                             }
                         }),
                     )
-                    .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
-                        // The first click opens a channel. The next one shows what it can do.
-                        if here && (!voice || v.on_stage()) {
-                            v.open_items(menus::Items::Channel(menu.clone()), e.position(), w, cx);
-                            return;
-                        }
-                        v.open_channel(id.clone(), w, cx)
-                    }));
+                    .on_click(
+                        cx.listener(move |v, _, w, cx| v.open_channel(id.clone(), w, cx)),
+                    );
                 list = list.child(line);
+                if let Some(words) = self.voice_status(&c.id).filter(|_| {
+                    // Left over when the last person's PC just went away.
+                    voice && (self.in_this_voice(&c.id) || self.voices.values().any(|v| *v == c.id))
+                }) {
+                    let edit = c.id.clone();
+                    list = list.child(
+                        row()
+                            .id(("voice-status", i))
+                            .pl(px(34.))
+                            .pr_2()
+                            .pb(px(4.))
+                            .cursor_pointer()
+                            .tooltip(tip(words.clone()))
+                            .child(text(words.clone(), 12.5, SAND).min_w_0().truncate())
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                if v.in_this_voice(&edit) {
+                                    v.edit_status(Some(edit.clone()), w, cx);
+                                    cx.notify()
+                                }
+                            })),
+                    );
+                }
                 if voice {
                     list = list.child(self.voice_people(&c.id, cx));
                 }
@@ -286,6 +307,15 @@ impl Room {
             move |v, w, cx| v.open_channel(go.clone(), w, cx),
         ));
         if inside {
+            let about = c.id.clone();
+            card = card.child(self.menu_line(
+                "channel-status",
+                "pencil",
+                if self.voice_status(id).is_some() { "Change the status" } else { "Set a status" },
+                INK,
+                cx,
+                move |v, w, cx| v.edit_status(Some(about.clone()), w, cx),
+            ));
             card = card.child(self.menu_line(
                 "channel-leave",
                 "hangup",
@@ -408,18 +438,15 @@ impl Room {
                             .when(speaking, |d| d.child(equalizer(key)))
                             .when(muted, |d| d.child(icon("mute", 14., ROSE)))
                             .when(live, |d| d.child(chip("LIVE", ROSE)))
-                            .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
-                                match id {
-                                    Some(id) => v.open_person(id, e.position(), w, cx),
-                                    None => v.show_person(None, w, cx),
-                                }
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                v.show_person(id, w, cx);
                                 cx.notify()
                             }))
                             .when_some(id, |d, id| {
                                 d.on_mouse_down(
                                     MouseButton::Right,
                                     cx.listener(move |v, e: &MouseDownEvent, w, cx| {
-                                        v.open_person(id, e.position, w, cx)
+                                        v.open_person(id, false, e.position, w, cx)
                                     }),
                                 )
                             }),

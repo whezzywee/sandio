@@ -165,6 +165,8 @@ pub enum Event {
     Online(Tag, Vec<String>),
     Look(Tag, Look),
     Emojis(Tag, Vec<Emoji>),
+    /// Roles, statuses and what voice channels are about.
+    Extras(Tag, Extras),
     Vault(Tag, Vault),
     Job(Tag, Job),
     /// How many people can send a file right now, by its hash.
@@ -181,6 +183,25 @@ pub struct Emoji {
     pub name: String,
     pub by: String,
     pub file: PathBuf,
+}
+/// A role that the people of a room made up.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Role {
+    pub id: String,
+    pub name: String,
+    pub color: u32,
+    /// An emoji, or a small picture after "b64:".
+    pub icon: String,
+    pub at: u64,
+}
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Extras {
+    pub roles: Vec<Role>,
+    /// Role ids by person.
+    pub given: std::collections::BTreeMap<String, Vec<String>>,
+    /// What a voice channel is about, by its id.
+    pub voice: std::collections::BTreeMap<String, String>,
+    pub status: std::collections::BTreeMap<String, String>,
 }
 #[derive(Clone, Debug, Deserialize)]
 pub struct Vault {
@@ -618,6 +639,19 @@ impl Mesh {
         self.engine
             .send(json!({"c":"emoji.remove","room":hex(&tag),"name":name}))
     }
+    /// Sets one of a room's small extras, see peer/lib/extras.js.
+    pub fn extra(&self, tag: Tag, k: &str, v: Value) -> Result<u64> {
+        self.engine
+            .send(json!({"c":"extra","room":hex(&tag),"k":k,"v":v}))
+    }
+    /// What this person is up to, in every room.
+    pub fn set_status(&self, text: &str) -> Result<u64> {
+        self.engine.send(json!({"c":"status","text":text}))
+    }
+    /// Leaves every room for good before the account is erased. Answers when that is done.
+    pub fn leave_account(&self) -> Result<()> {
+        self.engine.ask(json!({"c":"account.leave"})).map(|_| ())
+    }
     /// One command to a vault. The answer comes back here, so ask from another thread.
     pub fn vault(&self, tag: Tag, command: &str, mut args: Value) -> Result<Value> {
         args["c"] = json!(format!("vault.{command}"));
@@ -1034,6 +1068,10 @@ impl Registry<'_> {
             Some("emojis") => {
                 let tag = decode(v["room"].as_str().context("Missing room")?)?;
                 Event::Emojis(tag, serde_json::from_value(v["list"].clone())?)
+            }
+            Some("extras") => {
+                let tag = decode(v["room"].as_str().context("Missing room")?)?;
+                Event::Extras(tag, serde_json::from_value(v)?)
             }
             Some("vault") => {
                 let tag = decode(v["room"].as_str().context("Missing room")?)?;

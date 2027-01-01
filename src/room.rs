@@ -203,6 +203,8 @@ pub struct Config {
     /// Size of the interface in percent. 0 follows the screen.
     pub scale: u16,
     pub panels: Panels,
+    /// What this person calls others, by their key. Nobody else sees it.
+    pub names: std::collections::BTreeMap<String, String>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -227,6 +229,7 @@ impl Default for Config {
             share_preview: true,
             scale: 0,
             panels: Default::default(),
+            names: Default::default(),
         }
     }
 }

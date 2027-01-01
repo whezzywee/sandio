@@ -118,7 +118,13 @@ impl Room {
             .child(self.cover(id, Some(&e.art), n * 0.1))
     }
     /// A message with this room's emojis in it. None without any.
-    pub(super) fn with_emojis(&self, seq: usize, body: &str, color: u32) -> Option<Div> {
+    pub(super) fn with_emojis(
+        &self,
+        seq: usize,
+        body: &str,
+        color: u32,
+        cx: &mut Cx,
+    ) -> Option<Div> {
         let all = self.emojis();
         if all.is_empty() || !body.contains(':') {
             return None;
@@ -138,7 +144,13 @@ impl Room {
                 .iter()
                 .flatten()
                 .all(|p| matches!(p, Piece::Emoji(_)) || *p == Piece::Word(" "));
-        let n = if alone { 52. } else { 24. };
+        // Alone they are stickers.
+        let n = match found {
+            1 if alone => 150.,
+            2 | 3 if alone => 104.,
+            _ if alone => 72.,
+            _ => 26.,
+        };
         let mut page = col().min_w_0().text_size(px(15.)).text_color(rgb(color));
         let mut k = 0;
         for line in &lines {
@@ -154,8 +166,20 @@ impl Room {
                             div()
                                 .id(("emoji", seq * 4096 + k))
                                 .mx(px(1.))
+                                .when(alone, |d| d.my(px(3.)).mr(px(6.)))
+                                .rounded(px(12.))
+                                .cursor_pointer()
                                 .tooltip(tip(format!(":{name}:")))
-                                .child(self.emoji(("emoji-art", seq * 4096 + k), e, n)),
+                                .child(self.emoji(("emoji-art", seq * 4096 + k), e, n))
+                                .on_click(cx.listener({
+                                    let name = (*name).to_owned();
+                                    move |v, _, w, cx| {
+                                        v.sticker = Some(name.clone());
+                                        v.show(Panel::Sticker, w, cx);
+                                        cx.stop_propagation();
+                                        cx.notify()
+                                    }
+                                })),
                         );
                     }
                     Piece::Word(word) => {
@@ -187,6 +211,61 @@ impl Room {
             page = page.child(flow);
         }
         Some(page)
+    }
+    /// One emoji, as large as it gets.
+    pub(super) fn sticker_page(&self, cx: &mut Cx) -> Div {
+        let name = self.sticker.as_deref().unwrap_or_default();
+        let Some(e) = self.emojis().iter().find(|e| e.name == name) else {
+            return col().p_4().child(text("This emoji is gone.", 14., GRAY));
+        };
+        let by = if e.by == self.mesh.person() {
+            "you".to_owned()
+        } else {
+            let members = self.open().map_or(&[][..], |r| &r.members);
+            members
+                .iter()
+                .find(|m| m.key == e.by)
+                .map_or("someone", |m| &m.name)
+                .to_owned()
+        };
+        let typed = format!(":{}: ", e.name);
+        col()
+            .gap_3()
+            .child(
+                row()
+                    .justify_center()
+                    .p_4()
+                    .rounded(px(18.))
+                    .bg(rgb(SIDE))
+                    .child(self.emoji("sticker-large", e, 340.)),
+            )
+            .child(
+                row()
+                    .gap_3()
+                    .px_2()
+                    .pb_1()
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(title(format!(":{}:", e.name), 17.).truncate())
+                            .child(text(format!("Added by {by}"), 13., GRAY).truncate()),
+                    )
+                    .when(self.writable(), |d| {
+                        d.child(button(
+                            "use-sticker",
+                            "smile",
+                            "Use it",
+                            ACCENT,
+                            cx,
+                            move |v, w, cx| {
+                                v.close(w, cx);
+                                v.insert(&typed, 0, w, cx)
+                            },
+                        ))
+                    })
+                    .child(button("sticker-close", "", "Close", RAISED, cx, Self::close)),
+            )
     }
     fn insert(&mut self, text: &str, replace: usize, w: &mut Window, cx: &mut Cx) {
         self.composer

@@ -62,6 +62,11 @@ enum Panel {
     Rename,
     EditMessage,
     Handover,
+    Nickname,
+    Status,
+    Roles,
+    Sticker,
+    Delete,
 }
 struct FileTask {
     name: String,
@@ -86,7 +91,29 @@ pub struct Room {
     css: Entity<TextInput>,
     styling: bool,
     edit_css: bool,
-    try_motion: bool,
+    /// The same page in plain words, when the simple editor made it.
+    about: Entity<TextInput>,
+    about_color: usize,
+    own_page: bool,
+    status: Entity<TextInput>,
+    /// The voice channel whose status is being written. None is this person's own.
+    status_for: Option<String>,
+    role_form: Option<roles::RoleForm>,
+    sticker: Option<String>,
+    /// The folder with all accounts of this PC, and what is known about each.
+    root: PathBuf,
+    accounts: Vec<settings::Known>,
+    deleting: bool,
+    /// Whose saved profile was looked for already.
+    recalled: HashSet<PeerId>,
+    /// The open page of the settings.
+    page: usize,
+    endpoints: Option<(Vec<crate::voice::Endpoint>, Vec<crate::voice::Endpoint>)>,
+    /// Whether the window covers the screen for a call or a stream.
+    full: bool,
+    extras: BTreeMap<Tag, roles::Extras>,
+    /// The names people gave themselves, by their key.
+    real: BTreeMap<String, String>,
     faces: Vec<Arc<Image>>,
     themes: Vec<Arc<Image>>,
     selected: Option<PeerId>,
@@ -296,10 +323,12 @@ fn entry(field: &Entity<TextInput>, w: &Window, cx: &App) -> Div {
 mod backup;
 mod banner;
 mod calls;
+mod card;
 mod channels;
 mod chat_media;
 mod community;
 mod emoji;
+mod faces;
 mod log;
 mod messages;
 mod moderation;
@@ -317,6 +346,8 @@ mod panels;
 mod picker;
 mod pictures;
 mod profiles;
+mod roles;
+mod settings;
 mod shelf;
 mod stage;
 mod vault;
@@ -434,7 +465,22 @@ impl Room {
             css: input::new(cx, "CSS", ""),
             styling: false,
             edit_css: false,
-            try_motion: false,
+            about: input::page(cx, "", ""),
+            about_color: 0,
+            own_page: false,
+            status: input::new(cx, "", ""),
+            status_for: None,
+            role_form: None,
+            sticker: None,
+            root: args.root,
+            accounts: vec![],
+            deleting: false,
+            recalled: Default::default(),
+            page: 0,
+            endpoints: None,
+            full: false,
+            extras: Default::default(),
+            real: Default::default(),
             mine,
             faces,
             themes,
@@ -603,6 +649,7 @@ impl Room {
                 {
                     self.looks.remove(&old);
                 }
+                self.keep_face(id, &p, cx);
                 self.looks
                     .insert(id, Look::load(&p, &self.faces, &self.themes));
                 // The same person looks the same on all their devices. The newest change wins.
@@ -640,18 +687,6 @@ impl Room {
                 self.signal(id, CallSignal::Cancel, cx);
                 self.signal(id, CallSignal::Decline, cx);
                 self.sync_positions();
-                if self.selected == Some(id) {
-                    self.selected = None;
-                    if matches!(
-                        self.menu.as_ref().and_then(|m| m.items.as_ref()),
-                        Some(menus::Items::Person(_))
-                    ) {
-                        self.menu = None;
-                    }
-                    if self.modal == Some(Panel::Person) {
-                        self.modal = None;
-                    }
-                }
                 self.talking.remove(&Some(id));
                 self.transfers.retain(|(p, _), _| *p != id);
                 if self.confirm == Some(id) {
@@ -665,6 +700,9 @@ impl Room {
                 }
             }
             Event::Renamed(id, s) => {
+                if let Some(m) = self.by_id(id).filter(|m| peer_id(&m.key) == Some(id)) {
+                    self.real.insert(m.key.clone(), s.clone());
+                }
                 if let Some(m) = self.members.get_mut(&id) {
                     m.name = s
                 }
@@ -894,12 +932,18 @@ impl Room {
                 }
                 self.draft = self.config.profile.clone();
                 self.styling = false;
-                self.try_motion = false;
+                let status = self.status_of(&self.mesh.person()).unwrap_or_default();
+                self.status = input::new(cx, "What’s going on?", &status);
+                cx.observe(&self.status, |_, _, cx| cx.notify()).detach();
                 self.set_code(&self.draft.html.clone(), &self.draft.css.clone(), cx);
                 self.preview = self.mine.clone();
                 self.name.focus_handle(cx)
             }
-            Panel::Channel | Panel::EditMessage | Panel::Rename => self.field.focus_handle(cx),
+            Panel::Channel
+            | Panel::EditMessage
+            | Panel::Rename
+            | Panel::Nickname
+            | Panel::Status => self.field.focus_handle(cx),
             Panel::Rooms => self.code.focus_handle(cx),
             Panel::Help => self.address.focus_handle(cx),
             _ => self.neutral.clone(),
@@ -953,6 +997,7 @@ impl Room {
         self.stop_media(cx);
         self.since = Instant::now();
         self.unread = 0;
+        self.recall_faces(cx);
         if live.is_some() {
             self.collapsed = true;
             self.viewing = false;
@@ -1049,13 +1094,8 @@ impl Room {
         }
         self.draft.html = self.html.read(cx).content.trim().to_string();
         self.draft.css = self.css.read(cx).content.trim().to_string();
-        if let Err(e) = markup::parse(&self.draft.html, &self.draft.css) {
-            self.styling = true;
-            self.notify(e, cx);
-            return;
-        }
         if !self.draft.valid() {
-            self.notify("Shorten the profile or choose a smaller photo.", cx);
+            self.notify("That’s too much for one page. Keep it under 8 KB.", cx);
             return;
         }
         if !self.mesh.signed_in() {
@@ -1072,6 +1112,13 @@ impl Room {
         self.mesh.set_profile(self.config.profile.clone());
         self.mesh.set_name(self.config.name.clone());
         self.save(cx);
+        let status = card::short(&self.status.read(cx).content);
+        if self.config.room().is_some()
+            && status != self.status_of(&self.mesh.person()).unwrap_or_default()
+        {
+            let sent = self.mesh.set_status(&status);
+            self.command(sent, cx);
+        }
         self.close(w, cx)
     }
     fn connect(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -1106,7 +1153,13 @@ impl Room {
                 let field = if self.edit_css { &self.css } else { &self.html };
                 field.update(cx, |i, cx| i.newline(w, cx))
             }
+            Some(Panel::Preferences) if self.about.focus_handle(cx).is_focused(w) => {
+                self.about.update(cx, |i, cx| i.newline(w, cx))
+            }
             Some(Panel::Preferences) => self.save_name(w, cx),
+            Some(Panel::Nickname) => self.save_nickname(w, cx),
+            Some(Panel::Status) => self.save_status(w, cx),
+            Some(Panel::Roles) if self.role_form.is_some() => self.save_role(w, cx),
             Some(Panel::Rooms) if !self.mesh.signed_in() => self.enter(true, w, cx),
             Some(Panel::Phone) => self.link_code(w, cx),
             Some(Panel::Backup) => self.save_backup(w, cx),
@@ -1212,6 +1265,9 @@ impl Room {
     }
     fn toggle_voice(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.joined {
+            if let Some(channel) = self.voice.clone() {
+                self.clear_voice_status(&channel)
+            }
             self.cancel_calls();
             self.talking.remove(&None);
             self.joined = false;
@@ -1703,8 +1759,32 @@ impl Room {
                 "Edit profile"
             }
             Panel::Person => {
-                body = self.person_card(cx);
-                "Profile"
+                body = self.person_page(cx);
+                ""
+            }
+            Panel::Sticker => {
+                body = self.sticker_page(cx);
+                ""
+            }
+            Panel::Nickname => {
+                body = self.nickname_panel(w, cx);
+                "Rename for yourself"
+            }
+            Panel::Status => {
+                body = self.status_panel(w, cx);
+                if self.status_for.is_some() {
+                    "What is this channel up to?"
+                } else {
+                    "Your status"
+                }
+            }
+            Panel::Roles => {
+                body = self.roles_panel(w, cx);
+                match &self.role_form {
+                    Some(f) if f.fresh() => "New role",
+                    Some(_) => "Change role",
+                    None => "Roles",
+                }
             }
             Panel::Spatial => {
                 body = self.sound_panel(cx);
@@ -1791,8 +1871,12 @@ impl Room {
                 "Emojis"
             }
             Panel::Settings => {
-                body = self.settings(cx);
+                body = self.settings(w, cx);
                 "Settings"
+            }
+            Panel::Delete => {
+                body = self.delete_panel(cx);
+                "Delete this account?"
             }
             Panel::Leave => {
                 body = self.leave_dialog(cx);
@@ -1850,22 +1934,24 @@ impl Room {
                 }
             }
         };
+        let whole = matches!(p, Panel::Person | Panel::Sticker);
         let card = col()
             .w(px(match p {
                 Panel::Spatial => 842.,
-                Panel::Preferences => 868.,
+                Panel::Preferences => 900.,
                 Panel::Share => 800.,
-                Panel::Settings => 480.,
+                Panel::Settings => 780.,
+                Panel::Person => 430.,
                 _ => 520.,
             }))
-            .p_5()
+            .p(px(if whole { 10. } else { 20. }))
             .gap_4()
-            .rounded(px(24.))
+            .rounded(px(if whole { 28. } else { 24. }))
             .bg(rgb(PANEL))
             .border_1()
             .border_color(rgb(LINE))
             .shadow_2xl()
-            .child(row().child(title(heading, 20.).flex_1()).child(round(
+            .when(!whole, |d| d.child(row().child(title(heading, 20.).flex_1()).child(round(
                 "close-panel",
                 "close",
                 "Close",
@@ -1873,13 +1959,11 @@ impl Room {
                 (RAISED, GRAY),
                 cx,
                 Self::close,
-            )))
+            ))))
             .child(
                 if matches!(
                     p,
                     Panel::Preferences
-                        | Panel::Person
-                        | Panel::Settings
                         | Panel::Rooms
                         | Panel::Phone
                         | Panel::Help
@@ -2027,6 +2111,7 @@ impl Render for Room {
             cx,
         );
         self.fit_scale(w, cx);
+        self.fill_screen(w, cx);
         kit::cover(self.menu.is_some(), self.modal.is_some());
         if self.apart() && !self.busy() {
             self.attach(cx);
@@ -2086,20 +2171,17 @@ impl Render for Room {
             }
             let wide = w.viewport_size().width >= px(1040.);
             let squeezed = w.viewport_size().width < px(1100.);
-            let side = if !open || self.expanded {
+            let side = if !open {
                 None
             } else if self.on_stage() && self.side_chat {
-                let name = self
-                    .text_channel()
-                    .map_or(String::new(), |c| c.name.clone());
                 let head = row()
                     .h(px(58.))
                     .flex_none()
                     .gap_2()
-                    .pl_4()
+                    .pl_2()
                     .pr_3()
-                    .child(icon("hash", 18., GRAY))
-                    .child(title(name, 15.).flex_1().min_w_0().truncate())
+                    .child(self.chat_picker(cx))
+                    .child(div().flex_1())
                     .child(round(
                         "close-side",
                         "close",
@@ -2141,7 +2223,7 @@ impl Render for Room {
                 .flex_1()
                 .min_h_0()
                 .p_2()
-                .pt_0()
+                .when(!self.expanded, |d| d.pt_0())
                 .when(sidebar, |d| {
                     d.child(self.sidebar(cx).h_full())
                         .child(self.side_handle(cx))
@@ -2169,6 +2251,16 @@ impl Render for Room {
                 {
                     v.step_media(e.keystroke.key == "right", cx);
                     cx.stop_propagation();
+                }
+                if e.keystroke.key == "a"
+                    && e.keystroke.modifiers.control
+                    && v.vault.is_some()
+                    && !v.on_stage()
+                    && v.modal.is_none()
+                {
+                    v.pick_all();
+                    cx.stop_propagation();
+                    cx.notify()
                 }
                 if e.keystroke.key == "tab"
                     && v.start == 0
@@ -2228,7 +2320,7 @@ impl Render for Room {
                     }
                 }
             }))
-            .child(self.bar(cx))
+            .when(!self.expanded, |d| d.child(self.bar(cx)))
             .child(main)
             .when(self.playing.as_ref().is_some_and(|p| p.wide), |d| {
                 d.child(self.lightbox(cx))
@@ -2297,6 +2389,28 @@ fn key_event(key: &Keystroke) -> Option<Remote> {
 }
 
 impl Room {
+    /// A call or a stream in full screen covers the whole monitor.
+    fn fill_screen(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.expanded && !self.on_stage() {
+            self.expanded = false
+        }
+        if self.full == self.expanded {
+            return;
+        }
+        self.full = self.expanded;
+        let want = self.full;
+        cx.spawn_in(w, async move |_, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1))
+                .await;
+            let _ = cx.update(|w, _| {
+                if w.is_fullscreen() != want {
+                    w.toggle_fullscreen()
+                }
+            });
+        })
+        .detach()
+    }
     /// Keeps the interface at the size that was chosen, also on another monitor.
     fn fit_scale(&mut self, w: &mut Window, cx: &mut Cx) {
         let Some(hwnd) = self.window.or_else(crate::scale::find) else {
