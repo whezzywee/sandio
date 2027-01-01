@@ -752,6 +752,7 @@ pub fn capture(host: &Host, changed_state: impl Fn(bool)) -> Result<()> {
     let mut stable: Vec<u32> = vec![];
     let mut rate = Rate { q: 70. };
     let mut blocked = 0u32;
+    let mut busy: Option<Instant> = None;
     let mut last_adjust = Instant::now();
     let mut last_key = None;
     let mut dynamic = true;
@@ -845,6 +846,7 @@ pub fn capture(host: &Host, changed_state: impl Fn(bool)) -> Result<()> {
             last_adjust = opened;
             last_key = None;
             blocked = 0;
+            busy = None;
             next = opened;
             (window, sent_bytes, sent_frames) = (opened, 0, 0);
         }
@@ -858,7 +860,11 @@ pub fn capture(host: &Host, changed_state: impl Fn(bool)) -> Result<()> {
         // Skip expired deadlines instead of sending a burst after a long frame.
         next = (next + interval).max(now + interval / 2);
         let ready = viewers.iter().filter(|v| v.slot.available()).count();
-        if ready < viewers.len() {
+        if ready == viewers.len() {
+            busy = None;
+        } else if busy.get_or_insert(now).elapsed() >= interval {
+            // Busy for a whole frame. A shorter moment only means that the last one went out late.
+            busy = Some(now);
             for v in &viewers {
                 if !v.slot.available() {
                     v.slot.skipped.fetch_add(1, Ordering::Relaxed);
@@ -903,6 +909,7 @@ pub fn capture(host: &Host, changed_state: impl Fn(bool)) -> Result<()> {
         // Leave the latest desktop update in DXGI until someone can take it.
         // In particular, never advance a lone viewer's reference chain on a miss.
         if ready == 0 {
+            next = now + Duration::from_millis(2);
             continue;
         }
         let wait_ms = (interval.as_millis() as u32).clamp(9, 24);
