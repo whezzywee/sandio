@@ -374,16 +374,17 @@ impl Room {
             );
         }
         let (w, h) = self.source.size;
-        let size = crate::screen::fit(w.max(1) as usize, h.max(1) as usize, self.pick);
-        let chosen = Preset::ALL
-            .iter()
-            .position(|p| *p == self.pick)
-            .unwrap_or(1);
+        let size = crate::screen::fit(w.max(1) as usize, h.max(1) as usize, self.pick.preset);
         let speed = match &self.probe {
             Some(t) if t.at.elapsed().as_secs() < 300 => {
                 if t.values.len() >= t.count {
                     let speed = t.values.values().copied().fold(f64::INFINITY, f64::min);
-                    let rec = if speed * 0.75 >= 32. { "1080p" } else { "720p" };
+                    let rec = match speed * 0.75 {
+                        s if s >= 60. => "4K",
+                        s if s >= 38. => "1440p",
+                        s if s >= 14. => "1080p",
+                        _ => "720p",
+                    };
                     Some((
                         format!("Slowest connection ≈ {speed:.0} Mbps. {rec} suits it."),
                         false,
@@ -398,17 +399,7 @@ impl Room {
         };
         let quality = col()
             .gap_2()
-            .child(segments(
-                "quality",
-                &[
-                    ("wifi", "Low data"),
-                    ("motion", "Gaming"),
-                    ("detail", "Fine detail"),
-                ],
-                chosen,
-                cx,
-                |v, i, _, _| v.pick = Preset::ALL[i],
-            ))
+            .child(self.quality_choices(cx))
             .child(
                 row()
                     .px_2()
@@ -419,8 +410,8 @@ impl Room {
                                 "{} × {} at {} FPS, up to {} Mbps for each viewer",
                                 size.0,
                                 size.1,
-                                self.pick.fps(),
-                                self.pick.gpu_mbps()
+                                self.pick.fps,
+                                self.pick.mbps()
                             ),
                             13.,
                             GRAY,
@@ -448,7 +439,7 @@ impl Room {
             .gap_3()
             .child(tabs)
             .child(grid)
-            .when(!live, |d| d.child(quality))
+            .child(quality)
             .child(
                 row()
                     .gap_3()
@@ -506,6 +497,43 @@ impl Room {
                         .px_5(),
                     ),
             )
+    }
+    /// Size, pictures per second and data. A running share changes at once.
+    pub(super) fn quality_choices(&self, cx: &mut Cx) -> Div {
+        let q = self.pick;
+        let at = |found: Option<usize>| found.unwrap_or(0);
+        col()
+            .gap_2()
+            .child(segments(
+                "quality",
+                &Preset::ALL.map(|p| ("", p.name())),
+                at(Preset::ALL.iter().position(|p| *p == q.preset)),
+                cx,
+                |v, i, _, cx| {
+                    let preset = Preset::ALL[i];
+                    v.set_quality(Quality { preset, ..v.pick }, cx)
+                },
+            ))
+            .child(segments(
+                "quality-fps",
+                &[("detail", "30 FPS"), ("motion", "60 FPS")],
+                usize::from(q.fps > 30),
+                cx,
+                |v, i, _, cx| {
+                    let fps = [30, 60][i];
+                    v.set_quality(Quality { fps, ..v.pick }, cx)
+                },
+            ))
+            .child(segments(
+                "quality-limit",
+                &[("", "Auto"), ("", "5"), ("", "10"), ("", "20"), ("", "40 Mbps")],
+                at(Quality::LIMITS.iter().position(|l| *l == q.limit)),
+                cx,
+                |v, i, _, cx| {
+                    let limit = Quality::LIMITS[i];
+                    v.set_quality(Quality { limit, ..v.pick }, cx)
+                },
+            ))
     }
 }
 

@@ -4,6 +4,8 @@ const c = require('compact-encoding')
 const { WINDOW, VOICE, valid } = require('./ipc')
 
 const protocol = 'sandio/live/1'
+// Long lines carry more than one window at a time. Peers that know this message may use more.
+const EXTRA = 3 * WINDOW
 
 class PacketQueue {
   constructor() {
@@ -81,7 +83,8 @@ class Link {
     // Each receiver grants its own window. Don't pause a shared replication stream.
     this.local = WINDOW
     this.remote = WINDOW
-    this.incoming = WINDOW
+    this.limit = WINDOW
+    this.incoming = WINDOW + EXTRA
     this.consumed = 0
     this.written = 0
     this.queue = new PacketQueue()
@@ -97,7 +100,8 @@ class Link {
       messages: [
         { onmessage: data => this.packet(data) },
         { onmessage: data => this.credit(data) },
-        { onmessage: data => this.voice(data, true) }
+        { onmessage: data => this.voice(data, true) },
+        { onmessage: data => this.extend(data) }
       ]
     })
     if (!channel) return
@@ -113,6 +117,9 @@ class Link {
     this.remoteTag = b4a.from(tag)
     this.id = this.links.next++
     this.links.open.set(this.id, this)
+    const more = b4a.allocUnsafe(4)
+    b4a.writeUInt32LE(more, EXTRA, 0)
+    this.channel.messages[3].send(more)
     this.room.welcome?.()
     this.io.event({
       e: 'link.open', link: this.id, room: this.room.id, peer,
@@ -151,7 +158,15 @@ class Link {
   credit(data) {
     if (data.length !== 4) return this.reject()
     const bytes = b4a.readUInt32LE(data, 0)
-    if (!bytes || this.remote + bytes > WINDOW) return this.reject()
+    if (!bytes || this.remote + bytes > this.limit) return this.reject()
+    this.remote += bytes
+    this.pump()
+  }
+
+  extend(data) {
+    const bytes = data.length === 4 ? b4a.readUInt32LE(data, 0) : 0
+    if (!bytes || bytes > 16 * WINDOW || this.limit !== WINDOW) return this.reject()
+    this.limit += bytes
     this.remote += bytes
     this.pump()
   }

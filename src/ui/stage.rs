@@ -71,15 +71,17 @@ impl Room {
             "Press F8 to stop sharing".into()
         } else if stats.width == 0 {
             "Starting video…".into()
-        } else if host.delivery_delay().is_some_and(|d| d.as_millis() > 80) {
-            format!("High delay  ·  {}  ·  Adapting", cadence(stats.fps))
         } else {
             format!(
-                "{}  ·  {}p  ·  {}  ·  {:.1} Mbps",
+                "{}  ·  {}p  ·  {}  ·  {:.1} Mbps  ·  {}",
                 if stats.hardware { "NVENC" } else { "CPU" },
                 stats.height,
                 cadence(stats.fps),
-                stats.mbps
+                stats.mbps,
+                match host.delivery_delay() {
+                    Some(d) => format!("{} ms", d.as_millis()),
+                    None => "still picture".into(),
+                }
             )
         };
         let quiet = |b: Stateful<Div>| b.h(px(34.)).rounded_full();
@@ -141,6 +143,26 @@ impl Room {
                         },
                     )))
                 },
+            )
+            .child(
+                row()
+                    .id("live-quality")
+                    .h(px(34.))
+                    .px_3()
+                    .gap_2()
+                    .flex_none()
+                    .rounded_full()
+                    .bg(rgb(PANEL))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(RAISED)))
+                    .child(icon("gear", 16., SAND))
+                    .child(title(
+                        format!("{} {}", self.pick.preset.name(), self.pick.fps),
+                        13.,
+                    ))
+                    .on_click(cx.listener(|v, e: &ClickEvent, w, cx| {
+                        v.open_items(menus::Items::Quality, e.position(), w, cx)
+                    })),
             )
             .child(quiet(button(
                 "live-sources",

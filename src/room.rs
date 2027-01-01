@@ -186,6 +186,10 @@ pub struct Config {
     pub active: usize,
     pub devices: crate::voice::Devices,
     pub quality: crate::screen::Preset,
+    /// Shares 60 pictures a second instead of 30.
+    pub smooth: bool,
+    /// The most megabits per second for each viewer. 0 is automatic.
+    pub video_limit: u32,
     pub profile: crate::profile::Profile,
     pub spatial: crate::spatial::Spatial,
     pub reduce_motion: bool,
@@ -211,6 +215,8 @@ impl Default for Config {
             active: 0,
             devices: Default::default(),
             quality: crate::screen::Preset::P1080,
+            smooth: true,
+            video_limit: 0,
             profile: Default::default(),
             spatial: Default::default(),
             reduce_motion: false,

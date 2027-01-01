@@ -6,6 +6,8 @@ const Protomux = require('protomux')
 const Net = require('../lib/net')
 const Engine = require('../lib/engine')
 const { Decoder, encode, WINDOW } = require('../lib/ipc')
+// Peers that know each other's version may use four windows.
+const FULL = 4 * WINDOW
 const { accepts, networks } = require('../lib/lan')
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -135,11 +137,11 @@ test('testnet ordered 64 KiB packets, credit pressure, voice and reconnect', asy
     }
   }
   fill()
-  await until(() => delivered().length === 4 && outstanding() === WINDOW, 'window exhausted')
+  await until(() => fill() || delivered().length === 16 && outstanding() === FULL, 'window exhausted')
   fill()
   await delay(100)
-  t.is(delivered().length, 4)
-  t.is(outstanding(), WINDOW)
+  t.is(delivered().length, 16)
+  t.is(outstanding(), FULL)
   const frame = b4a.alloc(1100, 1)
   let datagram = null
   b.link.session.conn.once('message', data => { datagram = data })
@@ -215,16 +217,16 @@ test('blocked IPC drops voice and preserves packets until drain', async t => {
   a.send(2, b4a.from([1, 3, 5]))
   a.send(1, b4a.from('first'))
   a.send(1, b4a.from('second'))
-  await until(() => b.link.incoming === WINDOW - 11, 'queued packets')
+  await until(() => b.link.incoming === FULL - 11, 'queued packets')
   t.is(b.packets.length, 0)
   b.io.busy = false
   b.io.ondrain()
   t.alike(b.packets.map(p => b4a.toString(p.data)), ['first', 'second'])
   b.send(3, 11)
-  await until(() => a.link.remote === WINDOW, 'credit restored')
-  for (let i = 0; i < 5; i++) a.link.channel.messages[0].send(b4a.alloc(65536))
+  await until(() => a.link.remote === FULL, 'credit restored')
+  for (let i = 0; i < 17; i++) a.link.channel.messages[0].send(b4a.alloc(65536))
   await until(() => !b.link, 'over-credit peer disconnected')
-  t.is(b.packets.length, 6)
+  t.is(b.packets.length, 18)
 })
 
 test('matching UDP beacon upgrades direct to LAN, then falls back without duplicate links', async t => {

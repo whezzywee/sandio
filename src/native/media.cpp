@@ -65,7 +65,7 @@ struct Encoder {
         NV(api.nvEncOpenEncodeSessionEx(&session,&enc));
         init.version=NV_ENC_INITIALIZE_PARAMS_VER;
         init.encodeGUID=NV_ENC_CODEC_H264_GUID;
-        init.presetGUID=NV_ENC_PRESET_P3_GUID;
+        init.presetGUID=NV_ENC_PRESET_P4_GUID;
         init.tuningInfo=NV_ENC_TUNING_INFO_LOW_LATENCY;
         init.encodeWidth=init.darWidth=w;
         init.encodeHeight=init.darHeight=h;
@@ -75,13 +75,15 @@ struct Encoder {
         NV(api.nvEncGetEncodePresetConfigEx(enc,init.encodeGUID,init.presetGUID,init.tuningInfo,&preset));
         auto& cfg=preset.presetCfg;
         cfg.profileGUID=NV_ENC_H264_PROFILE_HIGH_GUID;
-        cfg.gopLength=fps*2;cfg.frameIntervalP=1;
+        // Viewers ask for a whole picture when they need one. A short period makes the quality pulse.
+        cfg.gopLength=fps*10;cfg.frameIntervalP=1;
         auto& rc=cfg.rcParams;
         rc.rateControlMode=NV_ENC_PARAMS_RC_VBR;
         rc.averageBitRate=bitrate;rc.maxBitRate=bitrate*5/4;
-        rc.vbvBufferSize=bitrate*2/fps;
+        rc.vbvBufferSize=bitrate/fps*4;
+        rc.enableAQ=1;
         rc.enableLookahead=0;rc.lookaheadDepth=0;rc.zeroReorderDelay=1;
-        rc.multiPass=NV_ENC_MULTI_PASS_DISABLED;
+        rc.multiPass=NV_ENC_TWO_PASS_QUARTER_RESOLUTION;
         auto& avc=cfg.encodeCodecConfig.h264Config;
         avc.repeatSPSPPS=1; avc.idrPeriod=cfg.gopLength;
         avc.maxNumRefFrames=1;
@@ -164,7 +166,7 @@ extern "C" HRESULT gpu_rate(Encoder* s, UINT bps) try {
     auto previous=rc;
     rc.averageBitRate=bps;
     rc.maxBitRate=bps*5/4;
-    rc.vbvBufferSize=bps*2/s->init.frameRateNum;
+    rc.vbvBufferSize=bps/s->init.frameRateNum*4;
     NV_ENC_RECONFIGURE_PARAMS params{};
     params.version=NV_ENC_RECONFIGURE_PARAMS_VER;
     params.reInitEncodeParams=s->init;

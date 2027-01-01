@@ -96,7 +96,8 @@ fun VoiceBar(room: Room?, open: () -> Unit) {
                 Title(place, 14.sp, lines = 1)
                 val speaking = others.filter { it.speaking }.map { who(it.key) } + if (Sandio.talking) listOf("You") else emptyList()
                 Label(
-                    if (speaking.isNotEmpty()) speaking.distinct().joinToString(", ") + if (speaking.distinct() == listOf("You")) " are speaking" else " speaking"
+                    if (Sandio.ringing.isNotEmpty()) "Ringing " + Sandio.ringing.map { who(it.peer) }.distinct().joinToString(", ") + "…"
+                    else if (speaking.isNotEmpty()) speaking.distinct().joinToString(", ") + if (speaking.distinct() == listOf("You")) " are speaking" else " speaking"
                     else if (others.isEmpty()) "Just you so far" else "With " + others.map { who(it.key) }.distinct().joinToString(", "),
                     12.sp, Green, lines = 1
                 )
@@ -108,17 +109,27 @@ fun VoiceBar(room: Room?, open: () -> Unit) {
     }
 }
 
-private class Seat(val id: String?, val name: String, val note: String?, val muted: Boolean, val speaking: Boolean, val live: Link?)
+private class Seat(val id: String?, val name: String, val note: String?, val muted: Boolean, val speaking: Boolean, val live: Link?, val rings: Boolean = false)
+
+/** What you hear until someone answers. */
+@Composable
+private fun Ringback(on: Boolean) = DisposableEffect(on) {
+    val tone = if (!on) null else runCatching {
+        android.media.ToneGenerator(android.media.AudioManager.STREAM_VOICE_CALL, 55).apply { startTone(android.media.ToneGenerator.TONE_SUP_RINGTONE) }
+    }.getOrNull()
+    onDispose { runCatching { tone?.stopTone(); tone?.release() } }
+}
 
 /** The call itself. */
 @Composable
-fun Stage(room: Room, close: () -> Unit, chat: () -> Unit, page: (Page) -> Unit) {
+fun Stage(room: Room, close: () -> Unit, ring: () -> Unit, chat: () -> Unit, page: (Page) -> Unit) {
     val id = Sandio.voice
     val others = inside(id ?: "")
     val seats = listOf(Seat(null, Sandio.name, "You", Voice.muted || Voice.deaf, Sandio.talking, null)) + others.map {
         val mine = Sandio.isMine(it.key)
         Seat(room.person(it.key)?.key ?: it.key, who(it.key), if (mine) "On your PC" else null, it.muted, it.speaking, if (it.live) Sandio.links[it.key] else null)
-    }
+    } + Sandio.ringing.map { room.person(it.peer)?.key ?: it.peer }.distinct().map { Seat(it, who(it), "Ringing…", false, false, null, true) }
+    Ringback(Sandio.ringing.isNotEmpty())
     Column(
         Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xff1d1a33), Base, Base))).pointerInput(Unit) {}.safeDrawingPadding(),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -145,7 +156,10 @@ fun Stage(room: Room, close: () -> Unit, chat: () -> Unit, page: (Page) -> Unit)
                 }
             }
         }
-        if (seats.size == 1) Label("Friends see that you’re here and can join any time.", 14.sp, modifier = Modifier.padding(20.dp, 4.dp))
+        if (seats.size == 1) {
+            Label("Friends see that you’re here and can join any time.", 14.sp, modifier = Modifier.padding(20.dp, 4.dp))
+            if (room.members.any { it.key != room.me && Sandio.callable(it).isNotEmpty() }) Push("Ring everyone", Modifier.padding(6.dp), "phone", onClick = ring)
+        }
         Row(
             Modifier.padding(12.dp, 10.dp).background(Panel, RoundedCornerShape(32.dp)).border(1.dp, Line, RoundedCornerShape(32.dp)).padding(12.dp, 14.dp, 12.dp, 10.dp),
             Arrangement.spacedBy(4.dp)
@@ -167,13 +181,13 @@ private fun Tile(s: Seat, modifier: Modifier, face: Int, page: (Page) -> Unit) {
     Box(modifier.clip(RoundedCornerShape(28.dp)).border(if (s.speaking) 2.5.dp else 1.dp, edge, RoundedCornerShape(28.dp)), Alignment.Center) {
         Dusk(Modifier.fillMaxSize(), Offset(0.84f, 0.4f))
         Box(Modifier.fillMaxSize().background(Base.copy(alpha = 0.55f)))
-        if (s.speaking) Waves((face * 1.8f).dp, face.dp, Green) { Avatar(s.id, (face * grow).dp, true) }
+        if (s.speaking || s.rings) Waves((face * 1.8f).dp, face.dp, if (s.rings) Sand else Green) { Avatar(s.id, (face * grow).dp, s.speaking) }
         else Avatar(s.id, (face * grow).dp)
         Row(
             Modifier.align(Alignment.BottomStart).padding(10.dp).background(Base.copy(alpha = 0.8f), CircleShape).padding(12.dp, 7.dp),
             Arrangement.spacedBy(7.dp), Alignment.CenterVertically
         ) {
-            if (s.muted) Sym("mute", 15.dp, Rose) else if (s.speaking) Bars(size = 14.dp) else Sym("mic", 15.dp, Gray)
+            if (s.rings) Spin(14.dp, Sand) else if (s.muted) Sym("mute", 15.dp, Rose) else if (s.speaking) Bars(size = 14.dp) else Sym("mic", 15.dp, Gray)
             Title(s.name, 14.sp, Modifier.weight(1f, false), lines = 1)
             if (s.note != null) Label(s.note, 12.sp, lines = 1)
         }

@@ -1,5 +1,5 @@
 //! Each native object lives on the capture/decoder thread that created it.
-use crate::screen::{self, Canvas, Preset};
+use crate::screen::{self, Canvas, Quality};
 use anyhow::{Result, ensure};
 use std::{ffi::c_void, ptr};
 use windows::{Win32::Graphics::Direct3D11::*, core::Interface};
@@ -35,12 +35,12 @@ pub struct Encoder {
     buf: Vec<u8>,
 }
 impl Encoder {
-    pub fn new(tex: &ID3D11Texture2D, preset: Preset, bps: u32, level: usize) -> Result<Self> {
+    pub fn new(tex: &ID3D11Texture2D, quality: Quality, bps: u32, level: usize) -> Result<Self> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: duplication retains the acquired surface throughout this call.
         unsafe { tex.GetDesc(&mut desc) };
         let source = (desc.Width as usize, desc.Height as usize);
-        let (w, h) = screen::fit_level(source.0, source.1, preset, level);
+        let (w, h) = screen::fit_level(source.0, source.1, quality.preset, level);
         // App windows often have odd client sizes. Scale to the closest
         // smaller even dimensions needed by NV12 instead of dropping to CPU.
         let (w, h) = (w & !1, h & !1);
@@ -52,7 +52,7 @@ impl Encoder {
                 tex.as_raw(),
                 w as u32,
                 h as u32,
-                preset.fps(),
+                quality.fps,
                 bps,
             )
         };

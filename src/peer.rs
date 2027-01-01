@@ -30,6 +30,8 @@ use std::{
 
 const MAX: usize = 1 << 20;
 const WINDOW: usize = 256 << 10;
+/// What the engine lets one person have on the way here.
+const RECEIVE: usize = 4 * WINDOW;
 const TIMEOUT: Duration = Duration::from_secs(30);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
@@ -754,7 +756,7 @@ impl Endpoint {
         }
         match kind {
             1 => {
-                ensure!(data[0] != 1 && flow.delivered + data.len() <= WINDOW);
+                ensure!(data[0] != 1 && flow.delivered + data.len() <= RECEIVE);
                 flow.delivered += data.len();
                 ensure!(flow.input.as_ref().unwrap().try_send(data.to_vec()).is_ok());
             }

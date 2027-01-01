@@ -59,16 +59,40 @@ pub(crate) fn saved_addresses(mesh: &Mesh) -> Vec<SocketAddrV4> {
 /// including the one being decoded, on each ordered connection.
 #[derive(Default)]
 struct Delivery {
-    outstanding: std::collections::VecDeque<Instant>,
+    outstanding: std::collections::VecDeque<(Instant, usize)>,
     latency: Option<(Duration, Instant)>,
+    /// The quickest answers of the last seconds, in two halves: what this link needs without a queue.
+    quickest: [Option<Duration>; 2],
+    since: Option<Instant>,
+    delivered: u64,
 }
 impl Delivery {
     fn available(&self) -> bool {
-        // Allow a full round trip at the fastest capture cadence plus one frame.
-        let limit = self.latency.map_or(3, |(rtt, _)| {
-            ((rtt.as_secs_f64() * 60.).ceil() as usize + 1).clamp(3, 12)
+        // Allow a full round trip at the fastest capture cadence plus a few frames of jitter.
+        let limit = self.base().map_or(5, |rtt| {
+            ((rtt.as_secs_f64() * 60.).ceil() as usize + 4).clamp(5, 30)
         });
         self.outstanding.len() < limit
+    }
+    fn base(&self) -> Option<Duration> {
+        self.quickest.iter().flatten().min().copied()
+    }
+    fn answered(&mut self, start: Instant, bytes: usize, now: Instant) {
+        let delay = now.duration_since(start);
+        self.delivered += bytes as u64;
+        if self
+            .since
+            .is_none_or(|at| now.duration_since(at) > Duration::from_secs(10))
+        {
+            self.quickest = [None, self.quickest[0]];
+            self.since = Some(now);
+        }
+        self.quickest[0] = Some(self.quickest[0].map_or(delay, |d| d.min(delay)));
+        let smoothed = self
+            .latency
+            .filter(|(_, at)| now.duration_since(*at) < Duration::from_secs(1))
+            .map_or(delay, |(prev, _)| (prev * 3 + delay) / 4);
+        self.latency = Some((smoothed, now));
     }
 }
 #[derive(Default)]
@@ -97,6 +121,7 @@ impl VideoSlot {
         if self.busy.swap(true, Ordering::AcqRel) {
             return false;
         }
+        let bytes = data.len();
         let mut delivery = self.delivery.as_ref().map(|d| d.lock().unwrap());
         if delivery.as_ref().is_some_and(|d| !d.available())
             || out
@@ -111,21 +136,15 @@ impl VideoSlot {
             return false;
         }
         if let Some(d) = &mut delivery {
-            d.outstanding.push_back(Instant::now());
+            d.outstanding.push_back((Instant::now(), bytes));
         }
         true
     }
     pub fn received(&self) {
         if let Some(d) = &self.delivery {
             let mut d = d.lock().unwrap();
-            if let Some(start) = d.outstanding.pop_front() {
-                let delay = start.elapsed();
-                let now = Instant::now();
-                let smoothed = d
-                    .latency
-                    .filter(|(_, at)| now.duration_since(*at) < Duration::from_secs(1))
-                    .map_or(delay, |(prev, _)| (prev * 3 + delay) / 4);
-                d.latency = Some((smoothed, now));
+            if let Some((start, bytes)) = d.outstanding.pop_front() {
+                d.answered(start, bytes, Instant::now());
             }
         }
     }
@@ -134,7 +153,22 @@ impl VideoSlot {
         d.latency
             .filter(|(_, at)| at.elapsed() < Duration::from_secs(1))
             .map(|(t, _)| t)
-            .max(d.outstanding.front().map(Instant::elapsed))
+            .max(d.outstanding.front().map(|(at, _)| at.elapsed()))
+    }
+    /// Time that frames wait on top of this link's normal round trip.
+    pub fn queueing(&self) -> Duration {
+        let base = self
+            .delivery
+            .as_ref()
+            .and_then(|d| d.lock().unwrap().base())
+            .unwrap_or_default();
+        self.latency().unwrap_or_default().saturating_sub(base)
+    }
+    /// Bytes the viewer has confirmed.
+    pub fn delivered(&self) -> u64 {
+        self.delivery
+            .as_ref()
+            .map_or(0, |d| d.lock().unwrap().delivered)
     }
     fn finish(&self, bytes: usize, took: Duration) {
         // Small frames finish inside the send buffer and say nothing about the link.
@@ -365,15 +399,31 @@ mod tests {
     #[test]
     fn round_trip_sets_bounded_frame_window() {
         let mut d = Delivery::default();
-        for (ms, n) in [(1, 3), (90, 7), (500, 12)] {
-            d.latency = Some((Duration::from_millis(ms), Instant::now()));
+        for (ms, n) in [(1, 5), (90, 10), (900, 30)] {
+            d.quickest = [Some(Duration::from_millis(ms)), None];
             d.outstanding.clear();
             for _ in 0..n {
                 assert!(d.available());
-                d.outstanding.push_back(Instant::now());
+                d.outstanding.push_back((Instant::now(), 1));
             }
             assert!(!d.available());
         }
+    }
+    #[test]
+    fn a_long_round_trip_is_not_a_queue() {
+        let slot = VideoSlot::new(true);
+        let start = Instant::now();
+        {
+            let mut d = slot.delivery.as_ref().unwrap().lock().unwrap();
+            for i in 0..1500u64 {
+                let sent = start + Duration::from_millis(i * 16);
+                d.answered(sent, 1000, sent + Duration::from_millis(120 + i % 3));
+            }
+            assert_eq!(d.base(), Some(Duration::from_millis(120)));
+            d.latency.as_mut().unwrap().1 = Instant::now();
+        }
+        assert!(slot.queueing() < Duration::from_millis(5));
+        assert_eq!(slot.delivered(), 1_500_000);
     }
 
     #[test]

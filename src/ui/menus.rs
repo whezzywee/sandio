@@ -7,6 +7,8 @@ pub(super) enum Items {
     Tab(usize),
     Message(usize),
     File(String),
+    /// How the running share looks.
+    Quality,
     Audio(Vec<Endpoint>, Vec<Endpoint>),
 }
 pub(super) struct Menu {
@@ -308,7 +310,7 @@ impl Room {
     }
     pub(super) fn dropdown(&self, menu: &Menu, w: &Window, cx: &mut Cx) -> Stateful<Div> {
         let width = match menu.items {
-            Some(Items::Audio(..)) | None => 365.,
+            Some(Items::Audio(..) | Items::Quality) | None => 365.,
             _ => 256.,
         };
         let viewport = w.viewport_size();
@@ -356,6 +358,12 @@ impl Room {
                             })
                             .h(px(30.)),
                         ),
+                ),
+            Some(Items::Quality) => card
+                .child(section("screen", "Sharing quality"))
+                .child(self.quality_choices(cx))
+                .child(
+                    text("Changes right away for everyone who watches.", 12., GRAY).px_2(),
                 ),
             Some(Items::Room) => self.room_menu(card.p_2().gap_0(), cx),
             Some(Items::Tab(i)) => self.tab_menu(*i, card.p_2().gap_0(), cx),

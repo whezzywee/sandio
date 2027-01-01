@@ -7,7 +7,7 @@ use crate::{
     mesh::{CallSignal, Event, Member, Mesh, PeerId},
     peer,
     room::{self, Config, Room as NetworkRoom},
-    screen::{Input as Remote, Preset},
+    screen::{Input as Remote, Preset, Quality},
     sources::Source,
     trust::Tag,
 };
@@ -146,7 +146,7 @@ pub struct Room {
     tail: Rc<Cell<messages::Tail>>,
     transfers: BTreeMap<(PeerId, bool), FileTask>,
     live: Option<Preset>,
-    pick: Preset,
+    pick: Quality,
     confirm: Option<PeerId>,
     watch: Option<PeerId>,
     frame: Option<Arc<RenderImage>>,
@@ -493,7 +493,11 @@ impl Room {
             tail: Default::default(),
             transfers: BTreeMap::new(),
             live: None,
-            pick: config.quality,
+            pick: Quality {
+                preset: config.quality,
+                fps: if config.smooth { 60 } else { 30 },
+                limit: config.video_limit,
+            },
             confirm: None,
             watch: None,
             frame: None,
@@ -841,7 +845,6 @@ impl Room {
             } else {
                 Source::default()
             };
-            self.pick = self.live.unwrap_or(self.config.quality);
             if let Some(host) = self.mesh.host() {
                 self.share_audio = host.audio.load(Ordering::Acquire);
             }
@@ -1205,8 +1208,7 @@ impl Room {
         self.close(w, cx);
     }
     fn start_share(&mut self, w: &mut Window, cx: &mut Cx) {
-        self.config.quality = self.pick;
-        self.save(cx);
+        self.keep_quality(cx);
         if !self.source.target.available() {
             self.notify("Source closed. Select another screen or window.", cx);
             return;
@@ -1215,8 +1217,24 @@ impl Room {
         self.live_source = self.source.clone();
         self.mesh
             .go_live(self.pick, self.share_audio, self.source.target);
-        self.live = Some(self.pick);
+        self.live = Some(self.pick.preset);
         self.close(w, cx);
+    }
+    fn keep_quality(&mut self, cx: &mut Cx) {
+        self.config.quality = self.pick.preset;
+        self.config.smooth = self.pick.fps > 30;
+        self.config.video_limit = self.pick.limit;
+        self.save(cx);
+    }
+    /// Takes effect at once, also while people are watching.
+    fn set_quality(&mut self, quality: Quality, cx: &mut Cx) {
+        self.pick = quality;
+        self.keep_quality(cx);
+        if self.live.is_some() {
+            self.live = Some(quality.preset);
+            self.mesh.set_quality(quality);
+        }
+        cx.notify();
     }
     fn stop_share(&mut self, w: &mut Window, cx: &mut Cx) {
         self.mesh.stop_live();

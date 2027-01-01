@@ -71,7 +71,7 @@ class Link private constructor(
     fun receive(kind: Int, data: ByteArray) {
         if (closed) return
         val ok = when (kind) {
-            1 -> lock.withLock { delivered += data.size; delivered <= WINDOW } && data[0].toInt() != 1 && inbox.offer(data)
+            1 -> lock.withLock { delivered += data.size; delivered <= RECEIVE } && data[0].toInt() != 1 && inbox.offer(data)
             2 -> { if (data.size <= 1100) spoken(data); true }
             3 -> data.size == 4 && lock.withLock {
                 val n = Engine.int(data, 0)

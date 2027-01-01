@@ -111,6 +111,11 @@ object Sandio {
     var voice by mutableStateOf<String?>(null)
     var talking by mutableStateOf(false)
     var incoming by mutableStateOf<Link?>(null)
+    /** Devices that ring because this phone called them. */
+    var ringing by mutableStateOf(emptySet<Link>())
+        private set
+    /** Nobody else was in the voice channel, so a call that nobody answers ends. */
+    private var waiting = false
     var background by mutableStateOf(true)
     /** When this phone began to look for the others in the room. */
     var since by mutableLongStateOf(0)
@@ -717,6 +722,7 @@ object Sandio {
             peers.remove(link.peer)
             offers.remove(link)
             if (incoming === link) hangUp(null)
+            if (link in ringing) declined(link)
             if (Screen.watching === link) { Screen.close(); notice = "The shared screen has ended." }
         }
     }
@@ -725,7 +731,10 @@ object Sandio {
     }
     private fun peer(key: String, f: (Peer) -> Peer) { main.post { peers[key]?.let { peers[key] = f(it) } } }
     fun renamed(key: String, name: String) = peer(key) { it.copy(name = name) }
-    fun voiceOf(key: String, channel: String?, muted: Boolean) = peer(key) { it.copy(voice = channel, muted = muted, speaking = it.speaking && channel != null && !muted) }
+    fun voiceOf(key: String, channel: String?, muted: Boolean) {
+        if (channel != null) main.post { links[key]?.takeIf { it in ringing }?.let { answered(it); waiting = false } }
+        peer(key) { it.copy(voice = channel, muted = muted, speaking = it.speaking && channel != null && !muted) }
+    }
     fun speaking(key: String?, on: Boolean) {
         if (key == null) main.post { talking = on } else peer(key) { it.copy(speaking = on) }
     }
@@ -860,6 +869,7 @@ object Sandio {
         if (voice == null) return
         voice = null
         talking = false
+        quiet()
         Voice.leave()
         announce()
         attach()
@@ -873,6 +883,51 @@ object Sandio {
     fun mute() { if (Voice.deaf) Voice.deafen(false).also { Voice.mute(false) } else Voice.mute(!Voice.muted); announce() }
     fun deafen() { Voice.deafen(!Voice.deaf); announce() }
 
+    /** The devices of this person that can ring. */
+    fun callable(m: Member): List<Link> {
+        if (apart || m.keys.any { it != key && peers[it]?.voice != null }) return emptyList()
+        return m.keys.mapNotNull { k -> links[k]?.takeIf { k != key && k in peers && it.room == active } }
+    }
+    /** Rings one person, or everyone else who is here. Needs the microphone permission. */
+    fun call(m: Member?) {
+        val r = room ?: return
+        val to = (if (m != null) listOf(m) else r.members.filter { it.key != r.me }).flatMap(::callable) - ringing
+        if (to.isEmpty()) { notice = if (m == null) "Nobody here to call right now." else "${m.name} can’t be called right now."; return }
+        if (voice == null) {
+            val v = r.channels.firstOrNull { it.voice } ?: run { notice = "This room has no voice channel yet."; return }
+            val empty = peers.values.none { it.voice == v.id }
+            joinVoice(v.id)
+            if (voice == null) return
+            waiting = empty
+        }
+        to.forEach { it.tell(Control.packet("Calling", "Ring")) }
+        ringing = ringing + to
+        main.removeCallbacks(unanswered)
+        main.postDelayed(unanswered, 30_000)
+    }
+    private val unanswered = Runnable { if (ringing.isNotEmpty()) { quiet(); ended("No answer.") } }
+    private fun quiet() {
+        main.removeCallbacks(unanswered)
+        ringing.forEach { it.tell(Control.packet("Calling", "Cancel")) }
+        ringing = emptySet()
+    }
+    /** One device answered, so the same person's others stop ringing. */
+    private fun answered(link: Link) {
+        val person = liveRoom?.person(link.peer)
+        val others = ringing.filter { it !== link && person != null && it.peer in person.keys }.toSet()
+        others.forEach { it.tell(Control.packet("Calling", "Cancel")) }
+        ringing = ringing - link - others
+        if (ringing.isEmpty()) main.removeCallbacks(unanswered)
+    }
+    private fun declined(link: Link) {
+        answered(link)
+        if (ringing.isEmpty()) ended("Call declined or disconnected.")
+    }
+    private fun ended(why: String) {
+        if (waiting && peers.values.none { it.voice == voice }) leaveVoice(why) else notice = why
+        waiting = false
+    }
+
     fun calling(link: Link, signal: String) = main.post {
         when (signal) {
             "Ring" -> if (apart || link.room != active || voice != null || incoming != null) link.tell(Control.packet("Calling", "Decline")) else {
@@ -884,6 +939,7 @@ object Sandio {
                 }, 30_000)
             }
             "Cancel" -> if (incoming === link) hangUp(null)
+            "Decline" -> if (link in ringing) declined(link)
         }
     }
     /** True accepts, false declines, null only stops ringing. */

@@ -7,7 +7,7 @@ use crate::{
     peer,
     profile::Profile,
     room::Room,
-    screen::{self, Host, Input, Picture, Preset, Viewer},
+    screen::{self, Host, Input, Picture, Preset, Quality, Viewer},
     spatial::Spatial,
     voice::{self, Call, Mixer},
 };
@@ -551,16 +551,17 @@ impl Mesh {
     pub fn picture(&self) -> Arc<Picture> {
         self.picture.lock().unwrap().clone()
     }
-    pub fn go_live(self: &Arc<Self>, preset: Preset, audio: bool, target: crate::sources::Target) {
+    pub fn go_live(self: &Arc<Self>, quality: Quality, audio: bool, target: crate::sources::Target) {
         if let Some(host) = self.host() {
             self.grant(None);
+            self.set_quality(quality);
             host.audio.store(false, Ordering::Release);
             host.select(target);
             host.audio.store(audio, Ordering::Release);
             return;
         }
         self.stop_live();
-        let host = Host::new(preset);
+        let host = Host::new(quality);
         host.select(target);
         host.audio.store(audio, Ordering::Release);
         let cursor_host = host.clone();
@@ -573,7 +574,7 @@ impl Mesh {
             })
         });
         *self.host.lock().unwrap() = Some(host.clone());
-        self.broadcast(|| Command::Live(Some(preset)));
+        self.broadcast(|| Command::Live(Some(quality.preset.known())));
         let mesh = self.clone();
         thread::spawn(move || {
             let result = screen::capture(&host, |on| {
@@ -594,6 +595,16 @@ impl Mesh {
                 }));
             }
         });
+    }
+    /// Changes a running share. Viewers keep watching.
+    pub fn set_quality(&self, quality: Quality) {
+        let Some(host) = self.host() else { return };
+        let before = host.quality().preset.known();
+        host.set_quality(quality);
+        let now = quality.preset.known();
+        if now != before {
+            self.broadcast(|| Command::Live(Some(now)));
+        }
     }
     pub fn stop_live(&self) {
         if let Some(h) = self.host.lock().unwrap().take() {
@@ -794,7 +805,7 @@ impl Mesh {
             room: room_name.unwrap_or_default(),
             voice: self.channel.lock().unwrap().clone(),
             muted: self.muted.load(Ordering::Acquire) || self.deaf.load(Ordering::Acquire),
-            live: self.host().map(|h| h.preset),
+            live: self.host().map(|h| h.quality().preset.known()),
         })?;
         drop(current);
         let deadline = Instant::now() + Duration::from_secs(6);
@@ -1997,7 +2008,7 @@ mod tests {
     fn jpeg_feedback_survives_rewatch_and_file_transfer() {
         let room = Room::create("Den").unwrap();
         let (a, b) = (Node::new("A", &room), Node::new("B", &room));
-        let host = Host::new(Preset::P720);
+        let host = Host::new(Preset::P720.into());
         *a.mesh.host.lock().unwrap() = Some(host.clone());
         link(&a, &b);
         let id = b.id_of("A");
@@ -2060,7 +2071,7 @@ mod tests {
             Node::new("B", &room),
             Node::new("C", &room),
         );
-        *a.mesh.host.lock().unwrap() = Some(Host::new(Preset::P1080));
+        *a.mesh.host.lock().unwrap() = Some(Host::new(Preset::P1080.into()));
         let host = a.mesh.host().unwrap();
         link(&a, &b);
         let b_id = a.id_of("B");
@@ -2103,7 +2114,7 @@ mod tests {
         b.mesh.watch(Some(ana));
         b.wait(|e| matches!(e, Event::WatchEnded));
         assert_eq!(b.mesh.watching(), None);
-        *a.mesh.host.lock().unwrap() = Some(Host::new(Preset::P720));
+        *a.mesh.host.lock().unwrap() = Some(Host::new(Preset::P720.into()));
         a.mesh.broadcast(|| Command::Live(Some(Preset::P720)));
         b.wait(|e| matches!(e, Event::Live(id, Some(Preset::P720)) if *id == ana));
         b.mesh.watch(Some(ana));
@@ -2146,7 +2157,7 @@ mod tests {
         use windows::Win32::Graphics::{Direct3D11::*, Dxgi::Common::*};
         let room = Room::create("Test").unwrap();
         let (a, b) = (Node::new("Alice", &room), Node::new("Bob", &room));
-        let host = Host::new(Preset::P1080);
+        let host = Host::new(Preset::P1080.into());
         *a.mesh.host.lock().unwrap() = Some(host.clone());
         link(&a, &b);
         b.mesh.watch(Some(b.id_of("Alice")));
@@ -2183,7 +2194,7 @@ mod tests {
                 tex.unwrap()
             })
             .collect();
-        let mut enc = crate::media::Encoder::new(&frames[0], Preset::P1080, 32_000_000, 0).unwrap();
+        let mut enc = crate::media::Encoder::new(&frames[0], Preset::P1080.into(), 32_000_000, 0).unwrap();
         let pic = b.mesh.picture();
         let events = b.rx.clone();
         let viewer = pic.clone();
@@ -2257,7 +2268,7 @@ mod tests {
         let mut decoder = None;
         for level in [0, 1, 2, 0] {
             let mut enc =
-                crate::media::Encoder::new(&frames[0], Preset::P1080, 24_000_000, level).unwrap();
+                crate::media::Encoder::new(&frames[0], Preset::P1080.into(), 24_000_000, level).unwrap();
             let mut decoded = 0;
             for (i, texture) in frames.iter().enumerate() {
                 let frame = enc.frame(Some(texture), i == 0).unwrap();
@@ -2290,7 +2301,7 @@ mod tests {
         link(&a, &b);
         a.id_of("Ben");
         let ana = b.id_of("Ana");
-        a.mesh.go_live(preset, false, Default::default());
+        a.mesh.go_live(preset.into(), false, Default::default());
         b.wait(|e| matches!(e, Event::Live(_, Some(_))));
         b.mesh.watch(Some(ana));
         let start = Instant::now();

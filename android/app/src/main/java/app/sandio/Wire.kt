@@ -10,6 +10,8 @@ import org.json.JSONObject
 const val BLOCK = 48 * 1024
 const val PART = 32 * 1024
 const val WINDOW = 256 * 1024
+/** What the engine lets one person have on the way here. */
+const val RECEIVE = 4 * WINDOW
 
 private val HEX = "0123456789abcdef".toCharArray()
 

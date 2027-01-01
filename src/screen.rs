@@ -34,51 +34,68 @@ pub enum Preset {
     P720,
     #[default]
     P1080,
+    P1440,
     P2160,
 }
 impl Preset {
-    pub const ALL: [Preset; 3] = [Preset::P720, Preset::P1080, Preset::P2160];
+    pub const ALL: [Preset; 4] = [Self::P720, Self::P1080, Self::P1440, Self::P2160];
+    /// The label for other people. Older versions don't know every size.
+    pub fn known(self) -> Self {
+        match self {
+            Self::P1440 => Self::P1080,
+            p => p,
+        }
+    }
     pub fn size(self) -> (usize, usize) {
         match self {
             Preset::P720 => (1280, 720),
             Preset::P1080 => (1920, 1080),
+            Preset::P1440 => (2560, 1440),
             Preset::P2160 => (3840, 2160),
-        }
-    }
-    pub fn fps(self) -> u32 {
-        match self {
-            Preset::P720 => 30,
-            Preset::P1080 => 60,
-            Preset::P2160 => 24,
-        }
-    }
-    /// Per-viewer motion targets. Quality adapts to measured delivery.
-    pub fn mbps(self) -> u32 {
-        match self {
-            Preset::P720 => 40,
-            Preset::P1080 => 175,
-            Preset::P2160 => 250,
-        }
-    }
-    pub fn gpu_mbps(self) -> u32 {
-        match self {
-            Self::P720 => 10,
-            Self::P1080 => 32,
-            Self::P2160 => 55,
         }
     }
     pub fn name(self) -> &'static str {
         match self {
             Preset::P720 => "720p",
             Preset::P1080 => "1080p",
+            Preset::P1440 => "1440p",
             Preset::P2160 => "4K",
         }
     }
-    pub fn hint(self) -> &'static str {
-        match self {
-            Preset::P720 => "Light. Good for Wi-Fi and several viewers.",
-            Preset::P1080 => "Smooth motion. Best for games and video.",
-            Preset::P2160 => "Sharpest text. Use Ethernet and a 4K display.",
+}
+
+/// What the person who shares has chosen. It can change at any time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Quality {
+    pub preset: Preset,
+    pub fps: u32,
+    /// The most megabits per second for each viewer. 0 leaves it to Sandio.
+    pub limit: u32,
+}
+impl Quality {
+    pub const LIMITS: [u32; 5] = [0, 5, 10, 20, 40];
+    /// Megabits per second that a moving picture of this size can use well.
+    pub fn mbps(self) -> u32 {
+        let full = match self.preset {
+            Preset::P720 => 14,
+            Preset::P1080 => 35,
+            Preset::P1440 => 50,
+            Preset::P2160 => 80,
+        };
+        let best = if self.fps > 30 { full } else { full * 3 / 5 };
+        if self.limit == 0 { best } else { best.min(self.limit) }
+    }
+    /// Separate pictures need far more than video for the same motion.
+    fn bits(self, hardware: bool) -> u32 {
+        self.mbps() * 1_000_000 * if hardware || self.limit > 0 { 1 } else { 5 }
+    }
+}
+impl From<Preset> for Quality {
+    fn from(preset: Preset) -> Self {
+        Self {
+            preset,
+            fps: 60,
+            limit: 0,
         }
     }
 }
@@ -117,6 +134,7 @@ pub fn fit_level(w: usize, h: usize, preset: Preset, level: usize) -> (usize, us
     let mh = match preset {
         Preset::P720 => [720, 576, 480],
         Preset::P1080 => [1080, 900, 720],
+        Preset::P1440 => [1440, 1080, 720],
         Preset::P2160 => [2160, 1440, 1080],
     }[level];
     let mw = mh * 16 / 9;
@@ -128,36 +146,6 @@ pub fn fit_level(w: usize, h: usize, preset: Preset, level: usize) -> (usize, us
         ((w as f64 * s).round() as usize).max(2) & !1,
         ((h as f64 * s).round() as usize).max(2) & !1,
     )
-}
-
-/// One step down after two congested windows. Require a longer period
-/// of healthy delivery before raising resolution to prevent oscillation.
-#[derive(Default)]
-struct Resolution {
-    level: usize,
-    pressure: i8,
-}
-impl Resolution {
-    fn sample(&mut self, blocked: u32, delay: Duration, interval: Duration) {
-        if blocked >= 3 || delay > (interval * 2).max(Duration::from_millis(45)) {
-            self.pressure = self.pressure.max(0) + 1;
-            if self.pressure >= 2 {
-                self.level = (self.level + 1).min(2);
-                self.pressure = 0;
-            }
-        } else if blocked == 0
-            && !delay.is_zero()
-            && delay < interval.max(Duration::from_millis(22))
-        {
-            self.pressure = self.pressure.min(0) - 1;
-            if self.pressure <= -10 {
-                self.level = self.level.saturating_sub(1);
-                self.pressure = 0;
-            }
-        } else {
-            self.pressure = 0;
-        }
-    }
 }
 
 /// Box filter: each output pixel averages the source pixels it covers.
@@ -402,7 +390,7 @@ pub fn thumbnail(target: crate::sources::Target) -> Option<(Arc<RenderImage>, bo
 
 pub struct Host {
     reports: Mutex<HashMap<u64, (Report, Instant)>>,
-    pub preset: Preset,
+    quality: Mutex<Quality>,
     source: Mutex<crate::sources::Target>,
     pub stop: Arc<AtomicBool>,
     pub paused: AtomicBool,
@@ -417,9 +405,9 @@ impl Host {
     pub fn first_viewer(&self) -> Viewer {
         self.viewers.lock().unwrap()[0].clone()
     }
-    pub fn new(preset: Preset) -> Arc<Self> {
+    pub fn new(quality: Quality) -> Arc<Self> {
         Arc::new(Self {
-            preset,
+            quality: Mutex::new(quality),
             source: Mutex::default(),
             reports: Mutex::default(),
             stop: Arc::new(AtomicBool::new(false)),
@@ -430,6 +418,12 @@ impl Host {
             serial: AtomicU64::new(0),
             stats: Mutex::new(Stats::default()),
         })
+    }
+    pub fn quality(&self) -> Quality {
+        *self.quality.lock().unwrap()
+    }
+    pub fn set_quality(&self, quality: Quality) {
+        *self.quality.lock().unwrap() = quality
     }
     pub fn target(&self) -> crate::sources::Target {
         *self.source.lock().unwrap()
@@ -567,16 +561,90 @@ struct Track {
     sent_q: Vec<u8>,
 }
 
-/// Resist short bursts of jitter. On a persistently congested link lower
-/// the video budget quickly and probe upward slowly after recovery.
-fn adapt(bits: u32, ceiling: u32, blocked: u32, delay: Duration, interval: Duration) -> u32 {
-    let slow = delay > (interval * 2).max(Duration::from_millis(40));
-    if blocked >= 2 || slow {
-        (bits * 7 / 10).max(2_000_000)
-    } else if blocked == 0 && delay < interval.max(Duration::from_millis(24)) {
-        (bits + (bits / 12).max(400_000)).min(ceiling)
-    } else {
-        bits
+const START: u32 = 12_000_000;
+const LEAST: u32 = 1_500_000;
+
+/// Picks how many bits to send. A long way to a viewer is normal: only frames that pile up
+/// on top of it, or go missing, mean too much. Then it follows what really arrived, and
+/// carefully looks for more.
+struct Pace {
+    bits: u32,
+    level: usize,
+    /// The rate at which the link filled up the last time.
+    full: Option<u32>,
+    wait: u8,
+    calm: u32,
+    votes: i8,
+}
+impl Pace {
+    fn new(bits: u32) -> Self {
+        Self {
+            bits,
+            level: 0,
+            full: None,
+            wait: 0,
+            calm: 0,
+            votes: 0,
+        }
+    }
+    fn changed(&mut self) {
+        self.level = 0;
+        self.votes = 0;
+        self.bits = self.bits.max(START);
+    }
+    fn update(&mut self, top: u32, queue: Duration, blocked: u32, got: f64, interval: Duration) {
+        let late = (interval * 2).max(Duration::from_millis(45));
+        if queue > late || blocked >= 4 {
+            self.calm = 0;
+            // The last step needs a moment before it shows.
+            if self.wait > 0 && queue < late * 5 {
+                self.wait -= 1;
+                return;
+            }
+            let bits = f64::from(self.bits);
+            self.bits = (got * 0.88).clamp(bits * 0.5, bits * 0.88) as u32;
+            self.full = Some(self.bits);
+            self.wait = 2;
+        } else {
+            self.wait = 0;
+            self.calm += 1;
+            if self.calm > 50 {
+                self.full = None;
+            }
+            // A still screen says nothing about what the link can carry.
+            if blocked == 0 && queue < late / 2 && got * 3. > f64::from(self.bits) {
+                let step = match self.full {
+                    None => self.bits / 4,
+                    Some(full) if self.bits < full / 10 * 9 => self.bits / 7,
+                    Some(_) => self.bits / 50,
+                };
+                self.bits += step.max(50_000);
+            }
+        }
+        self.bits = self.bits.clamp(LEAST.min(top), top);
+    }
+    /// A smaller sharp picture beats a large smeared one.
+    fn resize(&mut self, quality: Quality, hardware: bool) {
+        let need = |level: usize| {
+            let (_, h) = fit_level(7680, 4320, quality.preset, level);
+            let pixels = (h * h * 16 / 9) as f64 * f64::from(quality.fps);
+            pixels * if hardware { 0.04 } else { 0.2 }
+        };
+        let bits = f64::from(self.bits);
+        if self.level < 2 && bits < need(self.level) {
+            self.votes = self.votes.max(0) + 1;
+        } else if self.level > 0 && bits > need(self.level - 1) * 1.4 {
+            self.votes = self.votes.min(0) - 1;
+        } else {
+            self.votes = 0;
+        }
+        if self.votes >= 3 {
+            self.level += 1;
+            self.votes = 0;
+        } else if self.votes <= -5 {
+            self.level -= 1;
+            self.votes = 0;
+        }
     }
 }
 
@@ -640,9 +708,8 @@ pub fn capture(host: &Host, changed_state: impl Fn(bool)) -> Result<()> {
     let _runtime = crate::sources::Runtime::start();
     let key = StopKey::register()
         .map_err(|_| anyhow::anyhow!("F8 is busy. Free that shortcut and try again."))?;
-    let preset = host.preset;
-    let fps = preset.fps();
-    let interval = Duration::from_secs_f64(1. / f64::from(fps));
+    let mut quality = host.quality();
+    let mut interval = Duration::from_secs_f64(1. / f64::from(quality.fps));
     let mut gpu: Option<GpuEncoder> = None;
     let mut disabled = false;
     let mut hardware = false;
@@ -658,9 +725,9 @@ pub fn capture(host: &Host, changed_state: impl Fn(bool)) -> Result<()> {
     let mut blocked = 0u32;
     let mut last_adjust = Instant::now();
     let mut last_key = None;
-    let mut cpu_budget = preset.mbps() * 1_000_000;
     let mut dynamic = true;
-    let mut scale = Resolution::default();
+    let mut pace = Pace::new(START);
+    let mut confirmed = HashMap::new();
     let mut next = Instant::now();
 
     let mut opened = Instant::now();
@@ -675,6 +742,18 @@ pub fn capture(host: &Host, changed_state: impl Fn(bool)) -> Result<()> {
             disabled = false;
             retry = Instant::now();
             paused(true);
+        }
+        let wanted = host.quality();
+        if wanted != quality {
+            if wanted.preset != quality.preset || wanted.fps != quality.fps {
+                // A new encoder starts with a whole picture.
+                gpu = None;
+                flush_at = None;
+                have = false;
+            }
+            quality = wanted;
+            interval = Duration::from_secs_f64(1. / f64::from(quality.fps));
+            pace.changed();
         }
         if !target.available() {
             anyhow::bail!("The shared window or display was closed.")
@@ -734,11 +813,9 @@ pub fn capture(host: &Host, changed_state: impl Fn(bool)) -> Result<()> {
                 }
             }
             opened = Instant::now();
-            scale = Resolution::default();
             last_adjust = opened;
             last_key = None;
             blocked = 0;
-            cpu_budget = preset.mbps() * 1_000_000;
             next = opened;
             (window, sent_bytes, sent_frames) = (opened, 0, 0);
         }
@@ -761,31 +838,27 @@ pub fn capture(host: &Host, changed_state: impl Fn(bool)) -> Result<()> {
             blocked += 1;
         }
         if now.duration_since(last_adjust) >= Duration::from_millis(600) {
-            let delay = viewers
+            let secs = now.duration_since(last_adjust).as_secs_f64();
+            let queue = viewers
                 .iter()
-                .filter_map(|v| v.slot.latency())
+                .map(|v| v.slot.queueing())
                 .max()
                 .unwrap_or_default();
-            scale.sample(blocked, delay, interval);
-            if let Some(enc) = &mut gpu {
-                let bits = adapt(
-                    enc.bitrate,
-                    preset.gpu_mbps() * 1_000_000,
-                    blocked,
-                    delay,
-                    interval,
-                );
-                if dynamic && bits != enc.bitrate {
-                    dynamic = enc.set_rate(bits);
+            let mut got = f64::INFINITY;
+            confirmed.retain(|id, _| viewers.iter().any(|v| v.id == *id));
+            for v in &viewers {
+                let total = v.slot.delivered();
+                if let Some(before) = confirmed.insert(v.id, total) {
+                    got = got.min((total.saturating_sub(before)) as f64 * 8. / secs);
                 }
-            } else if !hardware {
-                cpu_budget = adapt(
-                    cpu_budget,
-                    preset.mbps() * 1_000_000,
-                    blocked,
-                    delay,
-                    interval,
-                );
+            }
+            pace.update(quality.bits(hardware), queue, blocked, got, interval);
+            pace.resize(quality, hardware);
+            if let Some(enc) = &mut gpu
+                && dynamic
+                && pace.bits != enc.bitrate
+            {
+                dynamic = enc.set_rate(pace.bits);
             }
             last_adjust = now;
             blocked = 0;
@@ -807,10 +880,12 @@ pub fn capture(host: &Host, changed_state: impl Fn(bool)) -> Result<()> {
                     continue;
                 }
             };
-            let resize = tex.is_some() && gpu.as_ref().is_some_and(|enc| enc.level != scale.level);
+            let resize = tex.is_some() && gpu.as_ref().is_some_and(|enc| enc.level != pace.level);
+            // Whole pictures are large. One slow viewer must not fill everyone's link with them.
+            let apart = Duration::from_millis(if viewers.len() > 1 { 1000 } else { 250 });
             let key = gpu.is_none()
                 || resize
-                || (last_key.is_none_or(|at: Instant| at.elapsed() >= Duration::from_millis(250))
+                || (last_key.is_none_or(|at: Instant| at.elapsed() >= apart)
                     && viewers
                         .iter()
                         .any(|v| !v.synced.load(Ordering::Acquire) && v.slot.available()));
@@ -824,26 +899,14 @@ pub fn capture(host: &Host, changed_state: impl Fn(bool)) -> Result<()> {
                     None
                 };
                 let result = (|| -> Result<_> {
-                    if resize {
-                        let bits = gpu.take().unwrap().bitrate;
+                    if resize || gpu.is_none() {
+                        gpu = None;
+                        pace.bits = pace.bits.min(quality.bits(true));
                         gpu = Some(GpuEncoder::new(
                             tex.as_ref().unwrap(),
-                            preset,
-                            bits,
-                            scale.level,
-                        )?);
-                    } else if gpu.is_none() {
-                        let bits = viewers
-                            .iter()
-                            .filter_map(|v| v.slot.throughput())
-                            .map(|n| (n * 0.72) as u32)
-                            .fold(preset.gpu_mbps() * 1_000_000, u32::min)
-                            .max(2_000_000);
-                        gpu = Some(GpuEncoder::new(
-                            tex.as_ref().unwrap(),
-                            preset,
-                            bits,
-                            scale.level,
+                            quality,
+                            pace.bits,
+                            pace.level,
                         )?);
                     }
                     let enc = gpu.as_mut().unwrap();
@@ -927,7 +990,7 @@ pub fn capture(host: &Host, changed_state: impl Fn(bool)) -> Result<()> {
         if let Some((sw, sh)) = grabbed {
             paused(false);
             let src = (sw as usize, sh as usize);
-            let (w, h) = fit_level(src.0, src.1, preset, scale.level);
+            let (w, h) = fit_level(src.0, src.1, quality.preset, pace.level);
             if (cur.w, cur.h) != (w, h) {
                 cur = Canvas::new(w, h);
                 have = false;
@@ -979,7 +1042,7 @@ pub fn capture(host: &Host, changed_state: impl Fn(bool)) -> Result<()> {
         // Each ready viewer gets every tile that changed since its last frame,
         // plus a few still tiles refreshed at high quality.
         let q = rate.q.round() as u8;
-        let settle = fps / 3;
+        let settle = quality.fps / 3;
         let mut plans: Vec<(&Viewer, Vec<(usize, bool)>)> = vec![];
         for v in viewers.iter().filter(|v| v.slot.available()) {
             let t = &tracks[&v.id];
@@ -1050,13 +1113,8 @@ pub fn capture(host: &Host, changed_state: impl Fn(bool)) -> Result<()> {
                 t.sent_q[i] = if sharp { Q_SHARP } else { q };
             }
         }
-        // Aim below what the slowest viewer's link has shown it can carry.
-        let link = viewers
-            .iter()
-            .filter_map(|v| v.slot.throughput())
-            .fold(f64::INFINITY, f64::min);
-        let target = f64::from(cpu_budget).min(link * 0.75);
-        rate.update(motion.0, motion.1, g.len(), target / 8. / f64::from(fps));
+        let budget = f64::from(pace.bits) / 8. / f64::from(quality.fps);
+        rate.update(motion.0, motion.1, g.len(), budget);
         if window.elapsed() >= Duration::from_secs(1) {
             let secs = window.elapsed().as_secs_f32();
             let per_viewer = sent_frames as f32 / viewers.len() as f32;
@@ -1262,7 +1320,7 @@ pub(crate) mod tests {
             (ticks(k) + ticks(u)) as f64 / 1e7
         }
         for hardware in [false, true] {
-            let host = Host::new(Preset::P1080);
+            let host = Host::new(Preset::P1080.into());
             let (hi, _) = crossbeam_channel::bounded(1);
             let (video, rx) = crossbeam_channel::bounded(1);
             host.add_viewer(Viewer {
@@ -1308,7 +1366,7 @@ pub(crate) mod tests {
 
     #[test]
     fn share_audio_follows_permission_and_watch_state() {
-        let host = Host::new(Preset::P720);
+        let host = Host::new(Preset::P720.into());
         let watch = |id, audio| {
             let (hi, rx) = crossbeam_channel::bounded(4);
             let (video, _) = crossbeam_channel::bounded(1);
@@ -1371,8 +1429,8 @@ pub(crate) mod tests {
         let fast = Arc::new(VideoSlot::new(true));
         let frame = Arc::new(vec![1]);
         for i in 0..12 {
-            assert_eq!(slow.queue(&out, frame.clone()), i < 3);
-            if i < 3 {
+            assert_eq!(slow.queue(&out, frame.clone()), i < 5);
+            if i < 5 {
                 rx.recv().unwrap().slot.busy.store(false, Ordering::Release);
             }
             assert!(fast.queue(&out, frame.clone()));
@@ -1382,11 +1440,6 @@ pub(crate) mod tests {
         assert!(!slow.available());
         slow.received();
         assert!(slow.available());
-        let period = Duration::from_millis(17);
-        let lower = adapt(32_000_000, 32_000_000, 3, Duration::ZERO, period);
-        assert!(lower < 32_000_000);
-        assert!(adapt(lower, 32_000_000, 0, Duration::from_millis(80), period) < lower);
-        assert!(adapt(lower, 32_000_000, 0, Duration::from_millis(12), period) > lower);
     }
     #[test]
     fn tiles_roundtrip_and_resize() {
@@ -1425,23 +1478,61 @@ pub(crate) mod tests {
         assert!(apply(&mut out, &[b"junk".to_vec()]).is_err());
     }
 
+    /// A link with a round trip, a top speed and a queue, in steps of 600 ms.
+    fn drive(pace: &mut Pace, q: Quality, carry: f64, waiting: &mut f64, steps: usize) -> Vec<f64> {
+        let interval = Duration::from_secs_f64(1. / f64::from(q.fps));
+        (0..steps)
+            .map(|_| {
+                let sent = f64::from(pace.bits) * 0.6;
+                let moved = (sent + *waiting).min(carry * 0.6);
+                *waiting = (sent + *waiting - moved).min(carry * 0.5);
+                let queue = Duration::from_secs_f64(*waiting / carry);
+                pace.update(q.bits(true), queue, 0, moved / 0.6, interval);
+                pace.resize(q, true);
+                f64::from(pace.bits)
+            })
+            .collect()
+    }
     #[test]
-    fn adaptive_size_recovers_after_sustained_headroom() {
-        let mut s = Resolution::default();
-        let dt = Duration::from_millis(17);
-        for (idx, want) in [0, 1, 1, 2, 2, 2].into_iter().enumerate() {
-            s.sample(4, dt * 4, dt);
-            assert_eq!(s.level, want, "window {idx}");
+    fn pace_finds_and_keeps_what_a_link_carries() {
+        let q = Quality::from(Preset::P1440);
+        let mut pace = Pace::new(START);
+        let mut waiting = 0.;
+        // Plenty of room: full quality within a few seconds.
+        let rates = drive(&mut pace, q, 90e6, &mut waiting, 10);
+        assert_eq!(rates[9], 50e6);
+        // Another download takes most of the line.
+        let rates = drive(&mut pace, q, 20e6, &mut waiting, 100);
+        let steady = &rates[10..];
+        assert!(steady.iter().all(|r| (13e6..22e6).contains(r)), "{steady:?}");
+        let mean = steady.iter().sum::<f64>() / steady.len() as f64;
+        assert!(mean > 16e6, "{mean}");
+        // It ends, and the quality comes back.
+        let rates = drive(&mut pace, q, 90e6, &mut waiting, 80);
+        assert_eq!(rates[79], 50e6);
+        assert_eq!(pace.level, 0);
+        // A poor link gets a smaller picture, not a smeared one.
+        drive(&mut pace, q, 4e6, &mut waiting, 30);
+        assert_eq!(pace.level, 2);
+        // A still screen neither raises nor lowers anything.
+        let before = pace.bits;
+        pace.update(q.bits(true), Duration::ZERO, 0, 10_000., Duration::from_millis(17));
+        assert_eq!(pace.bits, before);
+    }
+    #[test]
+    fn a_limit_holds_and_every_size_has_one() {
+        for preset in Preset::ALL {
+            for fps in [30, 60] {
+                for limit in Quality::LIMITS {
+                    let q = Quality { preset, fps, limit };
+                    assert!(q.mbps() > 0 && (limit == 0 || q.mbps() <= limit));
+                }
+            }
         }
-        assert_eq!(fit_level(2560, 1440, Preset::P1080, s.level), (1280, 720));
-        for _ in 0..20 {
-            s.sample(0, Duration::ZERO, dt);
-        }
-        assert_eq!(s.level, 2);
-        for _ in 0..20 {
-            s.sample(0, dt / 2, dt);
-        }
-        assert_eq!(s.level, 0);
+        let q = Quality { limit: 5, ..Preset::P1080.into() };
+        let mut pace = Pace::new(START);
+        drive(&mut pace, q, 90e6, &mut 0., 3);
+        assert_eq!(pace.bits, 5_000_000);
     }
     #[test]
     fn rate_control_converges() {
@@ -1469,7 +1560,8 @@ pub(crate) mod tests {
             let (w, h) = p.size();
             let g = Grid::new(w, h);
             let scenes = [scene(w, h, 0.), scene(w, h, 1.)];
-            let count = p.fps() * 2;
+            let q = Quality::from(p);
+            let count = q.fps * 2;
             let worker = thread::spawn(move || {
                 let mut assembler = Assembler::default();
                 let mut img = Canvas::default();
@@ -1485,11 +1577,11 @@ pub(crate) mod tests {
             });
             let slot = Arc::new(VideoSlot::default());
             let mut rate = Rate { q: 70. };
-            let budget = f64::from(p.mbps()) * 1e6 / 8. / f64::from(p.fps());
+            let budget = f64::from(q.bits(false)) / 8. / f64::from(q.fps);
             let mut bytes = 0;
             let start = Instant::now();
             for n in 0..count {
-                let at = Duration::from_secs_f64(f64::from(n) / f64::from(p.fps()));
+                let at = Duration::from_secs_f64(f64::from(n) / f64::from(q.fps));
                 thread::sleep(at.saturating_sub(start.elapsed()));
                 let c = &scenes[n as usize % 2];
                 let enc: Vec<_> = (0..g.len())
@@ -1577,7 +1669,7 @@ pub(crate) mod tests {
                     let t = Instant::now();
                     apply(&mut out, std::slice::from_ref(&frame)).unwrap();
                     let dec_ms = t.elapsed().as_secs_f64() * 1e3;
-                    let mbps = frame.len() as f64 * 8. * f64::from(preset.fps()) / 1e6;
+                    let mbps = frame.len() as f64 * 8. * 60. / 1e6;
                     println!(
                         "{:>5} {name:>8} {w}x{h} q{q}: {:>6.0} KB/frame  {:>5.0} Mbps full-motion  enc {enc_ms:>5.1} ms  dec {dec_ms:>5.1} ms  resize {resize_ms:.1} ms  diff {diff_ms:.1} ms",
                         preset.name(),

@@ -94,7 +94,7 @@ fun emoji(body: String): Boolean = body.length <= 24 && body.isNotBlank() && bod
 }
 
 @Composable
-fun ChatPage(room: Room, close: () -> Unit, stage: () -> Unit, talk: (String) -> Unit, page: (Page) -> Unit) {
+fun ChatPage(room: Room, close: () -> Unit, stage: () -> Unit, talk: (String) -> Unit, call: (Member) -> Unit, page: (Page) -> Unit) {
     val channel = room.channels.firstOrNull { it.id == Sandio.channel }
     DisposableEffect(Unit) {
         Sandio.reading = true
@@ -111,7 +111,10 @@ fun ChatPage(room: Room, close: () -> Unit, stage: () -> Unit, talk: (String) ->
             if (!Sandio.apart) room.channels.firstOrNull { it.voice }?.let { v ->
                 val inside = Sandio.voice != null
                 val busy = Sandio.peers.values.any { it.voice == v.id }
-                Tap("headphones", if (inside) "Open the call" else "Join voice", Modifier.padding(end = 6.dp), fill = if (inside || busy) Green else Panel, size = 44.dp) {
+                // With two people, calling is what this button is for.
+                val other = room.members.singleOrNull { it.key != room.me }?.takeIf { !inside && !busy && Sandio.callable(it).isNotEmpty() }
+                if (other != null) Tap("phone", "Call ${other.name}", Modifier.padding(end = 6.dp), fill = Panel, size = 44.dp) { call(other) }
+                else Tap("headphones", if (inside) "Open the call" else "Join voice", Modifier.padding(end = 6.dp), fill = if (inside || busy) Green else Panel, size = 44.dp) {
                     if (inside) stage() else talk(v.id)
                 }
             }

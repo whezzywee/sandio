@@ -280,7 +280,7 @@ mod tests {
         assert!(!target.available());
         assert_eq!(target.process(), Some(999));
         assert_eq!(Target::Primary.process(), None);
-        let host = Host::new(Preset::P720);
+        let host = Host::new(Preset::P720.into());
         let (hi, audio) = crossbeam_channel::bounded(1);
         let (video, _) = crossbeam_channel::bounded(1);
         host.add_viewer(Viewer {
@@ -374,7 +374,7 @@ mod tests {
             assert!(image[(160, 90)][0].abs_diff(expected) < 4);
             assert_eq!(image[(160, 90)][3], 255);
         }
-        let host = Host::new(Preset::P720);
+        let host = Host::new(Preset::P720.into());
         host.select(black);
         let mut decoder = None;
         let mut gpu = false;
