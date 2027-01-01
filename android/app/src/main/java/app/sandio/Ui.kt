@@ -70,8 +70,8 @@ fun Main() {
             when (it) {
                 Phase.Starting -> Box(Modifier.fillMaxSize())
                 Phase.Broken -> Broken()
-                Phase.Link -> Linking()
-                Phase.Ready -> Home()
+                Phase.Link -> key(Sandio.session) { Linking() }
+                Phase.Ready -> key(Sandio.session) { Home() }
             }
         }
         Notice(Modifier.align(Alignment.TopCenter))

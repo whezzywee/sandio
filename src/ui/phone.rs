@@ -219,7 +219,7 @@ impl Room {
         let body = col().gap_3().w_full().max_w(px(400.));
         if self.mesh.signed_in() {
             return body
-                .child(row().gap_3().child(self.avatar(None, "", 56., false)).child(
+                .child(row().gap_3().child(self.avatar(None, 56., false)).child(
                     col()
                         .child(title(format!("Hi {}", self.config.name), 22.))
                         .child(text("You’re signed in on this PC.", 14., GRAY)),

@@ -157,22 +157,22 @@ private fun upright(place: Markup.Place?) = when (place) {
     else -> Alignment.Top
 }
 
-/** [rows]: how many rows are around this, because only the outer ones make their parts equally tall. */
+/** [rows]: how many rows are around this, because only the outer ones make their parts equally tall. [fill]: as wide as there is space. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Piece(item: Markup.Item, ink: Color, modifier: Modifier, rows: Int) {
+private fun Piece(item: Markup.Item, ink: Color, modifier: Modifier, rows: Int, fill: Boolean) {
     when (item) {
         is Markup.Words -> Written(item.runs, ink, modifier)
         is Markup.Line -> FlowRow(modifier, across(5.dp, item.place), Arrangement.spacedBy(5.dp)) {
-            for (i in item.items) Piece(i, ink, Modifier.align(Alignment.CenterVertically), rows)
+            for (i in item.items) Piece(i, ink, Modifier.align(Alignment.CenterVertically), rows, false)
         }
-        is Markup.Block -> Boxed(item, ink, modifier, rows)
+        is Markup.Block -> Boxed(item, ink, modifier, rows, fill)
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Boxed(b: Markup.Block, ink: Color, outer: Modifier, rows: Int) {
+private fun Boxed(b: Markup.Block, ink: Color, outer: Modifier, rows: Int, fill: Boolean) {
     val f = b.frame
     val gap = (f.gap ?: if (b.items.size > 1) 6f else 0f).dp
     var m = outer.padding(sides(f.margin))
@@ -194,9 +194,9 @@ private fun Boxed(b: Markup.Block, ink: Color, outer: Modifier, rows: Int) {
                 val own = (i as? Markup.Block)?.frame
                 val free = own?.autoLeft == true || own?.autoRight == true
                 // A box is as wide as what is around it, unless something says otherwise.
-                val wide = own?.width == null && !free && (f.align == null || f.align == Markup.Place.Stretch)
+                val wide = (fill || f.width != null) && own?.width == null && !free && (f.align == null || f.align == Markup.Place.Stretch)
                 val at = if (!free) side else if (own!!.autoLeft && own.autoRight) Alignment.CenterHorizontally else if (own.autoLeft) Alignment.End else Alignment.Start
-                Piece(i, ink, Modifier.align(at).then(if (wide && own?.most == null) Modifier.fillMaxWidth() else Modifier), rows)
+                Piece(i, ink, Modifier.align(at).then((own?.most as? Markup.Px)?.let { Modifier.widthIn(max = it.n.dp) } ?: Modifier).then(if (wide && own?.most !is Markup.Part) Modifier.fillMaxWidth() else Modifier), rows, wide)
             }
         }
         Markup.Flow.Row -> {
@@ -206,15 +206,15 @@ private fun Boxed(b: Markup.Block, ink: Color, outer: Modifier, rows: Int) {
                     val own = (i as? Markup.Block)?.frame
                     // The parts of a plain row share its width, like the tiles of a shelf.
                     val share = own?.grow ?: (own != null && own.stands && own.width == null && f.justify == null)
-                    Piece(i, ink, (if (share) Modifier.weight(1f) else if (own == null) Modifier.weight(1f, false) else Modifier).then(if (even && own != null) Modifier.fillMaxHeight() else Modifier), rows + 1)
+                    Piece(i, ink, (if (share) Modifier.weight(1f) else if (own == null) Modifier.weight(1f, false) else Modifier).then(if (even && own != null) Modifier.fillMaxHeight() else Modifier), rows + 1, share)
                 }
             }
         }
-        Markup.Flow.Wrap -> FlowRow(m, across(gap, f.justify), Arrangement.spacedBy(gap)) { for (i in b.items) Piece(i, ink, Modifier, rows) }
+        Markup.Flow.Wrap -> FlowRow(m, across(gap, f.justify), Arrangement.spacedBy(gap)) { for (i in b.items) Piece(i, ink, Modifier, rows, false) }
         Markup.Flow.Grid -> Column(m, Arrangement.spacedBy(gap)) {
             val even = rows < 2
             for (line in b.items.chunked(f.columns)) Row(if (even) Modifier.height(IntrinsicSize.Min) else Modifier, Arrangement.spacedBy(gap), upright(f.align)) {
-                for (i in line) Piece(i, ink, Modifier.weight(1f).then(if (even && i is Markup.Block) Modifier.fillMaxHeight() else Modifier), rows + 1)
+                for (i in line) Piece(i, ink, Modifier.weight(1f).then(if (even && i is Markup.Block) Modifier.fillMaxHeight() else Modifier), rows + 1, true)
                 repeat(f.columns - line.size) { Spacer(Modifier.weight(1f)) }
             }
         }
@@ -222,4 +222,4 @@ private fun Boxed(b: Markup.Block, ink: Color, outer: Modifier, rows: Int) {
 }
 
 @Composable
-fun PageBody(page: Markup.Page, ink: Color, modifier: Modifier = Modifier) = Boxed(page.body, ink, modifier.fillMaxWidth(), 0)
+fun PageBody(page: Markup.Page, ink: Color, modifier: Modifier = Modifier) = Boxed(page.body, ink, modifier.fillMaxWidth(), 0, true)

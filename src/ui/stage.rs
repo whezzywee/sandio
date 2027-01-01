@@ -245,7 +245,7 @@ impl Room {
             .pl_4()
             .pr_3()
             .gap(px(8.))
-            .child(self.avatar(self.watch, &name, 34., self.talking.contains(&self.watch)))
+            .child(self.avatar(self.watch, 34., self.talking.contains(&self.watch)))
             .child(
                 col()
                     .min_w_0()

@@ -326,25 +326,13 @@ impl Room {
             Some(p) => self.looks.get(&p),
         }
     }
-    pub(super) fn avatar(&self, id: Option<PeerId>, name: &str, n: f32, speaking: bool) -> Div {
-        if let Some(look) = self.look(id) {
-            return Self::portrait(
-                look.face.frame(speaking && !self.config.reduce_motion),
-                n,
-                speaking,
-            );
-        }
-        row()
-            .size(px(n))
-            .flex_none()
-            .rounded_full()
-            .justify_center()
-            .when(speaking, |d| d.shadow(glow()))
-            .bg(rgb(0x8a5a78))
-            .child(title(
-                name.chars().take(1).collect::<String>().to_uppercase(),
-                n * 0.42,
-            ))
+    /// Someone whose profile has not arrived yet has the default picture.
+    pub(super) fn avatar(&self, id: Option<PeerId>, n: f32, speaking: bool) -> Div {
+        let image = match self.look(id) {
+            Some(look) => look.face.frame(speaking && !self.config.reduce_motion),
+            None => self.faces[0].clone(),
+        };
+        Self::portrait(image, n, speaking)
     }
     pub(super) fn cover(&self, id: impl Into<ElementId>, art: Option<&Artwork>, r: f32) -> Div {
         let poster = art

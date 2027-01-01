@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -158,6 +159,9 @@ object Sandio {
     private var stopping = false
     /** What happens when everything of this account is closed. */
     private var closing: (() -> Unit)? = null
+    /** Changes with the account. Nothing that was open for one may stay open for the next, least of all "Delete". */
+    var session by mutableIntStateOf(0)
+        private set
     private val recalled = mutableSetOf<String>()
     private var failures = 0
     private var multicast: WifiManager.MulticastLock? = null
@@ -185,6 +189,7 @@ object Sandio {
     }
 
     private fun load() {
+        session++
         store = Store(app, accounts.home)
         Shared.open(accounts.shared())
         try {
@@ -580,6 +585,7 @@ object Sandio {
     private fun close(then: () -> Unit) {
         if (closing != null) return
         closing = then
+        session++
         main.removeCallbacks(again)
         leaveVoice(null)
         Screen.close()

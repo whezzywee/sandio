@@ -95,7 +95,7 @@ impl Room {
                 .px_2()
                 .py_1()
                 .gap(px(10.))
-                .child(self.faced(Some(id), &name, 38., false, here))
+                .child(self.faced(Some(id), 38., false, here))
                 .child(
                     col()
                         .flex_1()

@@ -466,7 +466,7 @@ impl Room {
             .flex_none()
             .px_4()
             .gap_3()
-            .child(self.avatar(author, &name, 36., false))
+            .child(self.avatar(author, 36., false))
             .child(
                 col()
                     .flex_1()

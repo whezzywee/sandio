@@ -220,7 +220,7 @@ fun Stage(room: Room, close: () -> Unit, ring: () -> Unit, reveal: () -> Unit, s
             Tap("chevron", "Keep talking and go back", onClick = close)
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 Title(room.channels.firstOrNull { it.id == id }?.name ?: "Voice", 17.sp, lines = 1)
-                Label((if (seats.size == 1) "Just you" else "${seats.size} in voice") + " · " + clock(seconds(Sandio.voiceSince)), 13.sp, Green)
+                Label((if (others.isEmpty()) "Just you" else "${others.size + 1} in voice") + " · " + clock(seconds(Sandio.voiceSince)), 13.sp, Green)
             }
             Tap("phone", "Call someone", onClick = ring)
         }
@@ -235,7 +235,7 @@ fun Stage(room: Room, close: () -> Unit, ring: () -> Unit, reveal: () -> Unit, s
             val across = if (wide) minOf(seats.size, 4) else columns
             val rows = (seats.size + across - 1) / across
             val high = maxOf(150.dp, (maxHeight - 24.dp - 10.dp * (rows - 1)) / rows)
-            Column(Modifier.fillMaxSize().verticalScroll(list, list.maxValue in 1..<Int.MAX_VALUE).padding(12.dp), Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.fillMaxSize().verticalScroll(list, list.maxValue in 24..<Int.MAX_VALUE).padding(12.dp), Arrangement.spacedBy(10.dp)) {
                 seats.chunked(across).forEach { line ->
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         line.forEach { s -> key(s.id) { Tile(s, Modifier.weight(1f).height(high), if (rows <= 2 && across == 1) 104 else 74, room.person(s.id ?: "")?.takeIf { it.key != room.me && !s.rings }?.let { m -> { show(m) } }, page) } }
@@ -335,7 +335,7 @@ fun Incoming(join: () -> Unit) {
 @Composable
 fun CallSheet(room: Room, call: (Member?) -> Unit, close: () -> Unit) = Menu(close) {
     Title("Call someone", 22.sp)
-    val others = room.members.filter { it.key != room.me }.sortedBy { Sandio.callable(it).isEmpty() }
+    val others = room.members.filter { it.key != room.me }.sortedBy { if (Sandio.callable(it).isNotEmpty()) 0 else if (Sandio.whyNot(it)?.startsWith("Already") == true) 1 else 2 }
     val can = others.filter { Sandio.callable(it).isNotEmpty() }
     if (others.isEmpty()) Label("Nobody else is in this room yet. Invite them from the room’s menu.", 15.sp)
     for (m in others) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {

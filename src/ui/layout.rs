@@ -195,7 +195,7 @@ impl Room {
                     .p_1()
                     .rounded_full()
                     .bg(rgb(BASE))
-                    .child(self.avatar(None, "", 77., false)),
+                    .child(self.avatar(None, 77., false)),
             )
             .child(
                 button(
@@ -370,7 +370,7 @@ impl Room {
             .rounded(px(12.))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(PANEL)))
-            .child(self.faced(Some(id), &m.name, 36., speaking, true))
+            .child(self.faced(Some(id), 36., speaking, true))
             .child(
                 col()
                     .flex_1()
@@ -437,7 +437,6 @@ impl Room {
     pub(super) fn faced(
         &self,
         id: Option<PeerId>,
-        name: &str,
         n: f32,
         speaking: bool,
         here: bool,
@@ -445,7 +444,7 @@ impl Room {
         div()
             .relative()
             .flex_none()
-            .child(self.avatar(id, name, n, speaking))
+            .child(self.avatar(id, n, speaking))
             .child(
                 div()
                     .absolute()
@@ -502,7 +501,7 @@ impl Room {
                     .rounded(px(12.))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(PANEL)))
-                    .child(self.faced(None, "", 36., self.speaking_self(), true))
+                    .child(self.faced(None, 36., self.speaking_self(), true))
                     .child(
                         col()
                             .flex_1()
@@ -608,7 +607,7 @@ impl Room {
             .cursor_pointer()
             .when(!here, |d| d.opacity(0.6))
             .hover(|s| s.bg(rgb(PANEL)).opacity(1.))
-            .child(self.faced(Some(id), &m.name, 34., false, here))
+            .child(self.faced(Some(id), 34., false, here))
             .child(
                 col()
                     .flex_1()
@@ -695,7 +694,7 @@ impl Room {
             .cursor_pointer()
             .hover(|s| s.bg(rgb(RAISED)))
             .tooltip(tip("Your profile"))
-            .child(self.faced(None, "", 38., self.speaking_self(), !self.offline))
+            .child(self.faced(None, 38., self.speaking_self(), !self.offline))
             .child(title(self.config.name.clone(), 14.5).flex_1().min_w_0().truncate())
             .on_click(cx.listener(|v, _, w, cx| {
                 v.show_person(None, w, cx);

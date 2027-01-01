@@ -358,7 +358,7 @@ impl Room {
                     .p_3()
                     .rounded(px(14.))
                     .bg(rgb(SIDE))
-                    .child(self.avatar(None, "", 40., false))
+                    .child(self.avatar(None, 40., false))
                     .child(
                         title(self.config.name.clone(), 15.)
                             .text_color(rgb(form.color))

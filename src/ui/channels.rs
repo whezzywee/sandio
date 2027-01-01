@@ -428,7 +428,7 @@ impl Room {
                             .rounded(px(9.))
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(PANEL)))
-                            .child(self.avatar(id, &name, 22., speaking))
+                            .child(self.avatar(id, 22., speaking))
                             .child(
                                 text(name.clone(), 13., if speaking { INK } else { GRAY })
                                     .flex_1()

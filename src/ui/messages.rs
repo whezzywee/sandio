@@ -452,7 +452,7 @@ impl Room {
                     .id(("message-face", seq))
                     .flex_none()
                     .cursor_pointer()
-                    .child(self.avatar(face, &name, 40., self.talking.contains(&line.author)))
+                    .child(self.avatar(face, 40., self.talking.contains(&line.author)))
                     .on_click(cx.listener(move |v, _, w, cx| {
                         v.show_person(face, w, cx);
                         cx.stop_propagation();

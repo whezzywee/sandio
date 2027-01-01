@@ -568,7 +568,7 @@ impl Room {
                 face,
                 false,
             ),
-            None => self.avatar(id, &name, face, false),
+            None => self.avatar(id, face, false),
         };
         let tile = col()
             .id(("caller", key))
@@ -712,7 +712,7 @@ impl Room {
             seats.insert(0, self.share_tile(host, w.is_window_active(), cx));
         }
         for (id, name) in ringing {
-            let portrait = self.avatar(Some(id), &name, face, false);
+            let portrait = self.avatar(Some(id), face, false);
             seats.push(
                 self.enter_panel(
                     ("ringing", id),
@@ -1162,7 +1162,7 @@ impl Room {
                 .w(px(78.))
                 .items_center()
                 .cursor_pointer()
-                .child(self.avatar(Some(id), &name, 40., self.talking.contains(&Some(id))))
+                .child(self.avatar(Some(id), 40., self.talking.contains(&Some(id))))
                 .child(
                     text(name, 12., INK)
                         .max_w(px(75.))
@@ -1415,7 +1415,7 @@ impl Room {
             .get(&id)
             .and_then(|v| self.live_room()?.channels.iter().find(|c| c.id == *v));
         let place = place.map_or("Voice".into(), |c| c.name.clone());
-        let portrait = self.avatar(Some(id), &name, 84., false);
+        let portrait = self.avatar(Some(id), 84., false);
         let card = col()
             .w(px(330.))
             .items_center()

@@ -187,7 +187,7 @@ impl Room {
                 .p_3()
                 .rounded(px(18.))
                 .bg(rgb(SIDE))
-                .child(self.faced(None, "", 58., false, !self.offline))
+                .child(self.faced(None, 58., false, !self.offline))
                 .child(
                     col()
                         .flex_1()

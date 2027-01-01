@@ -285,7 +285,7 @@ impl Render for Mini {
                     .relative()
                     .p(px(4.))
                     .tooltip(tip(name.clone()))
-                    .child(r.avatar(id, &name, 42., talking))
+                    .child(r.avatar(id, 42., talking))
                     .when(silent, |d| {
                         d.child(
                             row()
