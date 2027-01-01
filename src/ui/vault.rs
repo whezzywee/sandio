@@ -1416,7 +1416,18 @@ impl Room {
                     .child(text(label, 14., GRAY)),
             );
         }
-        let mut footer = row().flex_none().gap_2().h(px(34.));
+        // A full list leaves little empty space, so the strip below it counts too.
+        let mut footer = [MouseButton::Left, MouseButton::Right].into_iter().fold(
+            row().flex_none().gap_2().h(px(34.)),
+            |d, b| {
+                d.when(!view.error, |d| {
+                    d.on_mouse_down(
+                        b,
+                        cx.listener(|v, e: &MouseDownEvent, w, cx| v.open_space(e.position, w, cx)),
+                    )
+                })
+            },
+        );
         if let Some(total) = self.vaults.totals.get(&(tag, view.id.clone())) {
             let unit = if total.items == 1 { "item" } else { "items" };
             footer = footer.child(

@@ -343,12 +343,7 @@ impl Room {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let anchor = div().absolute().left(px(left));
         let anchor = if short {
-            // Right at the pointer, and above it near the bottom.
-            if y > height * 0.62 {
-                anchor.bottom(px((height - y + 6.).max(8.)))
-            } else {
-                anchor.top(px(y + 8.))
-            }
+            anchor
         } else if y > height * 0.6 {
             anchor.bottom(px((height - y + 34.).min((height - 430.).max(8.))))
         } else {
@@ -409,7 +404,18 @@ impl Room {
                 MouseButton::Right,
                 cx.listener(|v, _, w, cx| v.dismiss_menu(w, cx)),
             )
-            .child(anchor.child(self.enter_panel("picker-card", card)))
+            .child(if short {
+                // Right at the pointer, moved up when it would not fit below.
+                anchored()
+                    .position(point(menu.at.x - px(20.), menu.at.y + px(8.)))
+                    .snap_to_window_with_margin(px(8.))
+                    .child(self.enter_panel("picker-card", card))
+                    .into_any_element()
+            } else {
+                anchor
+                    .child(self.enter_panel("picker-card", card))
+                    .into_any_element()
+            })
     }
     pub(super) fn dismiss_menu(&mut self, w: &mut Window, cx: &mut Cx) {
         self.menu = None;
