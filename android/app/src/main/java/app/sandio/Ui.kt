@@ -74,6 +74,7 @@ fun Main() {
                 Phase.Ready -> key(Sandio.session) { Home() }
             }
         }
+        if (Sandio.phase == Phase.Ready) Updates()
         Notice(Modifier.align(Alignment.TopCenter))
     }
 }
@@ -391,7 +392,7 @@ private fun Bar(tab: Int, go: (Int) -> Unit) {
                 ) {
                     Box(Modifier.height(26.dp).graphicsLayer { scaleX = lift; scaleY = lift }, Alignment.Center) {
                         if (i == 2) Box(Modifier.border(1.5.dp, color, CircleShape).padding(3.dp)) { Avatar(null, 20.dp) } else Sym(icon, 22.dp, color)
-                        if (i == 0 && (unread || Sandio.requests.isNotEmpty())) Box(Modifier.align(Alignment.TopEnd).offset(5.dp, (-3).dp).semantics { contentDescription = "Something new" }) { Dot(Accent, 9.dp) }
+                        if (i == 0 && (unread || Sandio.requests.isNotEmpty()) || i == 2 && Update.waiting) Box(Modifier.align(Alignment.TopEnd).offset(5.dp, (-3).dp).semantics { contentDescription = "Something new" }) { Dot(Accent, 9.dp) }
                     }
                     Label(name, 12.sp, color, weight = FontWeight.SemiBold)
                 }

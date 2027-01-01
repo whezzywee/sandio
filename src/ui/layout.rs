@@ -97,37 +97,7 @@ impl Room {
             })
             .mr_2(),
         );
-        if self.config.lan_updates
-            && let Some(version) = self.mesh.updates.available()
-        {
-            b = b.child(
-                button(
-                    "restart-update",
-                    "download",
-                    &format!("Restart for {version}"),
-                    ACCENT,
-                    cx,
-                    |v, _, cx| {
-                        if v.joined
-                            || v.live.is_some()
-                            || v.watch.is_some()
-                            || v.playing.is_some()
-                            || v.saving.is_some()
-                            || v.preparing
-                            || !v.transfers.is_empty()
-                        {
-                            v.notify("Finish calls, streams and transfers before restarting.", cx);
-                        } else if v.mesh.updates.restart().is_ok() {
-                            cx.quit();
-                        } else {
-                            v.notify("Update failed. Close Sandio and run the installer.", cx);
-                        }
-                    },
-                )
-                .h(px(30.))
-                .mr_2(),
-            );
-        }
+        b = b.children(self.update_button(cx));
         for id in ["min", "max", "close"] {
             b = b.child(
                 row()

@@ -1,4 +1,4 @@
-Sandio 0.16  |  Windows x64
+Sandio 0.17  |  Windows x64
 
 YOUR PHONE
 Copy the APK to your Android phone and open it. Then either make an account there, or
@@ -8,14 +8,17 @@ To use a phone account on a new PC, choose Sign in on the PC and scan its code w
 phone. The numbers on both must match. You are then the same person on both.
 
 UPDATING FROM 0.10
-Everyone needs 0.16. It cannot talk to 0.10, and 0.10 cannot download it by itself.
+Everyone needs 0.17. It cannot talk to 0.10, and 0.10 cannot download it by itself.
 1. Close Sandio on every PC and run Sandio Setup. Use the same Windows accounts.
    Your rooms, settings and paired PCs are kept. Do not create a new room.
 2. ONE person opens the room and chooses Upgrade room. They become its owner.
 3. Everyone else opens the same room and waits. PCs you paired before join by themselves.
 
-After this, friends' PCs pass newer signed versions to each other. Click Restart in the
-title bar to apply one. Settings > Connection turns this off.
+UPDATES
+Sandio looks for new versions by itself and asks: Update restarts it as the new version,
+Later installs when you close Sandio, Skip leaves this version out. Friends' PCs also pass
+signed versions to each other. Settings > Connection has the switches and Check for updates.
+On the phone it is under You. Android asks once if Sandio may install its updates.
 
 FIRST TIME SETUP
 1. Close older copies. Run Sandio Setup on each PC and open Sandio from Start.
@@ -87,11 +90,11 @@ Keep the room code private. Anyone with it can ask to join and can see the inter
 addresses of members who are online. They cannot read messages.
 If the code leaks, or after a ban, choose Invite people > Reset invite code.
 
-If you cannot see each other, check that both PCs use 0.16 and the same code, and that the
+If you cannot see each other, check that both PCs use 0.17 and the same code, and that the
 owner, an admin or a moderator has the room open. At home, use Settings > Connection to
 try the other PC's local address. Guest Wi-Fi may block connections between PCs.
 Some mobile and company networks cannot connect directly. Try another network on one side.
 
 Room pictures and recently streamed vault parts are kept unencrypted on the device.
 
-No account or Sandio server is needed. Rooms on one home network also work without internet.
+No account or Sandio server is needed. Only the update check asks GitHub. Rooms on one home network also work without internet.

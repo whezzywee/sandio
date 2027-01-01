@@ -410,11 +410,12 @@ impl Room {
                 |v, w, cx| v.show(Panel::Devices, w, cx),
             ))
             .child(head("Updates"))
+            .child(self.update_settings(cx))
             .child(option(
                 "local-updates",
-                "download",
+                "users",
                 "Updates from friends",
-                "Checks the signature before anything is installed",
+                "Friends in a room pass new versions on, also without internet",
                 self.config.lan_updates,
                 cx,
                 |v, _, cx| {

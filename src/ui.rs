@@ -202,6 +202,7 @@ pub struct Room {
     shelf: shelf::Shelf,
     /// When this room was opened, to tell "still looking" from "nobody there".
     since: Instant,
+    updating: updates::Updating,
     people_open: bool,
     side_chat: bool,
     /// Where the main area is, for panels that are dragged over it.
@@ -352,6 +353,7 @@ mod roles;
 mod settings;
 mod shelf;
 mod stage;
+mod updates;
 mod vault;
 use crate::profile::Profile;
 use panels::Which;
@@ -383,9 +385,20 @@ impl Room {
         mesh.updates
             .enabled
             .store(config.lan_updates, Ordering::Relaxed);
+        mesh.updates.skip(&config.skipped);
+        mesh.updates
+            .on_exit
+            .store(config.auto_update, Ordering::Relaxed);
         mesh.set_devices(config.devices.clone());
         mesh.set_profile(config.profile.clone());
         Self::listen(&mesh, w, cx);
+        // The app's own, because this window is gone by then when it is closed from outside.
+        let updates = mesh.updates.clone();
+        App::on_app_quit(cx, move |_| {
+            updates.finish();
+            async {}
+        })
+        .detach();
         cx.observe_window_activation(w, |_, _, cx| cx.notify())
             .detach();
         cx.observe_window_visibility(w, |_, _, _, cx| cx.notify())
@@ -427,6 +440,7 @@ impl Room {
                 if this
                     .update(cx, |v, cx| {
                         v.tick_calls(cx);
+                        v.tick_updates(cx);
                         v.retry_posts(cx);
                         v.seek();
                         if v.live.is_some()
@@ -579,6 +593,7 @@ impl Room {
             stills: Default::default(),
             shelf: shelf::Shelf::open(&args.home),
             since: Instant::now(),
+            updating: Default::default(),
             people_open: true,
             side_chat: false,
             desk: Default::default(),
@@ -2333,6 +2348,7 @@ impl Render for Room {
                 d.child(self.lightbox(cx))
             })
             .children(self.drag_cover(cx))
+            .children(self.update_card(cx))
             .children(self.call_notice(cx))
             .when_some(self.modal, |d, p| d.child(self.popup(p, w, cx)))
             .when_some(self.menu.as_ref(), |d, m| d.child(self.dropdown(m, w, cx)))

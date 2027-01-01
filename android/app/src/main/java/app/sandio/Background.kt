@@ -16,6 +16,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Sandio.open(this)
+        Update.open()
     }
 }
 
@@ -74,6 +75,7 @@ object Notices {
     const val REQUEST = 2
     const val CALL = 3
     private const val OFFER = 4
+    private const val UPDATED = 5
     private const val MESSAGES = 10
 
     private fun manager(app: Context) = app.getSystemService(NotificationManager::class.java)
@@ -128,6 +130,8 @@ object Notices {
         post(app, REQUEST, build(app, "people", "Someone wants to join", "Open Sandio to compare numbers for ${room?.name ?: "your room"}.").build())
     fun offer(app: Context, who: String, file: String) =
         post(app, OFFER, build(app, "messages", "$who wants to send you a file", file).build())
+    fun updated(app: Context) =
+        post(app, UPDATED, build(app, "messages", "Sandio ${BuildConfig.VERSION_NAME} is installed", "Tap to open it again.").build())
     fun call(app: Context, who: String) =
         post(app, CALL, build(app, "people", "$who is calling", "Open Sandio to join the voice channel.")
             .setCategory(Notification.CATEGORY_CALL).setTimeoutAfter(30_000).build())

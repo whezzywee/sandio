@@ -77,19 +77,23 @@ Pop-Location
 The result is `android/app/build/outputs/apk/release/app-release.apk`. Leave `-Pabi` out to include x86_64 for
 the emulator.
 
-- It is signed with this PC's Android debug key (`~/.android/debug.keystore`). Android only updates an app
-  signed with the same key, so choose and back up a lasting key before giving it to others.
+- It is signed with this PC's Android debug key (`debug.keystore` in `ANDROID_USER_HOME`, otherwise `~/.android`).
+  Published versions use it, and Android only updates an app signed with the same key. Keep a private backup of it and
+  never put it in the repository.
 - Raise `versionCode` and `versionName` in `android/app/build.gradle.kts` with the other versions.
 - Debug builds accept `--es bootstrap <json array>` when started with `adb`, to use a private DHT.
 
 ## Release
 
 `package.ps1` builds both programs, checks that the engine starts, signs the pair and writes
-`dist\Sandio-0.16` and its zip. `package.ps1 -Installer` makes the installer instead.
+`dist\Sandio-0.17` and its zip. `package.ps1 -Installer` makes the installer instead.
 
 - Signing uses the key `Sandio.LanRelease.v1` in your Windows account. Without it the package still works,
-  but members cannot pass it on as an update.
+  but nobody can install it as an update.
 - Raise the version in `Cargo.toml`, `package.ps1`, `installer/Sandio.iss` and `peer/package.json` together.
+- Write what is new in `RELEASE.txt`, one thing per line and at most 12. People see it before they update.
+- `publish.ps1` then puts the PC and phone versions on GitHub, and every installed copy finds them within 6 hours.
+  It refuses unsigned or mismatched files. `-DryRun` only collects them in `dist`.
 - `Sandio-Peer.exe` may not exceed 96 MiB, or installed copies will refuse the update.
 
 `DEPENDENCIES.txt` gets the licences of the Rust crates and of everything in the engine.

@@ -1,6 +1,16 @@
-# Sandio 0.16
+# Sandio 0.17
 
-A Windows x64 app for small groups of friends, over the internet or on one home network. PCs connect straight to each other. There is no Sandio account or server. Rust and GPUI provide the desktop interface, and a second program, Sandio-Peer.exe, finds and connects people using the open source Holepunch libraries. Capture and remote input are built in using adapted Rubylight code.
+A Windows x64 app for small groups of friends, over the internet or on one home network. PCs connect straight to each other. There is no Sandio account or server. Only the update check asks GitHub, and you can turn it off. Rust and GPUI provide the desktop interface, and a second program, Sandio-Peer.exe, finds and connects people using the open source Holepunch libraries. Capture and remote input are built in using adapted Rubylight code.
+
+**[Download for Windows and Android](https://github.com/whezzywee/sandio/releases/latest)**
+
+New in 0.17:
+
+- Sandio looks for new versions and updates itself, with **Update**, **Later** and **Skip**.
+- On the phone, a call is one small square you can move over every page.
+- Photos work as room banners on the phone.
+
+Your version has to be 0.17 before it updates itself, so install it once.
 
 New in 0.16:
 
@@ -41,7 +51,7 @@ Internet connections have so far only been tested from one PC. See [what has and
 
 ## First use
 
-1. Close older Sandio copies. Run **Sandio-Setup-0.16.0-x64.exe** on each PC and choose **Install**. If you use the portable ZIP, extract all of it and keep Sandio.exe and Sandio-Peer.exe together.
+1. Close older Sandio copies. Run **Sandio-Setup-0.17.0-x64.exe** on each PC and choose **Install**. If you use the portable ZIP, extract all of it and keep Sandio.exe and Sandio-Peer.exe together.
 2. On one PC, select **Create a room** and click **Create room**. Open **Invite people** and give the code privately to people you trust.
 3. On each other PC, select **Join a room**, enter the **Room code** and choose **Join room**. Capital letters, spaces and hyphens do not matter. The PCs can be on different networks.
 4. Compare the numbers on both screens, for example over the phone. Select **Numbers match** on both PCs only if they are the same.
@@ -73,7 +83,7 @@ Right-click a person, or click them in the voice channel, to adjust their local 
 
 ## Updating from 0.10
 
-Versions 0.10 and 0.11 cannot talk to each other, and 0.10 cannot receive 0.11 as an automatic update. Install 0.16 on every PC once.
+Versions 0.10 and 0.11 cannot talk to each other, and 0.10 cannot receive 0.11 as an automatic update. Install 0.17 on every PC once.
 
 1. Close Sandio and run the installer on each PC, using the same Windows accounts. **Do not create a new room.** Rooms, settings and paired PCs are kept.
 2. Open the same room. One person chooses **Upgrade room** and becomes its owner.
@@ -83,9 +93,17 @@ Chat in 0.10 was never saved, so the history starts empty.
 
 ### Later updates
 
-From 0.11 on, members pass newer signed versions to each other over direct or local connections, never through a relay. Install the newer release on one PC and open the same room on both. Sandio downloads when both PCs are out of voice and screen sharing, pauses for file traffic on the connection and shows **Restart for …** after verification. Click it to apply. Closing the app without applying discards the pending download. Turn off **Settings > Connection > Updates from friends** to opt out.
+Sandio asks the [releases on GitHub](https://github.com/whezzywee/sandio/releases) for a new version when it opens and every 6 hours. It downloads in the background and then shows a card:
 
-Sandio.exe, Sandio-Peer.exe and their signed release record are exchanged. A pinned ECDSA P-256 public key verifies the version and the size and SHA-256 digest of both programs before they are replaced. The prior pair is kept for recovery and restored if the swap fails. Use the full installer for changes to documentation, bundled source or Windows uninstall information. There is no update server.
+- **Update** restarts Sandio as the new version. During a call, stream or transfer it waits for the end.
+- **Later** keeps a button in the title bar. The update installs when you close Sandio.
+- **Skip** leaves this version out. The next one asks again.
+
+**Settings > Connection > Updates** checks right away and has switches for looking and for updating by itself. On the phone the same is under **You**. It downloads by itself on Wi-Fi only, and Android asks once whether Sandio may install its updates.
+
+Members also pass newer signed versions to each other over direct or local connections, never through a relay. Install the newer release on one PC and open the same room on both. Sandio downloads when both PCs are out of voice and screen sharing, pauses for file traffic on the connection and then asks in the same way. Turn off **Settings > Connection > Updates from friends** to opt out.
+
+Sandio.exe, Sandio-Peer.exe and their signed release record are exchanged. A pinned ECDSA P-256 public key verifies the version and the size and SHA-256 digest of both programs before they are replaced. The prior pair is kept for recovery and restored if the swap fails. Use the full installer for changes to documentation, bundled source or Windows uninstall information. The phone app checks size, SHA-256 digest, package name and version, and Android only accepts an update that is signed with the same key.
 
 ### Saved devices
 
@@ -221,9 +239,9 @@ Pop-Location
 .\package.ps1 -Installer
 ~~~
 
-The standalone binary is target/release/sandio-desktop.exe. It needs Sandio-Peer.exe beside it. The package script builds both, signs them and produces dist/Sandio-0.16 and dist/Sandio-0.16-Windows-x64.zip with source and license notices.
+The standalone binary is target/release/sandio-desktop.exe. It needs Sandio-Peer.exe beside it. The package script builds both, signs them and produces dist/Sandio-0.17 and dist/Sandio-0.17-Windows-x64.zip with source and license notices.
 
-The -Installer switch builds dist/Sandio-Setup-0.16.0-x64.exe independently of the portable package. The build script verifies the pinned Tools.InnoSetup 6.7.3 NuGet archive, uses its local compiler, and includes the x64 desktop runtime from Visual Studio's C++ redistributable directory. Only the first compiler download needs network access. The installer is unsigned in Windows. The separate release signature, which lets members pass updates on, uses the non-exportable Windows CNG key Sandio.LanRelease.v1 in the original release account. Keep that account and key available to package future versions. Builds on other machines without that key do not participate in automatic updates. Losing the key requires distributing a new installer with a new pinned public key to all users.
+The -Installer switch builds dist/Sandio-Setup-0.17.0-x64.exe independently of the portable package. The build script verifies the pinned Tools.InnoSetup 6.7.3 NuGet archive, uses its local compiler, and includes the x64 desktop runtime from Visual Studio's C++ redistributable directory. Only the first compiler download needs network access. The installer is unsigned in Windows. The separate release signature, which lets members pass updates on, uses the non-exportable Windows CNG key Sandio.LanRelease.v1 in the original release account. Keep that account and key available to package future versions. Builds on other machines without that key do not participate in automatic updates. Losing the key requires distributing a new installer with a new pinned public key to all users.
 
 ~~~powershell
 cargo test --release --locked gpu_motion_feedback -- --ignored --nocapture

@@ -69,7 +69,9 @@ Versions 0.10 and 0.11 cannot talk to each other.
 
 ## Updates
 
-A signed release covers both programs. Members offer newer signed versions to each other over LAN and
+A signed release covers both programs. Every copy looks for it in the releases of the GitHub repository
+(`src/updates/web.rs`, `Update.kt`), at start and every 6 hours. Fixed file names under `releases/latest/download`
+say what is newest, so no GitHub account or API is involved. Members also offer newer signed versions to each other over LAN and
 direct connections, never through a relay. The app checks the signature and both files before swapping,
 and restores the old pair if the swap fails. 0.10 cannot receive this update, so everyone installs 0.11 once.
 

@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tempfile::NamedTempFile;
+pub mod web;
 const APP_LIMIT: u32 = 48 << 20;
 // The Bare build is 59 MiB today. Installed copies enforce this on later releases.
 const PEER_LIMIT: u32 = 96 << 20;
@@ -25,6 +26,7 @@ const OLD_PEER: &str = "Sandio-Peer.previous.exe";
 const OLD_META: &str = "Sandio.v2.previous.release";
 const PART: usize = 32 * 1024;
 const META: &str = "Sandio.release";
+const PARTIAL: &str = "Sandio-update-";
 type Version = [u32; 3];
 fn label(v: Version) -> String {
     format!("{}.{}.{}", v[0], v[1], v[2])
@@ -131,6 +133,22 @@ impl Release {
         (pos < len).then(|| (i, pos, PART.min((len - pos) as usize)))
     }
 }
+fn partial(dir: &Path) -> std::io::Result<NamedTempFile> {
+    tempfile::Builder::new().prefix(PARTIAL).tempfile_in(dir)
+}
+/// Downloads that a crash or a power loss left behind. Another copy may still be using a
+/// recent one.
+fn tidy(dir: &Path) {
+    for file in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let old = file
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|e| e > Duration::from_secs(24 * 3600)));
+        if old && file.file_name().to_string_lossy().starts_with(PARTIAL) {
+            let _ = fs::remove_file(file.path());
+        }
+    }
+}
 struct Ready {
     files: [NamedTempFile; 2],
     release: Release,
@@ -144,7 +162,7 @@ impl Download {
     fn new(dir: &Path, release: Release) -> Result<Self> {
         Ok(Self {
             staged: Ready {
-                files: [NamedTempFile::new_in(dir)?, NamedTempFile::new_in(dir)?],
+                files: [partial(dir)?, partial(dir)?],
                 release,
             },
             offset: 0,
@@ -152,14 +170,21 @@ impl Download {
         })
     }
     fn write(&mut self, packet: &[u8]) -> Result<bool> {
-        let r = &self.staged.release;
-        let (i, pos, n) = r.chunk(self.offset).context("Invalid offset")?;
         ensure!(
-            packet.len() == 5 + n && packet[0] == 11 && packet[1..5] == self.offset.to_le_bytes()
+            packet.len() > 5 && packet[0] == 11 && packet[1..5] == self.offset.to_le_bytes()
         );
+        self.store(&packet[5..])
+    }
+    fn next(&self) -> Option<(usize, u32, usize)> {
+        self.staged.release.chunk(self.offset)
+    }
+    fn store(&mut self, data: &[u8]) -> Result<bool> {
+        let (i, pos, n) = self.next().context("Invalid offset")?;
+        ensure!(data.len() == n);
+        let r = &self.staged.release;
         let file = &mut self.staged.files[i];
-        file.write_all(&packet[5..])?;
-        self.hash.update(&packet[5..]);
+        file.write_all(data)?;
+        self.hash.update(data);
         self.offset += n as u32;
         let part = [&r.app, &r.peer][i];
         if pos + n as u32 != part.length {
@@ -180,6 +205,8 @@ struct Local {
 }
 pub struct Updates {
     pub enabled: AtomicBool,
+    /// Install a finished download while Sandio closes.
+    pub on_exit: AtomicBool,
     exe: PathBuf,
     key: Vec<u8>,
     current: Version,
@@ -187,6 +214,9 @@ pub struct Updates {
     paused: Mutex<Option<Download>>,
     busy: AtomicBool,
     ready: Mutex<Option<Ready>>,
+    source: web::Source,
+    web: Mutex<web::State>,
+    skipped: Mutex<String>,
 }
 impl Updates {
     pub fn open() -> Arc<Self> {
@@ -214,8 +244,12 @@ impl Updates {
             exe.set_file_name("Sandio.exe");
         }
         let local = Self::load(&exe, &key, current).ok();
+        if let Some(dir) = exe.parent().filter(|_| local.is_some()) {
+            tidy(dir)
+        }
         Arc::new(Self {
             enabled: AtomicBool::new(true),
+            on_exit: AtomicBool::new(true),
             exe,
             key,
             current,
@@ -223,6 +257,9 @@ impl Updates {
             paused: Mutex::default(),
             busy: AtomicBool::default(),
             ready: Mutex::default(),
+            source: Default::default(),
+            web: Mutex::default(),
+            skipped: Mutex::default(),
         })
     }
     fn load(exe: &Path, key: &[u8], current: Version) -> Result<Local> {
@@ -268,9 +305,8 @@ impl Updates {
             .map(|r| label(r.release.version))
     }
     pub fn restart(&self) -> Result<()> {
-        ensure!(self.enabled.load(Ordering::Relaxed));
-        let mut guard = self.ready.lock().unwrap();
-        let ready = guard.take().context("No verified build")?;
+        let ready = self.ready.lock().unwrap().take();
+        let ready = ready.context("No verified build")?;
         self.replace(ready, |exe| {
             std::process::Command::new(exe)
                 .args(std::env::args_os().skip(1))
@@ -347,7 +383,9 @@ impl Drop for Exchange {
 impl Exchange {
     pub fn new(service: Arc<Updates>, remote: Option<Release>) -> Self {
         let offered = remote.filter(|r| {
-            service.local.is_some() && r.version > service.current && r.valid(&service.key)
+            service.local.is_some() && r.version > service.current
+                && !service.skips(&label(r.version))
+                && r.valid(&service.key)
         });
         Self {
             service,

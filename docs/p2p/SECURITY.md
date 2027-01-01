@@ -14,7 +14,7 @@ This was a review by the AI that did much of the work, not an independent audit.
 | History on disk is encrypted | The room key is stored in settings protected by Windows for your account. |
 | Remote control needs your consent | Only the viewer you allow can control, on the regular desktop only. F8 stops it. |
 | Received files are contained | Names are checked, existing files are never replaced, and Windows marks them as downloaded. |
-| Updates are signed | Both programs must match a signature made with the release key. |
+| Updates are signed | Both PC programs must match a signature made with the release key, wherever they come from. Android only accepts an app signed with the same key. |
 
 ## Linked phones
 
@@ -76,6 +76,8 @@ Added in 0.15, after the review above. Tested, but not reviewed separately.
 
 ## What others can see
 
+- **GitHub** sees your internet address when Sandio looks for updates, and nothing about your account or
+  rooms. Settings has a switch for it.
 - **Anyone with the room code** can find the internet addresses and device keys of members who are online,
   and can ask to join. They cannot read messages.
 - **Members** see each other's internet addresses, as in any direct connection.

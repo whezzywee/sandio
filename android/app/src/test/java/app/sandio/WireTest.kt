@@ -190,4 +190,24 @@ class EmojiTest {
         org.junit.Assert.assertNull(Emoji.hints("at 10:3", all))
         org.junit.Assert.assertNull(Emoji.hints("hi :", all))
     }
+
+    @Test fun updatesAreExactlyWhatWasAnnounced() {
+        val data = ByteArray(200_000) { (it * 7).toByte() }
+        val sum = java.security.MessageDigest.getInstance("SHA-256").digest(data).hex()
+        val text = """{"version":"0.17.1","code":20,"size":${data.size},"sha256":"${sum.uppercase()}"}"""
+        val n = Newer.parse(text)!!
+        assertEquals(20L, n.code)
+        for (bad in listOf("", "[]", "{}", text.replace("0.17.1", "../x"), text.replace("20,", "-1,"), text.replace("${data.size}", "999999999999"), text.replace(sum.uppercase(), "00")))
+            assertNull(bad, Newer.parse(bad))
+        val to = java.io.File.createTempFile("sandio", null)
+        try {
+            var seen = 0
+            copyChecked(data.inputStream(), to, n) { seen = it }
+            assertEquals(100, seen)
+            assertArrayEquals(data, to.readBytes())
+            for (bad in listOf(data.copyOf(data.size - 1), data + 1, data.copyOf().also { it[5] = 0 }))
+                assertTrue(runCatching { copyChecked(bad.inputStream(), to, n) {} }.isFailure)
+        } finally { to.delete() }
+        assertEquals(listOf("Better calls", "Faster"), notesOf("Better calls\r\n\n  \u0007Faster\n"))
+    }
 }

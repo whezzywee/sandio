@@ -322,6 +322,17 @@ fun You(edit: () -> Unit, signIn: () -> Unit) {
         }
         Head("This phone")
         Option("wifi", "Stay connected", "Messages and calls reach you while Sandio is closed. Uses some battery.", Sandio.background) { Sandio.keepRunning(it) }
+        val n = Update.newer
+        if (n != null && Update.waiting) Go("down", "Update to ${n.version}", if (Update.stage == Update.Stage.Ready) "Ready to install" else pretty(n.size), Sand) { Update.now() }
+        else Go("down", "Check for updates", when (Update.stage) {
+            Update.Stage.Checking -> "Looking…"
+            Update.Stage.Loading -> "Getting ${n?.version ?: "it"}, ${Update.percent}%"
+            Update.Stage.Newest -> "${BuildConfig.VERSION_NAME} is the newest version"
+            Update.Stage.Failed -> "Couldn’t reach GitHub last time"
+            else -> "You have ${BuildConfig.VERSION_NAME}"
+        }) { Update.check() }
+        Option("search", "Look for updates", "Asks GitHub when Sandio opens and every 6 hours.", Update.looks) { Update.lookAlone(it) }
+        Option("swap", "Download updates on Wi-Fi", "Then Update takes only a few seconds.", Update.auto) { Update.loadAlone(it) }
         if (stored > 0) Go("image", "Pictures you sent", pretty(stored)) { open = Open.Sent }
         if (blocked > 0) Go("lock", "Blocked join requests", "$blocked blocked") { open = Open.Blocked }
         Spacer(Modifier.height(8.dp))

@@ -195,6 +195,12 @@ pub struct Config {
     pub reduce_motion: bool,
     pub noise_suppression: bool,
     pub lan_updates: bool,
+    /// Looks for new versions on GitHub.
+    pub web_updates: bool,
+    /// Downloads them without asking and installs them when Sandio closes.
+    pub auto_update: bool,
+    /// The one version this person doesn't want to hear about.
+    pub skipped: String,
     pub relays: Option<Vec<String>>,
     /// Whether calls offer 3D sound. Few people use it, so it stays out of the way.
     pub spatial_sound: bool,
@@ -224,6 +230,9 @@ impl Default for Config {
             reduce_motion: false,
             noise_suppression: true,
             lan_updates: true,
+            web_updates: true,
+            auto_update: true,
+            skipped: String::new(),
             relays: None,
             spatial_sound: false,
             share_preview: true,

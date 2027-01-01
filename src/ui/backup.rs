@@ -149,13 +149,7 @@ impl Room {
     }
     /// A restored account is put in place before anything opens it.
     pub(super) fn restart(&mut self, cx: &mut Cx) {
-        let again = || -> anyhow::Result<()> {
-            std::process::Command::new(std::env::current_exe()?)
-                .args(std::env::args_os().skip(1))
-                .spawn()?;
-            Ok(())
-        };
-        if again().is_ok() {
+        if self.start_again().is_ok() {
             cx.quit()
         } else {
             self.notify("Close Sandio and open it again to finish.", cx)

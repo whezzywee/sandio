@@ -6,6 +6,7 @@
 |---|---|---|---|
 | Finding people over the internet | Public HyperDHT bootstrap nodes and other DHT users | Holepunch and the public | Same-network rooms still work |
 | Connecting | Each other's PCs being on at the same time | You | Messages wait until two members overlap |
+| New versions | The releases on GitHub | GitHub | Friends with a newer version pass it on between PCs |
 | Difficult networks | A relay | Someone you choose | Those two people cannot connect directly |
 
 There is no Sandio server, database or storage. An account is a key on your main device and nowhere else.
