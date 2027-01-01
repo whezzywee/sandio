@@ -85,7 +85,7 @@ the emulator.
 ## Release
 
 `package.ps1` builds both programs, checks that the engine starts, signs the pair and writes
-`dist\Sandio-0.14` and its zip. `package.ps1 -Installer` makes the installer instead.
+`dist\Sandio-0.15` and its zip. `package.ps1 -Installer` makes the installer instead.
 
 - Signing uses the key `Sandio.LanRelease.v1` in your Windows account. Without it the package still works,
   but members cannot pass it on as an update.

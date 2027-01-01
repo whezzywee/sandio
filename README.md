@@ -1,6 +1,16 @@
-# Sandio 0.14
+# Sandio 0.15
 
 A Windows x64 app for small groups of friends, over the internet or on one home network. PCs connect straight to each other. There is no Sandio account or server. Rust and GPUI provide the desktop interface, and a second program, Sandio-Peer.exe, finds and connects people using the open source Holepunch libraries. Capture and remote input are built in using adapted Rubylight code.
+
+New in 0.15:
+
+- **Back up your account** into one encrypted file with a password, and restore it on a PC or phone.
+- Call, share the screen and control a PC from the phone. Watch with the chat below, full screen or in a small window.
+- Change the quality while you share. The speed no longer drops when little moves or a frame is late.
+- Emojis of your own for each room, and menus on people, channels and the empty space of a vault.
+- Your picture and banner are the same on all your devices, and banners move on the phone.
+
+Everyone in a room needs 0.15 before someone in it restores a backup.
 
 New in 0.14:
 
@@ -20,7 +30,7 @@ Internet connections have so far only been tested from one PC. See [what has and
 
 ## First use
 
-1. Close older Sandio copies. Run **Sandio-Setup-0.14.0-x64.exe** on each PC and choose **Install**. If you use the portable ZIP, extract all of it and keep Sandio.exe and Sandio-Peer.exe together.
+1. Close older Sandio copies. Run **Sandio-Setup-0.15.0-x64.exe** on each PC and choose **Install**. If you use the portable ZIP, extract all of it and keep Sandio.exe and Sandio-Peer.exe together.
 2. On one PC, select **Create a room** and click **Create room**. Open **Invite people** and give the code privately to people you trust.
 3. On each other PC, select **Join a room**, enter the **Room code** and choose **Join room**. Capital letters, spaces and hyphens do not matter. The PCs can be on different networks.
 4. Compare the numbers on both screens, for example over the phone. Select **Numbers match** on both PCs only if they are the same.
@@ -52,7 +62,7 @@ Click a person under **People** to adjust their local voice volume from 0 to 200
 
 ## Updating from 0.10
 
-Versions 0.10 and 0.11 cannot talk to each other, and 0.10 cannot receive 0.11 as an automatic update. Install 0.14 on every PC once.
+Versions 0.10 and 0.11 cannot talk to each other, and 0.10 cannot receive 0.11 as an automatic update. Install 0.15 on every PC once.
 
 1. Close Sandio and run the installer on each PC, using the same Windows accounts. **Do not create a new room.** Rooms, settings and paired PCs are kept.
 2. Open the same room. One person chooses **Upgrade room** and becomes its owner.
@@ -84,7 +94,7 @@ The line under the name shows the picture height, new pictures a second and the 
 
 Attach or drop JPG, PNG, WebP, GIF, MP4, M4V or MOV files into chat and press **Send**. The filename, size and a small JPEG preview become part of the chat history. Pictures then load sharp by themselves, straight from the sender over the encrypted connection. Videos and GIFs load when you play them. The sender must be online with the original unchanged, also after restarting Sandio. Otherwise the post says **Preview only**. Every member can save the original while it is shared.
 
-Click a picture to see it full screen. The arrow keys go to the next one and Escape goes back. Only one video or GIF plays at a time. Moving to a call stage or screen viewer stops the chat player. **Save** writes the original into **Received files**. Sandio keeps sharp copies of up to 400 pictures you have seen, so they stay sharp when the sender is offline. GIFs up to 8 MiB can loop from RAM. Larger ones play once. Still-image previews are limited to 64 MiB input. Video support depends on the Windows decoders. Use H.264 MP4 with AAC stereo for compatibility. Preview playback is capped at 30 FPS and scaled to fit 1280 × 720. Unsupported files can still be saved.
+Click a picture to see it full screen. The arrow keys go to the next one and Escape goes back. Only one video or GIF plays at a time. Moving to a call stage or screen viewer stops the chat player. **Save** writes the original into **Received files**. Sandio keeps sharp copies of up to 400 pictures you have seen, so they stay sharp when the sender is offline. GIFs up to 48 MiB loop from RAM. Larger ones play once. Still-image previews are limited to 64 MiB input. Video support depends on the Windows decoders. Use H.264 MP4 with AAC stereo for compatibility. Preview playback is capped at 30 FPS and scaled to fit 1280 × 720. Unsupported files can still be saved.
 
 ## Vaults
 
@@ -93,6 +103,12 @@ A vault is a folder that everyone in the room shares, next to the chat and voice
 Files stay on the devices of the people who have them. Pictures, GIFs and MP4 videos open right away and stream from there, so someone who has the file must be online. **Save to this PC** keeps a copy. From then on it opens without anyone else online, and your PC helps to send it to others. Other kinds of files must be saved before you can open them.
 
 Everyone in a room that uses a vault needs 0.14. Recently streamed vault parts are kept unencrypted on the device.
+
+## Backups
+
+**Settings > Back up your account** on the PC, or **You > Back up** on the phone, saves your account, rooms, chats, linked devices, profile and room emojis in one file. Files in vaults and files you sent or received are not inside. Choose a password of at least 10 characters. Nobody can reset it, and whoever has the file and the password can be you.
+
+To restore, choose **Restore a backup** on the first screen. You can read your rooms at once, and write as soon as one friend from each room is online. The copy on the old device then becomes read-only, and linked devices follow the restored one. Everyone in your rooms needs 0.15 first.
 
 ## Everyday controls
 
@@ -138,9 +154,9 @@ You can start on the phone or on the PC, and then be the same person on both, wi
 
 To bring your PC's account to the phone, open **Settings > Your devices** on the PC, choose **Link a phone** and scan the code with the phone. To bring the phone's account to a new PC, choose **Sign in** on the PC's first screen, then **You > Sign in on a PC** on the phone, and scan the code on the PC. You can type the 16-letter code instead. The numbers on both must match before you confirm. A code works once, for 10 minutes. A second PC can also join a PC: type its code under **Settings > Your devices**.
 
-The phone can chat, send pictures, videos and files, approve newcomers, talk in voice channels and watch shared screens. It works while the PC is off. Rooms are created, joined and left on your main device. Sharing the phone's screen, controlling a PC, spatial audio and profile pages are not on the phone.
+The phone can chat, send pictures, videos and files, approve newcomers, talk in voice channels and watch shared screens. It works while the PC is off. Rooms are created, joined and left on your main device. It can also share its own screen, and control a PC whose owner gives it control. Spatial audio and profile pages are not on the phone.
 
-The phone has three pages: **Chats**, **People** and **You**. Voice, calls and shared screens open over them, and a bar keeps the call within reach while you do something else. Pictures load by themselves, up to 24 MB on Wi-Fi and 4 MB on mobile data. Tap a message to copy, edit or delete it.
+The phone has three pages: **Chats**, **People** and **You**. Voice, calls and shared screens open over them, and a bar keeps the call within reach while you do something else. Pictures load by themselves, up to 48 MB on Wi-Fi and 4 MB on mobile data. Tap a message to copy, edit or delete it.
 
 Notifications need **Stay connected** under **You**, because there is no server that could wake the phone. If the phone is lost, choose **Unlink** under your devices on the main device. The main device itself cannot be unlinked from another one, so keep it safe.
 
@@ -194,9 +210,9 @@ Pop-Location
 .\package.ps1 -Installer
 ~~~
 
-The standalone binary is target/release/sandio-desktop.exe. It needs Sandio-Peer.exe beside it. The package script builds both, signs them and produces dist/Sandio-0.14 and dist/Sandio-0.14-Windows-x64.zip with source and license notices.
+The standalone binary is target/release/sandio-desktop.exe. It needs Sandio-Peer.exe beside it. The package script builds both, signs them and produces dist/Sandio-0.15 and dist/Sandio-0.15-Windows-x64.zip with source and license notices.
 
-The -Installer switch builds dist/Sandio-Setup-0.14.0-x64.exe independently of the portable package. The build script verifies the pinned Tools.InnoSetup 6.7.3 NuGet archive, uses its local compiler, and includes the x64 desktop runtime from Visual Studio's C++ redistributable directory. Only the first compiler download needs network access. The installer is unsigned in Windows. The separate release signature, which lets members pass updates on, uses the non-exportable Windows CNG key Sandio.LanRelease.v1 in the original release account. Keep that account and key available to package future versions. Builds on other machines without that key do not participate in automatic updates. Losing the key requires distributing a new installer with a new pinned public key to all users.
+The -Installer switch builds dist/Sandio-Setup-0.15.0-x64.exe independently of the portable package. The build script verifies the pinned Tools.InnoSetup 6.7.3 NuGet archive, uses its local compiler, and includes the x64 desktop runtime from Visual Studio's C++ redistributable directory. Only the first compiler download needs network access. The installer is unsigned in Windows. The separate release signature, which lets members pass updates on, uses the non-exportable Windows CNG key Sandio.LanRelease.v1 in the original release account. Keep that account and key available to package future versions. Builds on other machines without that key do not participate in automatic updates. Losing the key requires distributing a new installer with a new pinned public key to all users.
 
 ~~~powershell
 cargo test --release --locked gpu_motion_feedback -- --ignored --nocapture

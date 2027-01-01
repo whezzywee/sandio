@@ -1,4 +1,4 @@
-Sandio 0.14  |  Windows x64
+Sandio 0.15  |  Windows x64
 
 YOUR PHONE
 Copy the APK to your Android phone and open it. Then either make an account there, or
@@ -7,7 +7,7 @@ To use a phone account on a new PC, choose Sign in on the PC and scan its code w
 phone. The numbers on both must match. You are then the same person on both.
 
 UPDATING FROM 0.10
-Everyone needs 0.14. It cannot talk to 0.10, and 0.10 cannot download it by itself.
+Everyone needs 0.15. It cannot talk to 0.10, and 0.10 cannot download it by itself.
 1. Close Sandio on every PC and run Sandio Setup. Use the same Windows accounts.
    Your rooms, settings and paired PCs are kept. Do not create a new room.
 2. ONE person opens the room and chooses Upgrade room. They become its owner.
@@ -38,7 +38,7 @@ Channels      Owners and admins click + beside Chat, Voice or Vaults to add one.
 Rooms         Your rooms are the tabs at the top. The arrow by the room's name has its menu.
 Roles         Click a person to see their role. Admins and the owner change roles.
               Moderators and up can remove or ban people.
-              Changing PCs? Owners should first pass the room on with Make owner.
+              Changing PCs? Make a backup, or sign in on the new one with a QR code.
 Pictures      Press + or drop a file in chat, then press Send. Pictures load sharp by
               themselves. Click one to see it full screen, and use the arrow keys for more.
 Videos, GIFs  Click to play. Save keeps the original in Received files.
@@ -57,7 +57,7 @@ Voice         Click Join voice. The phone button rings people who haven't joined
 Small window  The button at the top right of a call keeps it over a windowed or
               borderless game. Open returns to Sandio.
 Share         Click Share, pick a window or a screen from the live pictures and press
-              Start sharing. Gaming suits most games. Test my connection checks your
+              Start sharing. The quality can change while you share. Gaming suits most games. Test my connection checks your
               speed with a friend. The pictures you pick from stay on your PC.
               Everyone in the room can watch. Check the source and the sound switch first.
               Switch changes what you share. Press F8 or Stop to end.
@@ -75,13 +75,17 @@ Profile       Settings > Your profile. Use a photo, GIF or H.264 MP4, or design 
               with HTML & CSS. Try the example Retro.html.
 Room look     Admins set the room picture and banner. Chat and people panels move to
               any side, float and resize. Settings > Interface size makes it all larger.
+Emojis        The smiley beside the message box. Add pictures or GIFs up to 512 KB.
+Backup        Settings > Back up your account saves your account, rooms and chats in one
+              file with a password. Restore it from the first screen of a new PC or phone.
+              Everyone in your rooms needs 0.15 before you restore.
 Calmer        Settings > Animations turns motion off.
 
 Keep the room code private. Anyone with it can ask to join and can see the internet
 addresses of members who are online. They cannot read messages.
 If the code leaks, or after a ban, choose Invite people > Reset invite code.
 
-If you cannot see each other, check that both PCs use 0.14 and the same code, and that the
+If you cannot see each other, check that both PCs use 0.15 and the same code, and that the
 owner, an admin or a moderator has the room open. At home, use Settings > Connection help to
 try the other PC's local address. Guest Wi-Fi may block connections between PCs.
 Some mobile and company networks cannot connect directly. Try another network on one side.

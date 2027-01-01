@@ -60,6 +60,20 @@ Added in 0.14, after the review above. Tested, but not reviewed separately.
 - Room pictures, vault thumbnails and recently streamed parts are kept unencrypted in Sandio's folder.
 - Someone who streams or saves a vault file can be seen doing so by the people whose devices send it.
 
+## Backups and emojis
+
+Added in 0.15, after the review above. Tested, but not reviewed separately.
+
+- A backup is sealed with XChaCha20-Poly1305 in ordered pieces. Argon2id (128 MiB, 4 passes) turns the password into the key.
+  Both come from libsodium. A changed, shuffled or cut file is refused, and nothing in it is readable without the password.
+- The file holds the account's private key. Whoever has it and the password can be you, so a weak password is the main risk.
+  A new password does not change files made before.
+- The password is not stored. The phone keeps its password page out of screenshots and shared screens.
+- A restored account writes in a new log that its own key signed. The first member who hears it confirms it. Nobody can do
+  that for someone else. All other copies of the account then stop writing and can no longer be reached.
+- Room emojis are signed by who added them, at most 512 KB each and 150 in a room, and checked before they are shown.
+- Your picture and banner only travel between your own devices over the device link, and to members as before.
+
 ## What others can see
 
 - **Anyone with the room code** can find the internet addresses and device keys of members who are online,

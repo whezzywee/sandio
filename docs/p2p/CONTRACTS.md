@@ -196,6 +196,13 @@ Since 0.14: `room.view {room|null}` (read this room while the active one keeps i
 `vault.save {id,dir}` -> `{path}`, `vault.stop {id}`. Ids are 32 hex digits chosen by the app. A vault is a channel of kind `vault`.
 `init` also takes `cache`, the bytes kept for streaming.
 
+Since 0.15: `backup.create {file,password,state,extra}`, `backup.open {file,password,into}` -> `{state}` (before `init`, into an empty
+folder), `profile.set {file,changed}` (the newest `changed` wins on all devices of a person), `emoji.add {room,name,data|file}` and
+`emoji.remove {room,name}`, and the events `emojis {room,list}` and `profile {file,changed}`. `room` events have `writes`: `null`,
+`waiting` (restored, nobody confirmed it yet) or `replaced` (restored elsewhere, read-only). The log entry
+`member.writer {key,writer,sig}` names a restored member's new log, signed by that member and added by whoever hears it on protomux
+channel `sandio/renew/1`. Emojis travel on `sandio/emoji/1` and profiles on `sandio/profile/1`, outside the log.
+
 Events (`e`): `ready {key}`,
 `net {dht, lan:[ip], firewalled, port_busy}`,
 `room {room, state, key, enc, name, invite, role, me, members:[{key,name,role,devices:[{key,name}]}], bans, channels, conflict, dropped, error?}`

@@ -55,8 +55,7 @@ What to expect, read from the source of the installed HyperDHT 6.37.0. It has **
 ## Owners and admins
 
 - The approver must have that room open. If no moderator, admin or owner is online, nobody new can join.
-- If the owner loses their PC, nobody can take over. Hand ownership over before replacing a PC, because each
-  PC is its own identity and there is no account to restore.
+- If the owner loses their PC and has no backup, nobody can take over. Make a backup or hand ownership over before.
 - The owner and admins confirm the order of the log. More than half of them have to come online for that. When
   a room has an owner and one admin, that means both. If the owner bans that only admin, new entries are
   never confirmed again. The room keeps working and stays quick (0.3 instead of 0.2 seconds to reopen 2,000
@@ -64,17 +63,31 @@ What to expect, read from the source of the installed HyperDHT 6.37.0. It has **
 - Do not restore an old copy of the `communities` folder. It makes your PC contradict what it already
   sent, and others may then ignore your messages.
 
+## Backups
+
+- **Everyone in a room needs 0.15 before someone in it restores a backup.** Older versions do not know the entry that lets the
+  restored copy write, and would no longer agree with the others about the room.
+- A backup has what was there when you made it. Newer messages come back from friends who have them. Messages that only the
+  old device had are gone, and so are rooms joined later.
+- A restored room is read-only until someone else from it is online. In a room with nobody else you can go on at once.
+- The old device becomes read-only too, once it hears about it. Messages written there in the meantime are not delivered.
+- Vault files, sent and received files and full-size pictures are not in the file.
+
 ## Phones
+
+- The phone can share its whole screen or one app, as Android lets you choose. Its sound is only shared for apps that allow it.
+- Control only works while the PC shares its whole main display.
 
 - Everyone in a room needs 0.12 or newer. Older versions ignore linked phones, so they would not show their messages.
 - A person can link at most four devices. Rooms are created, joined and left on the main device.
-- The main device cannot be changed later. Without it no device can be added or removed.
+- The main device changes only by restoring its backup on another one. Without it no device can be added or removed.
 - There is no push server. Notifications only arrive while Sandio stays connected in the background. Android
   may delay them while the phone sleeps, and may stop the app to save battery. It does not start by itself
   after the phone restarts.
 - A picture or video sent from the phone needs the phone online to open in full. The app keeps a copy of it until you
   clear it in the phone's settings.
-- A phone on a network that lets nothing in can take up to 10 minutes to find a PC that was off. Opening the app searches again at once.
+- A phone on a network that lets nothing in can take up to 10 minutes to find a PC that was off. It looks again 15 and 75 seconds
+  after losing someone, and at once when you open the app.
 - Relay keys cannot be set on the phone.
 
 ## Platform
@@ -102,6 +115,10 @@ Tested on one Windows PC. "Real app" means the finished program with separate pr
 | Phone: link, chat, history, pictures, files, approve, unlink | Engine part | Yes, in the Android 16 emulator | **No** |
 | Phone: voice | Sound format | Emulator, sound crossed both ways. Nobody has listened to it | **No** |
 | Phone: watch a screen | No | Yes, in the emulator with H.264. The JPEG fallback was not tried | **No** |
+| Backup and restore | Yes | Yes, PC to PC, PC to phone and phone to PC | **No** |
+| Room emojis, same picture on all devices | Yes | Yes | **No** |
+| Phone: calls, sharing its screen | Partly | Yes, in the emulator | **No** |
+| Phone: controlling a PC | Typing and packets | Clicks and keys arrived. They were logged, not carried out | **No** |
 | Phone: a real one (ARM) | Signature and contents only | **No** | **No** |
 | 0.11 signed package | Signature and update logic | Yes, from the ZIP | Does not apply |
 | 0.11 installer | Contents only | **No** | Does not apply |
