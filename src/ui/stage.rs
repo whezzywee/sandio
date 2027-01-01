@@ -206,7 +206,7 @@ impl Room {
             ))
             .child(text(
                 if paused {
-                    "The picture returns when they are back on their desktop."
+                    "The picture comes back as soon as they continue."
                 } else {
                     "The picture usually starts within a few seconds."
                 },
@@ -225,7 +225,8 @@ impl Room {
             "Receiving video".into()
         } else {
             format!(
-                "{}p · {} · {:.1} Mbps · {}",
+                "{} × {} · {} · {:.1} Mbps · {}",
+                stats.width,
                 stats.height,
                 cadence(stats.fps),
                 stats.mbps,

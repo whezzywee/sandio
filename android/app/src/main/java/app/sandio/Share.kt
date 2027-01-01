@@ -65,7 +65,7 @@ class Slot(private val time: () -> Long = System::nanoTime) {
     var counted = 0L to 0L
 
     private fun base() = minOf(quickest[0], quickest[1]).let { if (it == Long.MAX_VALUE) 0 else it }
-    @Synchronized fun free() = waiting.isEmpty() && outstanding.size < if (base() == 0L) 5 else (ceil(base() * 60 / 1e9).toInt() + 4).coerceIn(5, 30)
+    @Synchronized fun free() = waiting.size < 2 && outstanding.size < if (base() == 0L) 5 else (ceil(base() * 60 / 1e9).toInt() + 4).coerceIn(5, 30)
     /** Takes a few more than it asked for, because the encoder may still hold some. */
     @Synchronized fun offer(data: ByteArray): Boolean {
         if (waiting.size >= 4) return false
@@ -106,7 +106,7 @@ class Slot(private val time: () -> Long = System::nanoTime) {
 }
 
 /** Finds what the link can carry. The same rules as on a PC, see src/screen.rs. */
-class Pace(var bits: Int = 4_000_000) {
+class Pace(var bits: Int = 8_000_000) {
     var level = 0
         private set
     private var full = 0
@@ -332,7 +332,9 @@ object Share {
                 var (window, count, bytes) = Triple(next, 0, 0L)
                 while (running) {
                     if (slots.isEmpty() || paused) {
-                        if (attached) { attach(null); attached = false; have = false; fresh.set(false) }
+                        if (attached) { attach(null); attached = false; have = false }
+                        // Android only tells about a new picture once the last one was taken.
+                        if (fresh.getAndSet(false)) gl.source.updateTexImage()
                         coder?.close(); coder = null
                         slots.values.forEach { it.synced = false }
                         Thread.sleep(40)
@@ -348,19 +350,19 @@ object Share {
 
                     val now = System.nanoTime()
                     val current = coder
-                    if (now < next) {
-                        val wait = minOf(next - now, 4_000_000)
-                        if (current == null) Thread.sleep(maxOf(1, wait / 1_000_000)) else current.drain(wait / 1000) { key, data ->
-                            slots.values.forEach { s ->
-                                if (key || s.synced) {
-                                    s.synced = s.offer(data)
-                                    if (s.synced) { count++; bytes += data.size }
-                                }
+                    // Also when drawing takes longer than a picture may: a full encoder would never take another one.
+                    val early = now < next
+                    val wait = if (early) minOf(next - now, 4_000_000) else 0
+                    if (current == null) Thread.sleep(wait / 1_000_000) else current.drain(wait / 1000) { key, data ->
+                        slots.values.forEach { s ->
+                            if (key || s.synced) {
+                                s.synced = s.offer(data)
+                                if (s.synced) { count++; bytes += data.size }
                             }
-                            slots.keys.forEach { it.wake() }
                         }
-                        continue
+                        slots.keys.forEach { it.wake() }
                     }
+                    if (early) continue
                     val interval = 1_000_000_000L / chosen.fps
                     // Skip expired deadlines instead of sending a burst after a long frame.
                     next = maxOf(next + interval, now + interval / 2)

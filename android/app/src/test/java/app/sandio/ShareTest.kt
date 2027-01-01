@@ -18,7 +18,6 @@ class ShareTest {
         val s = Slot { now }
         val data = ByteArray(BLOCK * 2 + 5) { it.toByte() }
         assertTrue(s.free() && s.offer(data))
-        assertFalse(s.free())
         val join = Assembler()
         val flags = ArrayList<Int>()
         var whole: ByteArray? = null

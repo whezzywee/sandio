@@ -120,7 +120,7 @@ class Link private constructor(
     fun tell(packet: ByteArray) = post { send(packet) }
 
     /** There may be room for the next piece of a picture. */
-    fun wake() { if (!closed && inbox.isEmpty()) inbox.offer(Job {}) }
+    fun wake() { if (!closed && inbox.isEmpty()) inbox.offer(WAKE) }
     fun calm() = inbox.size < 6
 
     private class Job(val run: Link.() -> Unit)
@@ -130,6 +130,7 @@ class Link private constructor(
         while (true) {
             val item = inbox.poll(maxOf(0, end - System.nanoTime()), TimeUnit.NANOSECONDS) ?: return null
             check(item !== END && !closed)
+            if (item === WAKE) return null
             when (item) {
                 is Job -> item.run(this)
                 is ByteArray -> { consumed(item.size); return item }
@@ -442,6 +443,7 @@ class Link private constructor(
 
     companion object {
         private val END = Any()
+        private val WAKE = Any()
         private val RECEIPT = byteArrayOf(9)
         const val PROFILE_LIMIT = 7_600_000
         private val uploads = java.util.concurrent.atomic.AtomicLong()
