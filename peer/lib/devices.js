@@ -161,7 +161,7 @@ class Pairing {
     this.net.io.event({ e: 'pair', state, ...more })
   }
 
-  listen({ conn, mux, peer, hold }) {
+  listen({ conn, mux, peer, hold, pin }) {
     if (this.expected && this.expected !== peer) return
     const spec = { protocol: 'sandio/link/1', id: this.topic }
     pair(mux, spec, () => {
@@ -176,12 +176,13 @@ class Pairing {
           json(channel, { t: 'hello', nonce: proof.nonce, device: this.device, name: this.name })
         },
         onclose: () => {
-          if (this.channel === channel) this.end()
+          if (this.channel === channel) this.lost()
         },
         messages: [{ onmessage: data => {
           try {
             if (this.ended || data.length > 1024) return channel.close()
             const msg = JSON.parse(b4a.toString(data))
+            if (msg?.t === 'no' && this.channel === channel) return this.end()
             if (msg?.t !== stage || typeof stage !== 'string') return channel.close()
             if (stage === 'hello') {
               // The first one to prove the code gets the numbers. A wrong one ends the code.
@@ -189,8 +190,15 @@ class Pairing {
                   !proof.reveal(msg.nonce)) return channel.close()
               stage = 'approved'
               hold(120000)
+              pin(true)
+              this.pin = pin
+              this.conn = conn
+              clearTimeout(this.waiting)
               this.channel = channel
               this.peer = { key: peer, name: msg.name }
+              // From now on the code only works for this device.
+              if (!this.expected) this.net.seek(peer, true)
+              this.expected = peer
               this.event('check', { name: msg.name, check: hex(proof.check) })
               if (this.auto) this.answer(true)
             } else if (stage === 'approved') {
@@ -214,9 +222,22 @@ class Pairing {
     })
   }
 
+  // The connection broke, for example because a faster one took its place on the other side.
+  // The same device may prove the code again. Its numbers are new, so nothing stays approved.
+  lost() {
+    this.channel = null
+    this.approved = false
+    this.remote = false
+    this.losses = (this.losses || 0) + 1
+    if (this.ended) return
+    if (this.losses > 5) return this.end()
+    clearTimeout(this.waiting)
+    this.waiting = setTimeout(() => this.end(), 30000)
+  }
+
   answer(yes) {
     if (!yes) return this.end()
-    if (this.approved) return
+    if (this.approved || !this.channel) return
     this.approved = true
     json(this.channel, { t: 'approved' })
     this.finish()
@@ -242,14 +263,20 @@ class Pairing {
     if (this.ended) return
     this.ended = true
     clearTimeout(this.timer)
+    clearTimeout(this.waiting)
     this.devices.pairing = null
     if (this.expected) this.net.seek(this.expected, false)
     // The connection now belongs to the linked devices. Do not drop it with the code.
-    this.net.leave(PAIR, linked)
-    if (!linked) {
-      this.channel?.close()
-      this.event('ended')
+    // The last message has to arrive before a better connection may take over.
+    if (linked) setTimeout(this.pin, 3000, false)
+    if (linked || !this.channel) this.net.leave(PAIR, linked)
+    else {
+      json(this.channel, { t: 'no' })
+      this.channel.close()
+      Promise.race([this.conn.flush(), new Promise(resolve => setTimeout(resolve, 1000))]).catch(() => {})
+        .then(() => this.devices.pairing || this.net.leave(PAIR))
     }
+    if (!linked) this.event('ended')
   }
 }
 

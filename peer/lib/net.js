@@ -239,6 +239,8 @@ class Net {
     if (this.closed || peer === this.key || conn.destroying) return conn.destroy()
     const prev = this.sessions.get(peer)
     if (prev) {
+      // Two people compare numbers that belong to this connection.
+      if (prev.pinned && !prev.conn.destroying) return conn.destroy()
       const better = rank[path] - rank[prev.route] ||
         b4a.compare(prev.conn.handshakeHash, conn.handshakeHash)
       if (better <= 0 && !prev.conn.destroying) {
@@ -302,7 +304,8 @@ class Net {
             clearTimeout(s.timeout)
             if (!s.authorized.size) s.timeout = setTimeout(() => this.drop(s), ms)
           }
-          const task = hooks.join({ conn: s.conn, mux: s.mux, peer: s.peer, open, hold })
+          const pin = on => { s.pinned = on }
+          const task = hooks.join({ conn: s.conn, mux: s.mux, peer: s.peer, open, hold, pin })
           if (task?.then) task.catch(() => this.drop(s))
         }
       }

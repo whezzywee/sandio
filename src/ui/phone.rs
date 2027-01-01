@@ -38,6 +38,8 @@ impl Room {
             "check" => {
                 if let Ok(check) = peer::decode(&event.check) {
                     linking.other = Some((event.name, crate::mesh::pairing::numbers(check)));
+                    // After a lost connection the numbers are new and need a new answer.
+                    linking.accepted = linking.joining;
                 }
             }
             "done" => {

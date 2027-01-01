@@ -75,6 +75,46 @@ test('only a person can add their own devices to the log', t => {
     [['ban!' + friend, null], ['ban!' + phone, null]])
 })
 
+// On one home network a faster connection takes over just when the numbers appear.
+test('linking survives a better connection and a lost one', { timeout: 58000 }, async t => {
+  const { bootstrap } = await testnet(3, t)
+  const room = saved()
+  const pc = await new Peer(t, bootstrap, room, 'Owner').create()
+  const phone = await blank(t, bootstrap, room)
+  const local = async (p, bind, port) => {
+    Object.assign(p.net, { bind, port })
+    p.net.network({ lan: true })
+    await until(() => p.net.lan.timer, 'bind')
+    return p.net.lan.port
+  }
+  const port = await local(pc, '127.0.0.1', 0)
+  await local(phone, '127.0.0.2', port)
+  const state = p => last(p, 'pair')?.state
+  const numbers = p => last(p, 'pair').check
+  const code = random(10)
+  await pc.send('device.invite', { code })
+  await phone.send('device.join', { code, name: 'Phone', peer: pc.key, auto: true })
+  await until(() => state(pc) === 'check' && state(phone) === 'check', 'numbers')
+  const beacon = Buffer.from([...phone.net.lan.beacons][0], 'hex')
+  for (let i = 0; i < 4; i++) {
+    phone.net.lan.udp.send(beacon, port, '127.0.0.1')
+    await delay(100)
+  }
+  t.absent(pc.events.concat(phone.events).some(e => e.e === 'pair' && e.state === 'ended'), 'still linking')
+  await until(() => numbers(pc) === numbers(phone), 'same numbers')
+
+  // The connection breaks. The same device comes back and the numbers are compared again.
+  const old = numbers(pc)
+  for (const s of pc.net.sessions.values()) pc.net.drop(s)
+  await until(() => numbers(pc) !== old && numbers(pc) === numbers(phone), 'new numbers')
+  t.is(state(pc), 'check')
+  t.absent(last(pc, 'devices'), 'nothing was shared')
+  await pc.send('device.answer', { yes: true })
+  await until(() => state(pc) === 'done' && state(phone) === 'done', 'linked')
+  await until(() => phone.me, 'rooms on the phone')
+  t.is(last(pc, 'devices').devices[0].key, phone.key)
+})
+
 test('linked devices on one local DHT', { timeout: 58000 }, async t => {
   const { bootstrap } = await testnet(3, t)
   const room = saved()
