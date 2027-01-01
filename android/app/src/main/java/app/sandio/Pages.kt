@@ -26,6 +26,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -47,6 +48,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -58,6 +60,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -176,6 +180,28 @@ fun WatchPage(link: Link, close: () -> Unit) {
                 }
                 Tap(if (Screen.muted) "silent" else "voice", if (Screen.muted) "Turn sound on" else "Turn sound off", fill = if (Screen.muted) Muted else Panel, size = 44.dp) { Screen.mute(!Screen.muted) }
             }
+        }
+    }
+}
+
+/** Someone's picture, as large as the screen. */
+@Composable
+fun Portrait(id: String?, name: String, change: (() -> Unit)? = null, close: () -> Unit) = Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) {
+    Column(
+        Modifier.fillMaxSize().background(Color(0xf20c0c11)).clickable(remember { MutableInteractionSource() }, null, onClick = close).safeDrawingPadding().padding(28.dp),
+        Arrangement.spacedBy(22.dp, Alignment.CenterVertically), Alignment.CenterHorizontally
+    ) {
+        BoxWithConstraints(contentAlignment = Alignment.Center) {
+            // Speaking is what makes a GIF face move everywhere else.
+            val size = minOf(maxWidth, 340.dp)
+            val key = if (id == null || Sandio.room?.me == id) "me" else id
+            val film = Sandio.films[key]?.let { f -> remember(f) { runCatching { drawable(f) }.getOrNull() } }
+            if (film != null) Moving(film, Modifier.size(size).clip(CircleShape)) else Avatar(id, size)
+        }
+        Title(name, 24.sp, lines = 1)
+        if (change != null) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if ("me" in Sandio.avatars) Push("Remove", icon = "trash") { Sandio.changePicture("avatar", ""); close() }
+            Push("Change", icon = "image", color = Accent) { close(); change() }
         }
     }
 }
@@ -353,14 +379,24 @@ fun You(signIn: () -> Unit) {
     LaunchedEffect(Unit) { Sandio.work.execute { val n = Shared.size(); Sandio.main.post { stored = n } } }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Box {
-            Dusk(Modifier.fillMaxWidth().height(210.dp))
+            val pick = rememberPicture(null)
+            var large by remember { mutableStateOf(false) }
+            Cover(null, Modifier.fillMaxWidth().height(210.dp))
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.55f to Color.Transparent, 1f to Base)))
-            Box(Modifier.padding(start = 18.dp, top = 142.dp).background(Base, CircleShape).padding(6.dp)) { Avatar(null, 96.dp, Sandio.talking) }
+            Row(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(10.dp), Arrangement.spacedBy(8.dp)) {
+                if ("me" in Sandio.covers) Tap("trash", "Remove your banner", fill = Base.copy(alpha = 0.6f), size = 44.dp) { Sandio.changePicture("cover", "") }
+                Tap("image", "Change your banner", fill = Base.copy(alpha = 0.6f), size = 44.dp) { pick("cover") }
+            }
+            Box(Modifier.padding(start = 18.dp, top = 142.dp).background(Base, CircleShape).padding(6.dp)) {
+                Avatar(null, 96.dp, Sandio.talking, modifier = Modifier.clickable(onClickLabel = "Look at your picture") { large = true })
+                Box(Modifier.align(Alignment.BottomEnd).background(Accent, CircleShape).border(4.dp, Base, CircleShape).clip(CircleShape).clickable(onClickLabel = "Change your picture") { pick("avatar") }.padding(9.dp)) { Sym("pencil", 15.dp, Dark) }
+            }
+            if (large) Portrait(null, Sandio.name, { pick("avatar") }) { large = false }
         }
         Column(Modifier.padding(16.dp, 8.dp).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)), Arrangement.spacedBy(10.dp)) {
             Column(Modifier.padding(8.dp, 0.dp, 8.dp, 8.dp)) {
                 Title(Sandio.name, 28.sp, lines = 1)
-                if (!Sandio.primary) Label("Change your name and picture on your main device.", 14.sp)
+                if (!Sandio.primary) Label("Change your name on your main device.", 14.sp)
             }
             if (Sandio.primary) Account(signIn)
             Option("wifi", "Stay connected", "For notifications while Sandio is closed. There’s no server that could wake your phone, so it uses some battery.", Sandio.background) { Sandio.keepRunning(it) }

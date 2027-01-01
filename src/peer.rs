@@ -572,10 +572,14 @@ impl Mesh {
             .send(json!({"c":"room.view","room":tag.map(|t| hex(&t))}))
     }
     pub fn set_look(&self, tag: Tag, kind: &str, data: Option<&[u8]>) -> Result<u64> {
-        use base64::prelude::*;
-        let data = data.map(|d| BASE64_STANDARD.encode(d));
-        self.engine
-            .send(json!({"c":"look","room":hex(&tag),"kind":kind,"data":data}))
+        let mut command = json!({"c":"look","room":hex(&tag),"kind":kind,"data":null});
+        if let Some(data) = data {
+            // Too large for one message. The engine takes the file away.
+            let path = self.dir.join(format!("look-{kind}.part"));
+            std::fs::write(&path, data)?;
+            command["file"] = json!(path);
+        }
+        self.engine.send(command)
     }
     /// One command to a vault. The answer comes back here, so ask from another thread.
     pub fn vault(&self, tag: Tag, command: &str, mut args: Value) -> Result<Value> {

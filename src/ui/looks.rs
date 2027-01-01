@@ -70,11 +70,13 @@ impl Room {
     /// The room's picture, or its letter on the room's own colour.
     pub(super) fn room_tile(&self, name: &str, tag: Tag, n: f32) -> AnyElement {
         match self.room_looks.get(&tag).and_then(|l| l.icon.as_ref()) {
-            Some(art) => img(art.frame(false))
+            Some(art) => div()
+                .relative()
                 .size(px(n))
                 .flex_none()
                 .rounded(px(n * 0.32))
-                .object_fit(ObjectFit::Cover)
+                .overflow_hidden()
+                .child(self.cover(("tile", u64::from_le_bytes(tag)), Some(art), n * 0.32))
                 .into_any_element(),
             None => tile(name, tag, n).into_any_element(),
         }

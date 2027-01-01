@@ -703,9 +703,11 @@ private fun Person(room: Room, m: Member, here: Boolean, modifier: Modifier, cal
 /** Someone's card, from the bottom of the screen. */
 @Composable
 private fun Card(room: Room, m: Member, call: () -> Unit, page: (Page) -> Unit) = Column(Modifier.navigationBarsPadding().padding(bottom = 24.dp)) {
+    var face by remember { mutableStateOf(false) }
+    if (face) Portrait(m.key, m.name) { face = false }
     Box {
-        Dusk(Modifier.fillMaxWidth().height(130.dp))
-        Box(Modifier.padding(start = 20.dp, top = 84.dp).background(Panel, CircleShape).padding(5.dp)) { Avatar(m.key, 84.dp) }
+        Cover(m.key, Modifier.fillMaxWidth().height(130.dp))
+        Box(Modifier.padding(start = 20.dp, top = 84.dp).background(Panel, CircleShape).padding(5.dp)) { Avatar(m.key, 84.dp, modifier = Modifier.clickable(onClickLabel = "Look at the picture") { face = true }) }
     }
     Column(Modifier.padding(24.dp, 10.dp), Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {

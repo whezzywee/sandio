@@ -2,6 +2,7 @@
 use image::{AnimationDecoder, Rgba, RgbaImage};
 use std::io::Cursor;
 
+const MOST: usize = 300;
 struct Sample {
     pub pixels: RgbaImage,
     pub ms: u32,
@@ -13,9 +14,10 @@ pub(crate) fn timeline<T: Clone>(
 ) -> Option<Vec<(u32, T)>> {
     let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).ok()?;
     let mut frames = Vec::new();
-    for frame in decoder.into_frames().take(101) {
+    for frame in decoder.into_frames().take(MOST + 1) {
         let frame = frame.ok()?;
-        if frame.buffer().dimensions() != (288, 96) || frames.len() == 100 {
+        let (w, h) = frame.buffer().dimensions();
+        if w > 960 || h > 960 || frames.len() == MOST {
             return None;
         }
         let (num, den) = frame.delay().numer_denom_ms();

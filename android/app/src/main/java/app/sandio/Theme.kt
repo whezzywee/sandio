@@ -43,6 +43,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.sin
 
 // The same dusk as on the PC: deep ink with warm sand.
@@ -248,7 +250,7 @@ val Grouped = VisualTransformation { text ->
 }
 
 @Composable
-fun Avatar(id: String?, size: Dp, speaking: Boolean = false, dim: Boolean = false) {
+fun Avatar(id: String?, size: Dp, speaking: Boolean = false, dim: Boolean = false, modifier: Modifier = Modifier) {
     val key = id ?: "me"
     val mine = id == null || Sandio.room?.me == id
     val img = if (mine) Sandio.avatars["me"] else Sandio.avatars[key]
@@ -258,9 +260,11 @@ fun Avatar(id: String?, size: Dp, speaking: Boolean = false, dim: Boolean = fals
             drawCircle(Green.copy(alpha = 0.28f * glow), this.size.width / 2 + 6.dp.toPx() * glow)
             drawCircle(Green, this.size.width / 2 + 2.5.dp.toPx() * glow)
         }
-    }.clip(CircleShape)
+    }.clip(CircleShape).then(modifier)
     val alpha = if (dim) 0.5f else 1f
-    if (img != null) {
+    val film = if (speaking) Sandio.films[if (mine) "me" else key] else null
+    val moving = film?.let { f -> remember(f) { runCatching { drawable(f) }.getOrNull() } }
+    if (moving != null) Moving(moving, m) else if (img != null) {
         Image(remember(img) { img.asImageBitmap() }, null, m, contentScale = ContentScale.Crop, alpha = alpha)
     } else {
         val face = Sandio.faces[key] ?: (if (mine) Sandio.faces["me"] else null) ?: 0
@@ -268,6 +272,16 @@ fun Avatar(id: String?, size: Dp, speaking: Boolean = false, dim: Boolean = fals
     }
 }
 private val FACES = intArrayOf(R.drawable.face0, R.drawable.face1, R.drawable.face2, R.drawable.face3, R.drawable.face4, R.drawable.face5)
+
+/** Someone's banner, or the lake at dusk. */
+@Composable
+fun Cover(id: String?, modifier: Modifier) {
+    val data = Sandio.covers[if (id == null || Sandio.room?.me == id) "me" else id]
+    val picture by produceState<android.graphics.drawable.Drawable?>(null, data) {
+        value = if (data == null) null else withContext(Dispatchers.IO) { runCatching { drawable(data) }.getOrNull() }
+    }
+    Box(modifier) { picture?.let { Moving(it, Modifier.matchParentSize()) } ?: Dusk(Modifier.matchParentSize()) }
+}
 
 @Composable
 fun Dot(color: Color, size: Dp = 7.dp) = Box(Modifier.size(size).background(color, CircleShape))

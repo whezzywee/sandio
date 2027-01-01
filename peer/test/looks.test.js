@@ -23,11 +23,18 @@ test('room pictures reach every member, now and later', { timeout: 58000 }, asyn
   const room = saved()
   const owner = await new Peer(t, bootstrap, room, 'Owner').create()
   const friend = await join(owner, new Peer(t, bootstrap, room, 'Friend'))
-  const [icon, banner] = [picture(300000), picture(512 * 1024)]
+  const [icon, banner] = [picture(300000), picture(600 * 1024)]
   const set = (p, kind, data) => p.send('look', { kind, data: data && data.toString('base64') })
 
   await t.exception(set(friend, 'icon', icon), 'only admins')
-  await t.exception(set(owner, 'icon', picture(512 * 1024 + 1)), 'too large')
+  const big = owner.home + '/big'
+  fs.writeFileSync(big, picture(3 * 1024 * 1024 + 1))
+  await t.exception(owner.send('look', { kind: 'icon', data: null, file: big }), 'too large')
+  t.absent(fs.existsSync(big))
+  const film = picture(2 * 1024 * 1024)
+  fs.writeFileSync(big, film)
+  await owner.send('look', { kind: 'icon', data: null, file: big })
+  await until(() => shows(friend, 'icon', film), 'a large moving picture')
   await t.exception(set(owner, 'cover', icon))
   await set(owner, 'icon', icon)
   await set(owner, 'banner', banner)

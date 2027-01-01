@@ -6,7 +6,7 @@ const path = globalThis.Bare ? require('bare-path') : process.getBuiltinModule('
 
 const protocol = 'sandio/look/1'
 const KINDS = ['icon', 'banner']
-const LIMIT = 512 * 1024
+const LIMIT = 3 * 1024 * 1024
 const CHUNK = 32 * 1024
 const DAY = 86400000
 
@@ -79,11 +79,20 @@ class Looks {
     return r
   }
 
-  // data null takes the picture away.
-  set(kind, data) {
+  // data null takes the picture away. The app passes large ones as a file, which ends here.
+  set(kind, data, file) {
     if (!KINDS.includes(kind) || (data !== null && typeof data !== 'string')) throw new Error('Invalid picture')
+    if (file !== undefined) {
+      if (typeof file !== 'string' || data !== null) throw new Error('Invalid picture')
+      try {
+        if (fs.statSync(file).size > LIMIT) throw new Error('This picture is too large')
+        data = fs.readFileSync(file)
+      } finally {
+        fs.rmSync(file, { force: true })
+      }
+    }
     if (rank(this.room.me?.role) < 2) throw new Error('Only the owner and admins can change this')
-    const buf = data === null ? b4a.alloc(0) : b4a.from(data, 'base64')
+    const buf = data === null ? b4a.alloc(0) : typeof data === 'string' ? b4a.from(data, 'base64') : data
     if (buf.length > LIMIT || (data !== null && !buf.length)) throw new Error('This picture is too large')
     const ts = Math.max(Date.now(), (this.now[kind]?.ts ?? 0) + 1)
     this.put(this.sign(kind, ts, hex(crypto.hash(buf)), buf.length), buf)

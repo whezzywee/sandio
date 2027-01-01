@@ -14,103 +14,21 @@ pub struct Profile {
     pub banner: String,
     pub html: String,
     pub css: String,
+    /// When its person changed it, in milliseconds. The newest one wins on all their devices.
+    pub changed: u64,
 }
 pub fn size(banner: bool) -> (u32, u32) {
     if banner { (384, 128) } else { (128, 128) }
 }
 pub fn thumbnail(path: &Path, banner: bool) -> Result<String> {
-    use image::AnimationDecoder;
-    use std::os::windows::ffi::OsStrExt;
-    let ext = path
-        .extension()
-        .and_then(|v| v.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    anyhow::ensure!(path.is_file() && path.metadata()?.len() <= 150 << 20);
-    if matches!(
-        ext.as_str(),
-        "mp4" | "mov" | "m4v" | "avi" | "webm" | "mkv" | "wmv"
-    ) {
-        let mut clip = Clip::new(banner);
-        let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-        let result = unsafe {
-            crate::media::clip_read(path.as_ptr(), (&mut clip as *mut Clip).cast(), video_frame)
-        };
-        anyhow::ensure!(result == 0, "Windows could not decode this clip");
-        return clip.finish();
-    }
-    let mut reader = ImageReader::open(path)?.with_guessed_format()?;
-    if matches!(
-        reader.format(),
-        Some(image::ImageFormat::Gif | image::ImageFormat::Png | image::ImageFormat::WebP)
-    ) {
-        use image::ImageFormat;
-        let (w, h) = ImageReader::open(path)?
-            .with_guessed_format()?
-            .into_dimensions()?;
-        let budget = || -> Result<usize> {
-            anyhow::ensure!(w > 0 && h > 0 && w <= 4096 && h <= 4096 && w * h <= 9_000_000);
-            Ok((300_000_000 / (w * h)).min(500) as usize)
-        };
-        let stream = || -> Result<_> { Ok(std::io::BufReader::new(std::fs::File::open(path)?)) };
-        match reader.format() {
-            Some(ImageFormat::Gif) => {
-                let limit = budget()?;
-                if banner {
-                    // Read only GIF timings first. Avoid decoding a full-size
-                    // second copy or keeping hundreds of resized frames.
-                    let mut opts = gif::DecodeOptions::new();
-                    opts.skip_frame_decoding(true);
-                    let mut info = opts.read_info(stream()?)?;
-                    let mut delays = Vec::new();
-                    let mut duration = 0;
-                    while delays.len() < limit && duration < 10_000 {
-                        let Some(frame) = info.read_next_frame()? else {
-                            break;
-                        };
-                        let ms = (u32::from(frame.delay) * 10).max(20).min(10_000 - duration);
-                        delays.push(ms);
-                        duration += ms;
-                    }
-                    let mut frames = image::codecs::gif::GifDecoder::new(stream()?)?.into_frames();
-                    let mut clip = Clip::new(true);
-                    let mut next = 0;
-                    for (index, at) in banner_schedule(&delays) {
-                        let frame = frames
-                            .nth(index - next)
-                            .ok_or_else(|| anyhow::anyhow!("Missing GIF frame"))??;
-                        clip.push(at, image::DynamicImage::ImageRgba8(frame.into_buffer()));
-                        next = index + 1;
-                    }
-                    clip.end = duration;
-                    return clip.finish();
-                }
-                return animation(
-                    image::codecs::gif::GifDecoder::new(stream()?)?.into_frames(),
-                    limit,
-                    banner,
-                );
-            }
-            Some(ImageFormat::Png) if banner => {
-                let decoder = image::codecs::png::PngDecoder::new(stream()?)?;
-                if decoder.is_apng()? {
-                    let limit = budget()?;
-                    return animation(decoder.apng()?.into_frames(), limit, true);
-                }
-            }
-            Some(ImageFormat::WebP) if banner => {
-                let decoder = image::codecs::webp::WebPDecoder::new(stream()?)?;
-                if decoder.has_animation() {
-                    return animation(decoder.into_frames(), budget()?, true);
-                }
-            }
-            _ => {}
-        }
+    if let Some(film) = film(path, motion_size(banner), banner, banner)? {
+        return Ok(BASE64_STANDARD.encode(film));
     }
     let mut limits = Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(160 << 20);
+    let mut reader = ImageReader::open(path)?.with_guessed_format()?;
     reader.limits(limits);
     let (w, h) = size(banner);
     let image = reader
@@ -127,17 +45,117 @@ pub fn thumbnail(path: &Path, banner: bool) -> Result<String> {
     }
     anyhow::bail!("Photo too detailed")
 }
+/// A moving picture or clip as a small GIF. None for anything that stands still.
+/// `smooth` keeps its own pace instead of ten pictures a second.
+fn film(path: &Path, size: (u16, u16), smooth: bool, every: bool) -> Result<Option<Vec<u8>>> {
+    use image::AnimationDecoder;
+    use std::os::windows::ffi::OsStrExt;
+    let ext = path
+        .extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    anyhow::ensure!(path.is_file() && path.metadata()?.len() <= 150 << 20);
+    if matches!(
+        ext.as_str(),
+        "mp4" | "mov" | "m4v" | "avi" | "webm" | "mkv" | "wmv"
+    ) {
+        let mut clip = Clip::new(size);
+        let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let result = unsafe {
+            crate::media::clip_read(path.as_ptr(), (&mut clip as *mut Clip).cast(), video_frame)
+        };
+        anyhow::ensure!(result == 0, "Windows could not decode this clip");
+        return clip.finish();
+    }
+    let reader = ImageReader::open(path)?.with_guessed_format()?;
+    if matches!(
+        reader.format(),
+        Some(image::ImageFormat::Gif | image::ImageFormat::Png | image::ImageFormat::WebP)
+    ) {
+        use image::ImageFormat;
+        let (w, h) = ImageReader::open(path)?
+            .with_guessed_format()?
+            .into_dimensions()?;
+        let budget = || -> Result<usize> {
+            anyhow::ensure!(w > 0 && h > 0 && w <= 4096 && h <= 4096 && w * h <= 9_000_000);
+            Ok((300_000_000 / (w * h)).min(500) as usize)
+        };
+        let stream = || -> Result<_> { Ok(std::io::BufReader::new(std::fs::File::open(path)?)) };
+        match reader.format() {
+            Some(ImageFormat::Gif) => {
+                let limit = budget()?;
+                if smooth {
+                    // Read only GIF timings first. Avoid decoding a full-size
+                    // second copy or keeping hundreds of resized frames.
+                    let mut opts = gif::DecodeOptions::new();
+                    opts.skip_frame_decoding(true);
+                    let mut info = opts.read_info(stream()?)?;
+                    let mut delays = Vec::new();
+                    let mut duration = 0;
+                    while delays.len() < limit && duration < 10_000 {
+                        let Some(frame) = info.read_next_frame()? else {
+                            break;
+                        };
+                        let ms = (u32::from(frame.delay) * 10).max(20).min(10_000 - duration);
+                        delays.push(ms);
+                        duration += ms;
+                    }
+                    let mut frames = image::codecs::gif::GifDecoder::new(stream()?)?.into_frames();
+                    let mut clip = Clip::new(size);
+                    let mut next = 0;
+                    for (index, at) in banner_schedule(&delays) {
+                        let frame = frames
+                            .nth(index - next)
+                            .ok_or_else(|| anyhow::anyhow!("Missing GIF frame"))??;
+                        clip.push(at, image::DynamicImage::ImageRgba8(frame.into_buffer()));
+                        next = index + 1;
+                    }
+                    clip.end = duration;
+                    return clip.finish();
+                }
+                return animation(
+                    image::codecs::gif::GifDecoder::new(stream()?)?.into_frames(),
+                    limit,
+                    size,
+                    smooth,
+                );
+            }
+            Some(ImageFormat::Png) if every => {
+                let decoder = image::codecs::png::PngDecoder::new(stream()?)?;
+                if decoder.is_apng()? {
+                    let limit = budget()?;
+                    return animation(decoder.apng()?.into_frames(), limit, size, smooth);
+                }
+            }
+            Some(ImageFormat::WebP) if every => {
+                let decoder = image::codecs::webp::WebPDecoder::new(stream()?)?;
+                if decoder.has_animation() {
+                    return animation(decoder.into_frames(), budget()?, size, smooth);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
+}
 /// A room's picture or banner. Stills can be larger than in a profile, which travels often.
 pub fn room_picture(path: &Path, banner: bool) -> Result<String> {
     const LIMIT: usize = 512 << 10;
-    let still = crate::attachment::load_still(path);
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    if still.is_err() || ext.eq_ignore_ascii_case("gif") {
-        let moving = thumbnail(path, banner)?;
-        if moving.len() / 4 * 3 <= LIMIT {
-            return Ok(moving);
+    // The engine takes up to 3 MB, and a long clip has to get smaller, not stop moving.
+    let sizes: [(u16, u16); 3] = if banner {
+        [(480, 200), (360, 150), (240, 100)]
+    } else {
+        [(128, 128), (96, 96), (64, 64)]
+    };
+    for size in sizes {
+        match film(path, size, true, true)? {
+            Some(data) if data.len() <= 3 << 20 => return Ok(BASE64_STANDARD.encode(data)),
+            Some(_) => {}
+            None => break,
         }
     }
+    let still = crate::attachment::load_still(path);
     let still = image::DynamicImage::from(still?);
     let (w, h) = if banner { (960, 400) } else { (256, 256) };
     let image = still.resize_to_fill(w, h, FilterType::Triangle);
@@ -214,12 +232,17 @@ fn banner_schedule(delays: &[u32]) -> Vec<(usize, u32)> {
     }
     schedule
 }
-fn animation(frames: image::Frames<'_>, limit: usize, banner: bool) -> Result<String> {
-    let mut clip = Clip::new(banner);
+fn animation(
+    frames: image::Frames<'_>,
+    limit: usize,
+    size: (u16, u16),
+    smooth: bool,
+) -> Result<Option<Vec<u8>>> {
+    let mut clip = Clip::new(size);
     let mut time = 0u32;
     // Preserve the original cadence for short banners. If a longer clip
     // exceeds the wire limit, keep the first frame of each 100 ms interval.
-    let mut full_rate = banner;
+    let mut full_rate = smooth;
     for f in frames.take(limit) {
         let f = f?;
         let (a, b) = f.delay().numer_denom_ms();
@@ -319,21 +342,21 @@ fn motion_size(b: bool) -> (u16, u16) {
 }
 struct Clip {
     frames: Vec<(u32, image::RgbaImage)>,
-    banner: bool,
+    size: (u16, u16),
     next: u32,
     end: u32,
 }
 impl Clip {
-    fn new(banner: bool) -> Self {
+    fn new(size: (u16, u16)) -> Self {
         Self {
             frames: vec![],
-            banner,
+            size,
             next: 0,
             end: 0,
         }
     }
     fn push(&mut self, ms: u32, raw: image::DynamicImage) {
-        let (w, h) = motion_size(self.banner);
+        let (w, h) = self.size;
         self.frames.push((
             ms,
             raw.resize_to_fill(w.into(), h.into(), FilterType::Triangle)
@@ -342,9 +365,12 @@ impl Clip {
         self.next = ms / 100 + 1;
         self.end = (ms + 100).min(10_000);
     }
-    fn finish(mut self) -> Result<String> {
+    fn finish(mut self) -> Result<Option<Vec<u8>>> {
         anyhow::ensure!(!self.frames.is_empty(), "Empty clip");
-        let (w, h) = motion_size(self.banner);
+        if self.frames.len() == 1 {
+            return Ok(None);
+        }
+        let (w, h) = self.size;
         let mut bytes = Vec::new();
         {
             let mut e = gif::Encoder::new(&mut bytes, w, h, &[])?;
@@ -362,7 +388,7 @@ impl Clip {
                 e.write_frame(&frame)?;
             }
         }
-        Ok(BASE64_STANDARD.encode(bytes))
+        Ok(Some(bytes))
     }
 }
 extern "C" fn video_frame(
@@ -425,7 +451,7 @@ pub fn read_page(path: &Path) -> Result<(String, String)> {
 
 #[cfg(test)]
 pub fn sample_animation(banner: bool) -> String {
-    let mut clip = Clip::new(banner);
+    let mut clip = Clip::new(motion_size(banner));
     for i in 0..20 {
         let img = image::RgbaImage::from_fn(320, 128, |x, y| {
             image::Rgba([
@@ -437,7 +463,32 @@ pub fn sample_animation(banner: bool) -> String {
         });
         clip.push(i * 100, image::DynamicImage::ImageRgba8(img))
     }
-    clip.finish().unwrap()
+    BASE64_STANDARD.encode(clip.finish().unwrap().unwrap())
+}
+#[test]
+fn a_long_room_banner_keeps_moving() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("long.gif");
+    let mut out = gif::Encoder::new(std::fs::File::create(&path).unwrap(), 600, 250, &[]).unwrap();
+    for i in 0..90u32 {
+        let mut px: Vec<u8> = (0..600 * 250u32)
+            .flat_map(|p| {
+                let n = (p * 7919 + i * 104729) % 65521;
+                [(n % 251) as u8, (n % 241) as u8, (n % 239) as u8, 255]
+            })
+            .collect();
+        let mut frame = gif::Frame::from_rgba_speed(600, 250, &mut px, 30);
+        frame.delay = 5;
+        out.write_frame(&frame).unwrap();
+    }
+    drop(out);
+    let data = BASE64_STANDARD
+        .decode(room_picture(&path, true).unwrap())
+        .unwrap();
+    assert!(data.starts_with(b"GIF") && data.len() > 512 << 10 && data.len() <= 3 << 20);
+    use image::AnimationDecoder;
+    let frames = image::codecs::gif::GifDecoder::new(Cursor::new(data)).unwrap();
+    assert!(frames.into_frames().count() >= 90);
 }
 #[test]
 fn animated_profile_roundtrip() {

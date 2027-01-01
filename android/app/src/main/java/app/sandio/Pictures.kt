@@ -1,5 +1,6 @@
 package app.sandio
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -7,17 +8,18 @@ import android.graphics.Canvas
 import android.graphics.ImageDecoder
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.util.Base64
+import android.widget.ImageView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.viewinterop.AndroidView
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
@@ -26,6 +28,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 private const val LIMIT = 512 * 1024
+private const val FILM = 3 * 1024 * 1024
 
 data class RoomLook(val icon: File?, val banner: File?)
 
@@ -40,38 +43,56 @@ fun roomLook(o: JSONObject): RoomLook? {
     return RoomLook(file("icon"), file("banner"))
 }
 
-private fun readPicture(f: File, banner: Boolean): Bitmap? = runCatching {
+private fun readPicture(f: File): Drawable? = runCatching {
     val size = f.length()
-    require(size in 1L..LIMIT.toLong() && f.canonicalFile == File(f.parentFile?.canonicalFile, f.name))
+    require(size in 1L..FILM.toLong() && f.canonicalFile == File(f.parentFile?.canonicalFile, f.name))
     val bytes = ByteArray(size.toInt())
     f.inputStream().buffered().use { input ->
         java.io.DataInputStream(input).readFully(bytes)
         require(input.read() == -1)
     }
+    drawable(bytes)
+}.getOrNull()
+
+/** A small picture from someone else. GIFs come back ready to move. */
+fun drawable(bytes: ByteArray): Drawable {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     require(bounds.outMimeType in setOf("image/jpeg", "image/png", "image/gif"))
-    require(bounds.outWidth in 1..(if (banner) 960 else 256))
-    require(bounds.outHeight in 1..(if (banner) 400 else 256))
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-}.getOrNull()
+    require(bounds.outWidth in 1..2048 && bounds.outHeight in 1..2048)
+    return ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes)))
+}
+
+/** Fills its space. A GIF moves while it is on screen, unless the phone's animations are off. */
+@Composable
+fun Moving(picture: Drawable, modifier: Modifier, play: Boolean = true) = AndroidView(
+    { ImageView(it).apply { scaleType = ImageView.ScaleType.CENTER_CROP; importantForAccessibility = ImageView.IMPORTANT_FOR_ACCESSIBILITY_NO } },
+    modifier, onRelease = { (it.drawable as? AnimatedImageDrawable)?.stop(); it.setImageDrawable(null) }
+) {
+    if (it.drawable !== picture) it.setImageDrawable(picture)
+    (picture as? AnimatedImageDrawable)?.let { film ->
+        if (play && ValueAnimator.areAnimatorsEnabled()) { if (!film.isRunning) film.start() } else film.stop()
+    }
+}
 
 @Composable
 fun RoomPicture(id: String, banner: Boolean, modifier: Modifier) {
     val look = Sandio.looks[id] ?: return
     val file = (if (banner) look.banner else look.icon) ?: return
     key(file) {
-        val bitmap by produceState<Bitmap?>(null, file) {
-            value = withContext(Dispatchers.IO) { readPicture(file, banner) }
+        val picture by produceState<Drawable?>(null, file) {
+            value = withContext(Dispatchers.IO) { readPicture(file) }
         }
-        bitmap?.let { Image(it.asImageBitmap(), null, modifier, contentScale = ContentScale.Crop) }
+        picture?.let { Moving(it, modifier) }
     }
 }
 
+/** Ready to send: base64, or a file for a GIF that is too large for one message. */
 private fun picture(app: Context, uri: Uri, kind: String): String {
-    val width = when (kind) { "banner" -> 960; "icon" -> 256; else -> 128 }
-    val height = if (kind == "banner") 400 else width
-    val limit = if (kind == "avatar") 30_000 else LIMIT
+    val width = when (kind) { "banner" -> 960; "icon" -> 256; "cover" -> 384; else -> 128 }
+    val height = when (kind) { "banner" -> 400; "cover" -> 128; else -> width }
+    val limit = if (kind == "avatar" || kind == "cover") 29_000 else LIMIT
+    var film: ByteArray? = null
     val input = requireNotNull(app.contentResolver.openInputStream(uri)).use { stream ->
         val bytes = ByteArrayOutputStream()
         val chunk = ByteArray(32768)
@@ -81,8 +102,12 @@ private fun picture(app: Context, uri: Uri, kind: String): String {
             require(count > 0 && bytes.size() + count <= 16 * 1024 * 1024)
             bytes.write(chunk, 0, count)
         }
-        ImageDecoder.createSource(ByteBuffer.wrap(bytes.toByteArray()))
+        bytes.toByteArray().let {
+            if (kind == "banner" || kind == "icon") film = it.takeIf(::moves)
+            ImageDecoder.createSource(ByteBuffer.wrap(it))
+        }
     }
+    film?.let { return File(app.cacheDir, "look-$kind.part").apply { writeBytes(it) }.path }
     val source = ImageDecoder.decodeBitmap(input) { decoder, info, _ ->
         val w = info.size.width
         val h = info.size.height
@@ -108,6 +133,15 @@ private fun picture(app: Context, uri: Uri, kind: String): String {
     error("Picture too large")
 }
 
+/** A GIF that every device can show as it is. */
+private fun moves(b: ByteArray): Boolean {
+    if (b.size !in 20..FILM || String(b, 0, 4, Charsets.ISO_8859_1) != "GIF8") return false
+    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(b, 0, b.size, o)
+    val frames = (0 until b.size - 1).count { b[it].toInt() == 0x21 && b[it + 1].toInt() == 0xf9 - 256 }
+    return o.outWidth in 1..960 && o.outHeight in 1..960 && frames in 2..300 && o.outWidth.toLong() * o.outHeight * frames <= 12_000_000
+}
+
 @Composable
 fun rememberPicture(room: String?): (String) -> Unit {
     var kind by rememberSaveable(room) { mutableStateOf("") }
@@ -120,7 +154,7 @@ fun rememberPicture(room: String?): (String) -> Unit {
                 Sandio.main.post {
                     if (account != Sandio.key || Sandio.phase != Phase.Ready) return@post
                     if (data == null) Sandio.notice = "Couldn’t open that picture. Try a smaller one."
-                    else if (room == null) Sandio.changePicture(data)
+                    else if (room == null) Sandio.changePicture(chosen, data)
                     else Sandio.setLook(room, chosen, data)
                 }
             }

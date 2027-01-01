@@ -394,7 +394,7 @@ class Community {
     if (!r) throw new Error('Unknown room')
     if (c === 'look') {
       if (!r.looks) throw new Error('Not a member')
-      return r.looks.set(cmd.kind, cmd.data)
+      return r.looks.set(cmd.kind, cmd.data, cmd.file)
     }
     if (c.startsWith('vault.')) {
       if (!r.vault) throw new Error('Not a member')

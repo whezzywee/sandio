@@ -593,11 +593,17 @@ impl Room {
                 }
                 self.looks
                     .insert(id, Look::load(&p, &self.faces, &self.themes));
-                // A PC that just signed in takes over the picture from the person's other device.
-                if self.mesh.signed_in()
-                    && self.mine(id)
-                    && self.config.profile == Profile::default()
-                    && p != Profile::default()
+                // The same person looks the same on all their devices. The newest change wins.
+                // Older versions don't say when, so there the main device decides.
+                let mine = &self.config.profile;
+                if self.mine(id)
+                    && p != *mine
+                    && (p.changed > mine.changed
+                        || p.changed == 0
+                            && mine.changed == 0
+                            && self.mesh.signed_in()
+                            && peer_id(&self.mesh.person()) == Some(id)
+                            && p != Profile::default())
                 {
                     self.mine = Look::load(&p, &self.faces, &self.themes);
                     self.mesh.set_profile(p.clone());
@@ -1029,6 +1035,12 @@ impl Room {
         }
         if !self.mesh.signed_in() {
             self.config.name = room::clean_name(&self.name.read(cx).content, &self.config.name);
+        }
+        if self.draft != self.config.profile {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |t| t.as_millis() as u64);
+            self.draft.changed = now.max(self.config.profile.changed + 1);
         }
         self.config.profile = self.draft.clone();
         self.mine = Look::load(&self.config.profile, &self.faces, &self.themes);

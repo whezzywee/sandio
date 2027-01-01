@@ -108,6 +108,9 @@ object Sandio {
     val transfers = mutableStateListOf<Transfer>()
     val faces = mutableStateMapOf<String, Int>()
     val avatars = mutableStateMapOf<String, Bitmap>()
+    /** Moving faces, and banners, as they arrived. */
+    val films = mutableStateMapOf<String, ByteArray>()
+    val covers = mutableStateMapOf<String, ByteArray>()
     var voice by mutableStateOf<String?>(null)
     var talking by mutableStateOf(false)
     var incoming by mutableStateOf<Link?>(null)
@@ -445,7 +448,7 @@ object Sandio {
         leaveVoice(null)
         Screen.close()
         rooms.clear(); feeds.clear(); order = emptyList(); active = null; channel = null
-        avatars.clear(); faces.clear(); looks.clear()
+        avatars.clear(); faces.clear(); films.clear(); covers.clear(); looks.clear()
         Stills.clear()
         Vaults.clear()
         if (engine != null) stop() else if (!stopping) { erasing = false; startOver() }
@@ -538,7 +541,10 @@ object Sandio {
     }
 
     fun setLook(id: String, kind: String, data: String?) {
-        administer(id, cmd("look").put("kind", kind).put("data", data ?: JSONObject.NULL))
+        val request = cmd("look").put("kind", kind)
+        if (data != null && data.startsWith("/")) request.put("data", JSONObject.NULL).put("file", data)
+        else request.put("data", data ?: JSONObject.NULL)
+        administer(id, request)
     }
 
     private fun administer(id: String, request: JSONObject) {
@@ -758,39 +764,51 @@ object Sandio {
         links.values.forEach { it.tell(Control.packet("Name", display)) }
     }
 
-    fun changePicture(avatar: String) {
-        if (!primary) return
-        val data = JSONObject().put("avatar", avatar).toString().toByteArray()
+    /** An empty picture goes back to the drawn one. Everything else in the profile stays. */
+    fun changePicture(kind: String, data: String) {
+        val now = runCatching { JSONObject(String(profile!!)) }.getOrNull() ?: JSONObject()
+        now.put(if (kind == "cover") "banner" else "avatar", data)
+        now.put("changed", maxOf(System.currentTimeMillis(), now.optLong("changed") + 1))
+        adopt(now.toString().toByteArray(), null)
+    }
+    private fun adopt(data: ByteArray, from: String?) {
         try {
             File(app.noBackupFilesDir, "profile").writeBytes(data)
             profile = data
             look(null, data)
-            links.values.forEach { it.post { sendProfile() } }
+            links.values.filter { it.peer != from }.forEach { it.post { sendProfile() } }
         } catch (_: Exception) {
-            notice = "Couldn’t save your picture."
+            note("Couldn’t save your picture.")
         }
     }
+    private fun changed(data: ByteArray?) = data?.let { runCatching { JSONObject(String(it)).optLong("changed") }.getOrNull() } ?: 0L
 
     fun profileOf(peer: String, data: ByteArray) {
-        val owner = store.owner?.optString("key") == peer
-        // The same person looks the same on both devices.
-        if (owner && !data.contentEquals(profile)) {
-            profile = data
-            runCatching { File(app.noBackupFilesDir, "profile").writeBytes(data) }
-            links.values.filter { it.peer != peer }.forEach { it.post { sendProfile() } }
-        }
         look(peer, data)
-        if (owner) look(null, data)
+        // The same person looks the same on all their devices. The newest change wins.
+        // Older versions don't say when, so there the main device decides.
+        main.post {
+            val theirs = changed(data)
+            val mine = changed(profile)
+            val owner = store.owner?.optString("key") == peer
+            if (isMine(peer) && !data.contentEquals(profile) && (theirs > mine || theirs == 0L && mine == 0L && owner)) adopt(data, peer)
+        }
     }
     private fun look(peer: String?, data: ByteArray) {
         val o = runCatching { JSONObject(String(data)) }.getOrNull() ?: return
         val img = (o.opt("avatar") as? String)?.takeIf { it.length in 1..2_000_000 }?.let { previewOf(it, 256) }
+        fun film(name: String, most: Int) = (o.opt(name) as? String)?.takeIf { it.length in 1..most }
+            ?.let { runCatching { android.util.Base64.decode(it, android.util.Base64.DEFAULT) }.getOrNull() }
+        val moving = film("avatar", 2_000_000)?.takeIf { it.size > 4 && it[0] == 'G'.code.toByte() }
+        val cover = film("banner", 5_500_000)
         val face = o.optInt("face").takeIf { it in 0..5 } ?: 0
         main.post {
             // Kept for the person, so their messages keep their face after they leave.
             val id = if (peer == null) "me" else liveRoom?.person(peer)?.key ?: peer
             faces[id] = face
             if (img != null) avatars[id] = img else avatars.remove(id)
+            if (img != null && moving != null) films[id] = moving else films.remove(id)
+            if (cover != null) covers[id] = cover else covers.remove(id)
         }
     }
 

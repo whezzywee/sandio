@@ -38,11 +38,7 @@ fun NameEntry(initial: String, hint: String, action: String, submit: (String) ->
 @Composable
 fun Account(signIn: () -> Unit) {
     var edit by remember { mutableStateOf(false) }
-    val pick = rememberPicture(null)
-    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-        Push("Name", Modifier.weight(1f), "pencil") { edit = true }
-        Push("Picture", Modifier.weight(1f), "image") { pick("avatar") }
-    }
+    Push("Change your name", Modifier.fillMaxWidth(), "pencil") { edit = true }
     if (edit) Menu({ edit = false }) {
         Title("Change your name", 22.sp)
         NameEntry(Sandio.name, "Your name", "Save") { Sandio.rename(it); edit = false }
