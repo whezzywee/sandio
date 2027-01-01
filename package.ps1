@@ -1,8 +1,11 @@
 param([switch]$Installer)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
+# The finished program would otherwise name this PC's user folder in its error messages.
+$env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$PSScriptRoot=sandio$([char]31)--remap-path-prefix=$HOME=~"
 cargo build --locked --release
 if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+$env:CARGO_ENCODED_RUSTFLAGS = $null
 $inputs = (Get-Content -LiteralPath 'target/release/sandio-desktop.d' -Raw).Replace('\ ', ' ').Replace('/', '\')
 if (!$inputs.Contains("$PSScriptRoot\src\main.rs")) {
     throw 'Cargo used a different source tree. Rebuild this package in its own target directory.'
