@@ -302,7 +302,7 @@ private fun Picture(room: Room, media: Media, m: Message, hold: () -> Unit, look
                 media.kind == Kind.Video -> "Video · ${pretty(media.size)}"
                 sharp == null && busy != null -> (if (media.kind == Kind.Gif) "GIF · " else "") + pretty(media.size)
                 film != null -> null
-                media.kind == Kind.Gif -> "GIF"
+                media.kind == Kind.Gif -> if (sharp == null && online) "GIF · ${pretty(media.size)} · Tap to play" else "GIF"
                 sharp == null && !online -> "Preview only"
                 else -> null
             }

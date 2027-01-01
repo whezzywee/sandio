@@ -19,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -67,7 +68,7 @@ fun drawable(bytes: ByteArray): Drawable {
 @Composable
 fun Moving(picture: Drawable, modifier: Modifier, play: Boolean = true) = AndroidView(
     { ImageView(it).apply { scaleType = ImageView.ScaleType.CENTER_CROP; importantForAccessibility = ImageView.IMPORTANT_FOR_ACCESSIBILITY_NO } },
-    modifier, onRelease = { (it.drawable as? AnimatedImageDrawable)?.stop(); it.setImageDrawable(null) }
+    modifier.clipToBounds(), onRelease = { (it.drawable as? AnimatedImageDrawable)?.stop(); it.setImageDrawable(null) }
 ) {
     if (it.drawable !== picture) it.setImageDrawable(picture)
     (picture as? AnimatedImageDrawable)?.let { film ->

@@ -28,7 +28,7 @@ object Stills {
 
     private fun limit(app: Context): Long {
         val metered = app.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered != false
-        return if (metered) 4L shl 20 else 24L shl 20
+        return if (metered) 4L shl 20 else 48L shl 20
     }
 
     private fun moving(f: java.io.File) = ImageDecoder.decodeDrawable(ImageDecoder.createSource(f)) { d, info, _ ->
