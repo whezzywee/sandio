@@ -578,6 +578,8 @@ struct Pace {
     full: Option<u32>,
     wait: u8,
     calm: u32,
+    /// How often in a row it was too slow while hardly anything was sent.
+    stuck: u8,
     votes: i8,
 }
 impl Pace {
@@ -588,6 +590,7 @@ impl Pace {
             full: None,
             wait: 0,
             calm: 0,
+            stuck: 0,
             votes: 0,
         }
     }
@@ -615,14 +618,21 @@ impl Pace {
             }
             let bits = f64::from(self.bits);
             // Hardly anything moves, so a hiccup of the network isn't caused by this stream.
-            if blocked < 4 && sent * 3. < bits {
-                return;
+            // Only when it lasts, the link can't even carry that little.
+            let little = sent * 3. < bits;
+            if little {
+                self.stuck += 1;
+                if self.stuck < 4 {
+                    return;
+                }
             }
+            self.stuck = 0;
             self.bits = (got * 0.88).clamp(bits * 0.5, bits * 0.88) as u32;
             self.full = Some(self.bits);
             self.wait = 2;
         } else {
             self.wait = 0;
+            self.stuck = 0;
             self.calm += 1;
             if self.calm > 50 {
                 self.full = None;
@@ -635,6 +645,9 @@ impl Pace {
                     Some(_) => self.bits / 50,
                 };
                 self.bits += step.max(50_000);
+            } else if self.calm > 8 && self.full.is_none() && self.bits < START {
+                // Nothing proves the link is slow any more: as good as a new share.
+                self.bits += self.bits / 4;
             }
         }
         self.bits = self.bits.clamp(LEAST.min(top), top);
@@ -1570,6 +1583,34 @@ pub(crate) mod tests {
             }
             assert_eq!(pace.bits == before, holds);
         }
+    }
+    #[test]
+    fn a_calm_screen_keeps_its_quality() {
+        let q = Quality::from(Preset::P1080);
+        let interval = Duration::from_secs_f64(1. / 60.);
+        // A little always moves, and now and then the network stops for a moment.
+        let light = |pace: &mut Pace, steps: usize, every: usize| {
+            for i in 0..steps {
+                let bad = i % every == 0;
+                let queue = Duration::from_millis(if bad { 180 } else { 2 });
+                pace.update(
+                    q.bits(true),
+                    queue,
+                    if bad { 11 } else { 0 },
+                    (300_000., 300_000.),
+                    interval,
+                );
+                pace.resize(q, true);
+            }
+        };
+        let mut pace = Pace::new(START);
+        light(&mut pace, 200, 4);
+        assert_eq!((pace.bits, pace.level), (START, 0));
+        // A link that can't even carry that is slow, until it has been calm for a while.
+        light(&mut pace, 40, 1);
+        assert_eq!((pace.bits, pace.level), (LEAST, 2));
+        light(&mut pace, 90, 100);
+        assert!(pace.bits >= START && pace.level == 0);
     }
     #[test]
     fn a_limit_holds_and_every_size_has_one() {
