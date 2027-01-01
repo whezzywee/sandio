@@ -130,53 +130,6 @@ fun VoiceCard(room: Room, c: Channel, modifier: Modifier, click: () -> Unit) {
     }
 }
 
-/** The microphone and the way out of the call, for the top of a page. */
-@Composable
-fun CallKeys(size: androidx.compose.ui.unit.Dp) {
-    val off = Voice.muted || Voice.deaf
-    Tap(if (off) "mute" else "mic", if (off) "Unmute" else "Mute", fill = if (off) Muted else Color(0xff24382f), size = size) { Sandio.mute() }
-    Tap("hangup", "Leave voice", fill = Red, size = size) { Sandio.leaveVoice(null) }
-}
-
-/** The same in the top row of a chat. */
-@Composable
-fun CallPill(open: () -> Unit) = Row(
-    Modifier.padding(end = 6.dp).clip(CircleShape).background(Color(0xff16231f)).border(1.dp, Green.copy(alpha = 0.35f), CircleShape).clickable(onClickLabel = "Open the call", onClick = open).padding(4.dp),
-    Arrangement.spacedBy(5.dp), Alignment.CenterVertically
-) {
-    Box(Modifier.size(34.dp, 40.dp), Alignment.Center) { Bars(size = 18.dp) }
-    CallKeys(40.dp)
-}
-
-/** The call while you do something else. */
-@Composable
-fun VoiceBar(room: Room?, open: () -> Unit) {
-    val id = Sandio.voice
-    AnimatedVisibility(id != null, enter = expandVertically(spring(0.8f, 400f)) + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-        val others = inside(id ?: "")
-        Row(
-            Modifier.fillMaxWidth().padding(10.dp, 6.dp).clip(RoundedCornerShape(22.dp)).background(Color(0xff16231f))
-                .border(1.dp, Green.copy(alpha = 0.28f), RoundedCornerShape(22.dp)).clickable(onClick = open).padding(14.dp, 5.dp, 5.dp, 5.dp),
-            Arrangement.spacedBy(12.dp), Alignment.CenterVertically
-        ) {
-            Bars()
-            Column(Modifier.weight(1f)) {
-                val place = if (Sandio.apart) "Return to ${room?.name ?: "call"}"
-                    else room?.channels?.firstOrNull { it.id == id }?.name ?: "Voice"
-                Title(if (Share.on) "$place · sharing your screen" else place, 14.sp, lines = 1)
-                val speaking = others.filter { it.speaking }.map { who(it.key) } + if (Sandio.talking) listOf("You") else emptyList()
-                Label(
-                    if (Sandio.ringing.isNotEmpty()) "Ringing " + Sandio.ringing.map { who(it.peer) }.distinct().joinToString(", ") + "…"
-                    else if (speaking.isNotEmpty()) speaking.distinct().joinToString(", ") + if (speaking.distinct() == listOf("You")) " are speaking" else " speaking"
-                    else if (others.isEmpty()) "Just you so far" else "With " + others.map { who(it.key) }.distinct().joinToString(", "),
-                    12.sp, Green, lines = 1
-                )
-            }
-            CallKeys(44.dp)
-        }
-    }
-}
-
 private class Seat(val id: String?, val name: String, val note: String?, val muted: Boolean, val speaking: Boolean, val live: Link?, val rings: Boolean = false)
 
 /** What you hear until someone answers. */
@@ -198,7 +151,7 @@ fun Stage(room: Room, close: () -> Unit, ring: () -> Unit, reveal: () -> Unit, s
         Seat(room.person(it.key)?.key ?: it.key, who(it.key), if (mine) "On your PC" else null, it.muted, it.speaking, if (it.live) Sandio.links[it.key] else null)
     } + Sandio.ringing.map { room.person(it.peer)?.key ?: it.peer }.distinct().map { Seat(it, who(it), "Ringing…", false, false, null, true) }
     Ringback(Sandio.ringing.isNotEmpty())
-    // Pulling the call down leads to the room's channels. The call goes on at the top there.
+    // Pulling the call down leads to the room's channels. The call goes on in its square there.
     var pull by remember { mutableFloatStateOf(0f) }
     var held by remember { mutableStateOf(false) }
     val down by animateFloatAsState(pull, if (held) snap() else spring(0.8f, 400f), label = "pull")
@@ -258,7 +211,7 @@ fun Stage(room: Room, close: () -> Unit, ring: () -> Unit, reveal: () -> Unit, s
             Knob(if (off) "mute" else "mic", if (off) "Unmute" else "Mute", if (off) Muted else Raised) { touch.performHapticFeedback(HapticFeedbackType.LongPress); Sandio.mute() }
             Knob(if (Voice.deaf) "deaf" else "headphones", if (Voice.deaf) "Listen" else "Deafen", if (Voice.deaf) Muted else Raised) { Sandio.deafen() }
             Knob(if (Voice.speaker) "voice" else "phone", if (Voice.speaker) "Speaker" else "Earpiece", if (Voice.speaker) Accent else Raised) { Voice.loud(!Voice.speaker) }
-            Knob("screen", if (Share.wanted) "Stop" else "Share", if (Share.wanted) Accent else Raised) { if (Share.wanted) Share.stop() else share() }
+            Knob("share", if (Share.wanted) "Stop" else "Share", if (Share.wanted) Accent else Raised) { if (Share.wanted) Share.stop() else share() }
             Knob("hangup", "Leave", Red) { touch.performHapticFeedback(HapticFeedbackType.LongPress); Sandio.leaveVoice(null) }
         }
     }

@@ -157,7 +157,7 @@ fun EmojiList(room: Room) {
         var name by remember(new) { mutableStateOf(new.second) }
         val taken = all.any { it.name == name && it.by != room.me }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            val art = remember(new) { runCatching { drawable(if (new.first.startsWith("/")) File(new.first).readBytes() else android.util.Base64.decode(new.first, 0)) }.getOrNull() }
+            val art = remember(new) { runCatching { drawable(if (inFile(new.first)) File(new.first).readBytes() else android.util.Base64.decode(new.first, 0)) }.getOrNull() }
             Box(Modifier.size(56.dp)) { art?.let { Moving(it, Modifier.matchParentSize()) } }
             Entry(name, { name = it.lowercase().filter { c -> c in 'a'..'z' || c in '0'..'9' || c == '_' }.take(32) }, "Name, like party_cat", Modifier.weight(1f))
         }

@@ -94,7 +94,7 @@ private fun Notice(modifier: Modifier) {
         Box(
             Modifier.statusBarsPadding().padding(16.dp, 8.dp).clip(RoundedCornerShape(18.dp)).background(Raised)
                 .border(1.dp, Color(0xff3a3a48), RoundedCornerShape(18.dp)).clickable { Sandio.notice = null }.padding(18.dp, 13.dp)
-        ) { Label(text ?: last, 14.sp, Ink) }
+        ) { Label(text ?: last, 14.sp, Ink, lines = 5) }
     }
 }
 
@@ -313,14 +313,9 @@ private fun Home() {
 
     val calling = Sandio.incoming != null
     val top = calling || page != null || signIn || Sandio.linking || editing
-    // The call stays at the top of every page. What is below it moves out of the way.
-    val bar by animateFloatAsState(if (Sandio.voice != null) 1f else 0f, spring(0.9f, 420f), label = "bar")
-    val above = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     Column(Modifier.fillMaxSize().onSizeChanged { wide = maxOf(1, it.width) }.covered(top || open || stage).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
         BackHandler(tab != 0) { tab = 0 }
-        Spacer(Modifier.height(above * bar))
-        VoiceBar(live, stageCall)
-        AnimatedContent(tab, Modifier.weight(1f).consumeWindowInsets(PaddingValues(top = above * bar)).draggable(swipe, Orientation.Horizontal, tab == 0 && can && !open, onDragStopped = { settle(it) }), {
+        AnimatedContent(tab, Modifier.weight(1f).draggable(swipe, Orientation.Horizontal, tab == 0 && can && !open, onDragStopped = { settle(it) }), {
             val way = if (targetState > initialState) 1 else -1
             (slideInHorizontally(spring(0.9f, 500f)) { way * it / 8 } + fadeIn(tween(200))) togetherWith fadeOut(tween(110))
         }, label = "tab") {
@@ -341,9 +336,10 @@ private fun Home() {
             .draggable(swipe, Orientation.Horizontal, onDragStopped = { settle(it) }).covered(top || stage || !open)
     ) {
         BackHandler(open) { chat = false }
-        if (room != null && folder != null) key(room.id, folder.id) { VaultPage(room, folder, stageCall) { chat = false } }
-        else if (room != null) ChatPage(room, { chat = false }, stageCall, { m -> join { Sandio.call(m) } }, show) { page = it }
+        if (room != null && folder != null) key(room.id, folder.id) { VaultPage(room, folder) { chat = false } }
+        else if (room != null) ChatPage(room, { chat = false }, { m -> join { Sandio.call(m) } }, show) { page = it }
     }
+    Box(Modifier.fillMaxSize().covered(top || stage)) { CallBubble(Sandio.voice != null && !stage && !top, live, stageCall) }
     AnimatedVisibility(stage && Sandio.voice != null && live != null, Modifier.covered(top), enter = slideInVertically(push) { it } + fadeIn(), exit = slideOutVertically(tween(230)) { it } + fadeOut()) {
         BackHandler { stage = false }
         if (live != null) Stage(live, { stage = false }, { ringing = true }, {
@@ -459,15 +455,19 @@ private fun Chats(
             if (room != null) RoomPicture(room.id, true, Modifier.matchParentSize())
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent, Base.copy(alpha = 0.5f), Base))))
             Column(Modifier.statusBarsPadding().padding(bottom = 6.dp)) {
-                if (Sandio.order.size > 1 || Sandio.primary && room != null) Rooms { menu = true }
+                if (Sandio.order.size > 1) Rooms { menu = true }
                 Column(Modifier.padding(20.dp, if (Sandio.order.size > 1) 22.dp else 58.dp, 20.dp, 8.dp), Arrangement.spacedBy(3.dp)) {
-                    if (room == null) Title("Sandio", 32.sp) else Row(
-                        Modifier.combinedClickable(onClick = { menu = true }, onLongClick = { menu = true }).padding(vertical = 4.dp),
-                        Arrangement.spacedBy(10.dp), Alignment.CenterVertically
-                    ) {
-                        RoomTile(room.name, room.id, 44.dp)
-                        Title(room.name, 28.sp, Modifier.weight(1f, false), lines = 1)
-                        Sym("chevron", 20.dp, Ink)
+                    if (room == null) Title("Sandio", 32.sp) else Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            Modifier.weight(1f).combinedClickable(onClick = { menu = true }, onLongClick = { menu = true }).padding(vertical = 4.dp),
+                            Arrangement.spacedBy(10.dp), Alignment.CenterVertically
+                        ) {
+                            RoomTile(room.name, room.id, 44.dp)
+                            Title(room.name, 28.sp, Modifier.weight(1f, false), lines = 1)
+                            Sym("chevron", 20.dp, Ink)
+                        }
+                        // With one room there is nothing to switch between.
+                        if (Sandio.order.size == 1 && Sandio.primary) AddRoom()
                     }
                     if (Sandio.order.isNotEmpty()) Presence(room)
                 }

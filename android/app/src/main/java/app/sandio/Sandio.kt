@@ -690,14 +690,14 @@ object Sandio {
 
     fun setLook(id: String, kind: String, data: String?) {
         val request = cmd("look").put("kind", kind)
-        if (data != null && data.startsWith("/")) request.put("data", JSONObject.NULL).put("file", data)
+        if (data != null && inFile(data)) request.put("data", JSONObject.NULL).put("file", data)
         else request.put("data", data ?: JSONObject.NULL)
         administer(id, request)
     }
 
     fun addEmoji(id: String, emoji: String, data: String) {
-        val request = cmd("emoji.add").put("room", id).put("name", emoji).put("data", if (data.startsWith("/")) JSONObject.NULL else data)
-        if (data.startsWith("/")) request.put("file", data)
+        val request = cmd("emoji.add").put("room", id).put("name", emoji).put("data", if (inFile(data)) JSONObject.NULL else data)
+        if (inFile(data)) request.put("file", data)
         command(request)
     }
     fun removeEmoji(id: String, emoji: String) = command(cmd("emoji.remove").put("room", id).put("name", emoji))

@@ -96,7 +96,7 @@ private fun rememberBrowse(at: Folder): Browse {
 private enum class Sheet { Add, Folder, Item, Rename, Remove }
 
 @Composable
-fun VaultPage(room: Room, channel: Channel, stage: () -> Unit, close: () -> Unit) {
+fun VaultPage(room: Room, channel: Channel, close: () -> Unit) {
     var folder by rememberSaveable { mutableStateOf<String?>(null) }
     var grid by rememberSaveable { mutableStateOf(true) }
     var search by rememberSaveable { mutableStateOf(false) }
@@ -143,7 +143,6 @@ fun VaultPage(room: Room, channel: Channel, stage: () -> Unit, close: () -> Unit
         sheet = null
     }
     Column(Modifier.fillMaxSize().background(Base).pointerInput(Unit) {}.safeDrawingPadding().imePadding()) {
-        VoiceBar(Sandio.liveRoom, stage)
         Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
             Tap("left", "Back", onClick = ::back)
             if (search) {

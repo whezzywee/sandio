@@ -88,6 +88,9 @@ fun RoomPicture(id: String, banner: Boolean, modifier: Modifier) {
     }
 }
 
+/** Whether [picture] made a file. A JPEG in base64 also starts with a slash, but never has a dot. */
+fun inFile(data: String) = data.startsWith("/") && '.' in data
+
 /** Ready to send: base64, or a file for a GIF that is too large for one message. */
 private fun picture(app: Context, uri: Uri, kind: String): String {
     val width = when (kind) { "banner" -> 960; "icon" -> 256; "cover" -> 384; "emoji" -> 256; "role" -> 64; else -> 128 }

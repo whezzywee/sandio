@@ -30,8 +30,9 @@ class Engine(private val app: Context, private val events: (Engine, JSONObject) 
     fun start(home: File, init: JSONObject?) {
         home.mkdirs()
         val lib = app.applicationInfo.nativeLibraryDir
+        val parts = Parts.ready(app)
         process = ProcessBuilder(File(lib, "libsandio-peer.so").path).apply {
-            environment()["TMPDIR"] = app.cacheDir.path
+            environment()["TMPDIR"] = parts.path
             environment()["HOME"] = home.path
             environment()["LD_LIBRARY_PATH"] = lib
         }.start()
@@ -56,12 +57,14 @@ class Engine(private val app: Context, private val events: (Engine, JSONObject) 
     }
 
     private fun read(stream: InputStream) {
+        var spoke = false
         try {
             val input = DataInputStream(BufferedInputStream(stream, 128 shl 10))
             while (true) {
                 val size = Integer.reverseBytes(input.readInt())
                 require(size in 1..(1 shl 20))
                 val data = ByteArray(size).also(input::readFully)
+                if (!spoke) { spoke = true; thread(name = "engine-parts") { Parts.keep(app) } }
                 if (data[0].toInt() == 0) control(JSONObject(String(data, 1, size - 1))) else {
                     require(size > 5)
                     links[int(data, 1)]?.receive(data[0].toInt(), data.copyOfRange(5, size))
@@ -70,6 +73,7 @@ class Engine(private val app: Context, private val events: (Engine, JSONObject) 
         } catch (e: Exception) {
             if (!stopped) Log.w(TAG, "Engine connection ended: ${e.javaClass.simpleName}")
         }
+        if (!spoke && !stopped) Parts.broken(app)
         stopped = true
         writer?.interrupt()
         waiting.forEach { it.cancel(false) }
@@ -136,5 +140,40 @@ class Engine(private val app: Context, private val events: (Engine, JSONObject) 
         const val TAG = "Sandio"
         fun int(b: ByteArray, at: Int) = (b[at].toInt() and 255) or (b[at + 1].toInt() and 255 shl 8) or
             (b[at + 2].toInt() and 255 shl 16) or (b[at + 3].toInt() and 255 shl 24)
+    }
+}
+
+/**
+ * The engine unpacks its parts once and never looks at them again. If the phone loses power before they are
+ * on the disk, they stay empty and the engine can't start. So they only count once it has run and they are saved.
+ */
+object Parts {
+    private var checked = false
+    private fun dir(app: Context) = File(app.cacheDir, "engine")
+    private fun mark(app: Context) = File(dir(app), "complete")
+    private fun version(app: Context) = app.packageManager.getPackageInfo(app.packageName, 0).lastUpdateTime.toString()
+
+    @Synchronized fun ready(app: Context): File {
+        if (!checked) {
+            checked = true
+            if (runCatching { mark(app).readText() }.getOrNull() != version(app)) dir(app).deleteRecursively()
+            // Where earlier versions kept them, one copy for each update.
+            app.cacheDir.listFiles { f -> f.name.startsWith("libsandio-peer.so-") }?.forEach { it.deleteRecursively() }
+        }
+        return dir(app).apply { mkdirs() }
+    }
+
+    @Synchronized fun keep(app: Context) {
+        if (mark(app).exists()) return
+        runCatching {
+            dir(app).walk().filter { it.isFile }.forEach { f -> java.io.RandomAccessFile(f, "rw").use { it.fd.sync() } }
+            java.io.FileOutputStream(mark(app)).use { it.write(version(app).toByteArray()); it.fd.sync() }
+        }.onFailure { Log.w(Engine.TAG, "Couldn’t keep the engine’s parts: ${it.javaClass.simpleName}") }
+    }
+
+    /** It ended without a word. The next start unpacks everything again. */
+    @Synchronized fun broken(app: Context) {
+        mark(app).delete()
+        checked = false
     }
 }

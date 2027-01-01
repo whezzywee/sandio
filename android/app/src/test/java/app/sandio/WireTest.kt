@@ -12,6 +12,23 @@ class WireTest {
         assertThrows(IllegalArgumentException::class.java) { roomId(ByteArray(9)) }
     }
 
+    @Test fun photosAreNotFiles() {
+        // Every JPEG starts like this, and a slash is also how a path starts.
+        val jpeg = java.util.Base64.getEncoder().encodeToString(byteArrayOf(-1, -40, -1, -32, 0, 16, 74, 70, 73, 70))
+        assertTrue(jpeg.startsWith("/9j/"))
+        assertFalse(inFile(jpeg))
+        assertFalse(inFile("iVBORw0KGgo="))
+        assertTrue(inFile("/data/user/0/app.sandio/cache/look-banner.part"))
+    }
+
+    @Test fun theCallSquareRestsAtTheNearestSide() {
+        // 200 of room sideways, and from 100 to 500 down.
+        assertEquals(false to 0.25f, rest(90f, 200f, 0f, 0f, 200f, 100f, 500f))
+        assertEquals(true to 0.25f, rest(110f, 200f, 0f, 0f, 200f, 100f, 500f))
+        assertEquals("thrown across", true to 1f, rest(20f, 400f, 2000f, 3000f, 200f, 100f, 500f))
+        assertEquals("no room above the keyboard", false to 0f, rest(0f, 900f, 0f, 0f, 200f, 100f, 100f))
+    }
+
     @Test fun formattedCodes() {
         assertEquals("000G-40R4-0M30-E209", Code.format(ByteArray(10) { it.toByte() }))
         assertEquals("ZZZZ-ZZZZ-ZZZZ-ZZZZ", Code.format(ByteArray(10) { -1 }))

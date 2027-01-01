@@ -123,7 +123,7 @@ fun emoji(body: String): Boolean = body.length <= 24 && body.isNotBlank() && bod
 }
 
 @Composable
-fun ChatPage(room: Room, close: () -> Unit, stage: () -> Unit, call: (Member) -> Unit, show: (Member) -> Unit, page: (Page) -> Unit) {
+fun ChatPage(room: Room, close: () -> Unit, call: (Member) -> Unit, show: (Member) -> Unit, page: (Page) -> Unit) {
     val channel = room.channels.firstOrNull { it.id == Sandio.channel }
     DisposableEffect(Unit) {
         Sandio.reading = true
@@ -137,9 +137,8 @@ fun ChatPage(room: Room, close: () -> Unit, stage: () -> Unit, call: (Member) ->
                 Title(channel?.name ?: room.name, 18.sp, lines = 1)
                 Presence(room)
             }
-            if (Sandio.voice != null) CallPill(stage)
             // With two people, there is only one to call.
-            else room.members.singleOrNull { it.key != room.me }?.takeIf { Sandio.callable(it).isNotEmpty() }?.let { other ->
+            if (Sandio.voice == null) room.members.singleOrNull { it.key != room.me }?.takeIf { Sandio.callable(it).isNotEmpty() }?.let { other ->
                 Tap("phone", "Call ${other.name}", Modifier.padding(end = 6.dp), fill = Panel, size = 44.dp) { call(other) }
             }
         }

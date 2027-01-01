@@ -7,7 +7,7 @@ New in 0.16:
 - **Profiles** open when you click someone's picture, with their banner, status and page. HTML and CSS pages now show on the phone too.
 - A status for yourself and for each voice channel, **Mention**, names only you see, and roles of your own with a small icon.
 - Several accounts on one PC or phone. Add, switch or delete them.
-- Calls from the phone, and a call bar at the top of every page there.
+- Calls from the phone, and a small call square you can move over every page there.
 - Full screen voice chat, a channel list beside the call, bigger stickers, and a box to select several files in a vault.
 - New, shorter Settings on both.
 
@@ -167,7 +167,7 @@ To bring your PC's account to the phone, open **Settings > Account > Phone and o
 
 The phone can chat, send pictures, videos and files, approve newcomers, talk in voice channels and watch shared screens. It works while the PC is off. Rooms are created, joined and left on your main device. It can also share its own screen, and control a PC whose owner gives it control. 3D sound is not on the phone.
 
-The phone has three pages: **Chats**, **People** and **You**. Voice, calls and shared screens open over them, and a bar keeps the call within reach while you do something else. Pictures load by themselves, up to 48 MB on Wi-Fi and 4 MB on mobile data. Tap a message to copy, edit or delete it.
+The phone has three pages: **Chats**, **People** and **You**. Voice, calls and shared screens open over them, and a small square keeps the call above every page while you do something else. Drag it anywhere, tap it to open the call, or use its buttons to share your screen, mute or hang up. Pictures load by themselves, up to 48 MB on Wi-Fi and 4 MB on mobile data. Tap a message to copy, edit or delete it.
 
 Notifications need **Stay connected** under **You**, because there is no server that could wake the phone. If the phone is lost, choose **Unlink** under your devices on the main device. The main device itself cannot be unlinked from another one, so keep it safe.
 
