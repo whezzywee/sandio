@@ -657,8 +657,8 @@ impl Source {
             Kind::Gif => {
                 use image::ImageDecoder;
                 let player = self.session.clone();
-                // Build a small in-memory loop progressively. Never re-request it every cycle.
-                if self.size <= 8 << 20 {
+                // Keeps the file in memory while it arrives, so that it goes on without asking for it again.
+                if self.size <= 48 << 20 {
                     self.loop_bytes = Some(Vec::new());
                 }
                 loop {
