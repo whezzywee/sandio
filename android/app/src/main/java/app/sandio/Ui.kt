@@ -409,6 +409,7 @@ fun Presence(room: Room?) {
     val (text, color, busy) = when {
         !Sandio.connected -> Triple("Connecting…", Sand, true)
         room == null || !room.open -> Triple("Opening…", Sand, true)
+        room.writes == "replaced" -> Triple("Moved to another device", Gray, false)
         looking -> Triple("Finding your friends…", Sand, true)
         n == 0 -> Triple("Only you online", Gray, false)
         else -> Triple("${n + 1} online", Green, false)

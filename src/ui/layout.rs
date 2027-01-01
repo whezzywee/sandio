@@ -301,7 +301,12 @@ impl Room {
             "removed" | "failed" => return ("Not connected".into(), GRAY, false),
             _ => return ("Connecting…".into(), SAND, true),
         }
-        if online < 2 && !self.dht && self.addresses.is_empty() {
+        if self
+            .community()
+            .is_some_and(|r| r.writes.as_deref() == Some("replaced"))
+        {
+            ("Moved to another device".into(), GRAY, false)
+        } else if online < 2 && !self.dht && self.addresses.is_empty() {
             ("No network".into(), ROSE, false)
         } else if online < 2 && friends && self.searching() {
             ("Finding your friends…".into(), SAND, true)
