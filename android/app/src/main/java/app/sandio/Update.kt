@@ -77,6 +77,8 @@ object Update {
 
     private const val FROM = "https://github.com/whezzywee/sandio/releases"
     private const val EVERY = 6 * 3_600_000L
+    /** After a try that failed, for example without internet. */
+    private const val AGAIN = 15 * 60_000L
     private const val DAY = 24 * 3_600_000L
 
     var stage by mutableStateOf(Stage.Idle)
@@ -93,6 +95,9 @@ object Update {
     private var hidden by mutableStateOf(false)
     /** Android wants to hear once that Sandio may install its own updates. */
     var allowing by mutableStateOf(false)
+        private set
+    /** Why Android refused the last try. */
+    var problem by mutableStateOf<String?>(null)
         private set
     private var asked = false
     private var looked = 0L
@@ -119,7 +124,7 @@ object Update {
     /** Runs while Sandio is on screen. */
     fun tick() {
         val now = SystemClock.elapsedRealtime()
-        if (looks && (looked == 0L || now - looked > EVERY)) look(false)
+        if (looks && (looked == 0L || now - looked > if (stage == Stage.Failed) AGAIN else EVERY)) look(false)
         if (wanted && !allowing && stage == Stage.Ready && !occupied) install()
     }
     /** Back from Android's settings. */
@@ -201,6 +206,7 @@ object Update {
     /** "Update", wherever it is pressed. */
     fun now() {
         wanted = true
+        problem = null
         hidden = false
         if (stage == Stage.Ready) { if (!occupied) install() } else look(true)
     }
@@ -248,7 +254,7 @@ object Update {
         allowing = false
         if (stage == Stage.Installing) stage = Stage.Ready
         saved.edit().remove("reopen").apply()
-        if (why != null) Sandio.notice = why
+        problem = why
     }
     /** True once, after an update that was started here. */
     fun finished(app: Context): Boolean {
@@ -322,6 +328,7 @@ fun Updates() {
             Title("What’s new", 14.sp)
             Update.notes.forEach { Label(it, 14.sp) }
         }
+        Update.problem?.let { Label(it, 14.sp, Rose) }
         if (!wanted) Push("Update", Modifier.fillMaxWidth(), color = Accent) { Update.now() }
         if (Update.stage != Update.Stage.Installing) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Push("Later", Modifier.weight(1f)) { Update.later() }

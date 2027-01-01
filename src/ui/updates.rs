@@ -3,6 +3,8 @@ use super::*;
 use crate::updates::web::{PAGE, Stage};
 
 const EVERY: Duration = Duration::from_secs(6 * 3600);
+/// After a try that failed, for example without internet.
+const AGAIN: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Default)]
 pub(super) struct Updating {
@@ -33,6 +35,7 @@ impl Room {
         let updates = self.mesh.updates.clone();
         let due = match self.updating.looked {
             None => self.since.elapsed() > Duration::from_secs(6),
+            Some(at) if updates.news().stage == Stage::Failed => at.elapsed() > AGAIN,
             Some(at) => at.elapsed() > EVERY,
         };
         if self.config.web_updates && due {
