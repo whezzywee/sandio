@@ -14,13 +14,13 @@ Sandio is a home for small groups of friends. You make a room, give your friends
 ## What it does
 
 <table>
-  <tr valign="top">
-    <td width="50%"><img src=".github/images/call.png" alt="Four friends in a voice channel"><br><b>Voice channels</b><br>Drop in and out, or ring everyone. Noise suppression, a volume for each person and 3D sound for headphones.</td>
-    <td width="50%"><img src=".github/images/screen.png" alt="Watching a friend’s shared screen"><br><b>Screen sharing</b><br>Share a window or a whole screen, up to 4K or 60 FPS, with its sound. You can hand a friend the mouse too.</td>
+  <tr>
+    <td width="50%" valign="top"><img src=".github/images/call.png" alt="Four friends in a voice channel"><br><b>Voice channels</b><br>Drop in and out, or ring everyone. Noise suppression, a volume for each person and 3D sound for headphones.</td>
+    <td width="50%" valign="top"><img src=".github/images/screen.png" alt="Watching a friend’s shared screen"><br><b>Screen sharing</b><br>Share a window or a whole screen, up to 4K or 60 FPS, with its sound. You can hand a friend the mouse too.</td>
   </tr>
-  <tr valign="top">
-    <td><img src=".github/images/vault.png" alt="A vault full of trip photos"><br><b>Vaults</b><br>Folders the whole room shares. Pictures and videos open right away, without saving them first.</td>
-    <td><img src=".github/images/profile.png" alt="A profile card with its own colors"><br><b>Profiles of your own</b><br>Pictures, moving banners and a status. Or design the whole page with HTML and CSS.</td>
+  <tr>
+    <td valign="top"><img src=".github/images/vault.png" alt="A vault full of trip photos"><br><b>Vaults</b><br>Folders the whole room shares. Pictures and videos open right away, without saving them first.</td>
+    <td valign="top"><img src=".github/images/profile.png" alt="A profile card with its own colors"><br><b>Profiles of your own</b><br>Pictures, moving banners and a status. Or design the whole page with HTML and CSS.</td>
   </tr>
 </table>
 
@@ -42,15 +42,7 @@ Sandio looks for new versions by itself and asks with **Update**, **Later** or *
 
 ## How it connects
 
-```mermaid
-flowchart LR
-  A["Your PC"] <-->|encrypted| B["Mia’s PC"]
-  A <-->|encrypted| C["Leo’s phone"]
-  B <-->|encrypted| C
-  D(["Public network that helps devices find each other"]) -.-> A
-  D -.-> B
-  D -.-> C
-```
+<p align="center"><img src=".github/images/connect.png" alt="Mia, Leo and Ava are connected directly to each other. A public network only helps their devices find each other."></p>
 
 - **Finding each other** uses HyperDHT, a public network from the [Holepunch](https://holepunch.to) project. It never gets your messages. On a home network Sandio also works without internet.
 - **Joining needs a person.** The code alone is not enough. Someone in the room has to approve each newcomer.
