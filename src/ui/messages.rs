@@ -236,8 +236,11 @@ impl Room {
                 c.is_whitespace()
                     || matches!(c as u32, 0x200d | 0x2600..=0x27bf | 0xfe0f | 0x1f000..=0x1faff)
             });
-        let links = links(body);
         let color = if line.delivery.is_some() { GRAY } else { INK };
+        if let Some(page) = self.with_emojis(line.seq, body, color) {
+            return page.into_any_element();
+        }
+        let links = links(body);
         let base = div()
             .text_size(px(if short { 38. } else { 15. }))
             .text_color(rgb(color))
@@ -563,7 +566,7 @@ impl Room {
 }
 
 /// Web addresses in a message, as ranges of its text.
-fn links(body: &str) -> Vec<std::ops::Range<usize>> {
+pub(super) fn links(body: &str) -> Vec<std::ops::Range<usize>> {
     let mut found = vec![];
     let mut from = 0;
     while let Some(i) = body[from..].find("http").map(|i| from + i) {

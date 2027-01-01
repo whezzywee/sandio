@@ -65,7 +65,7 @@ fun Account(signIn: () -> Unit) {
     else Label("Unlink a device before adding another.", 14.sp)
 }
 
-private enum class Action { Add, Create, Join, Room, Invite, Rename, Picture, Banner, Channel, Leave }
+private enum class Action { Add, Create, Join, Room, Invite, Rename, Picture, Banner, Channel, Emojis, Leave }
 
 @Composable
 fun AddRoom(first: Boolean = false) {
@@ -109,6 +109,7 @@ fun RoomMenu(room: Room, showing: Boolean, close: () -> Unit) {
         Title(room.name, 22.sp, lines = 2)
         when {
             action == Action.Leave && Sandio.primary -> Leave(room, close)
+            action == Action.Emojis && room.open -> EmojiList(room)
             action == Action.Invite && room.open -> Invite(room, close)
             action == Action.Rename && admin -> NameEntry(room.name, "Room name", "Rename") {
                 Sandio.renameRoom(room.id, it)
@@ -135,7 +136,10 @@ fun RoomMenu(room: Room, showing: Boolean, close: () -> Unit) {
                 if (file != null) Choice("trash", "Remove", Rose) { Sandio.setLook(room.id, kind, null); close() }
             }
             else -> {
-                if (room.open) Choice("invite", "Invite") { action = Action.Invite }
+                if (room.open) {
+                    Choice("invite", "Invite") { action = Action.Invite }
+                    Choice("smile", "Emojis") { action = Action.Emojis }
+                }
                 if (admin) {
                     Choice("pencil", "Rename") { action = Action.Rename }
                     Choice("image", "Room picture") { action = Action.Picture }
@@ -186,4 +190,10 @@ private fun Leave(room: Room, close: () -> Unit) {
         Push("Leave room", Modifier.fillMaxWidth(), color = Red) { Sandio.leaveRoom(room.id); close() }
     }
     Push("Cancel", Modifier.fillMaxWidth(), onClick = close)
+}
+
+@Composable
+fun EmojiMenu(room: Room, close: () -> Unit) = Menu(close) {
+    Title("${room.name}’s emojis", 22.sp, lines = 2)
+    EmojiList(room)
 }

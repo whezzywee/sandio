@@ -4,6 +4,7 @@ const { read, open, append, page, bans, tails } = require('./rooms')
 const { listen, topics, replicate } = require('./join')
 const Devices = require('./devices')
 const Looks = require('./looks')
+const Emojis = require('./emojis')
 const { Vault, Cache, Turns } = require('./vault')
 const path = globalThis.Bare ? require('bare-path') : process.getBuiltinModule('path')
 
@@ -88,6 +89,7 @@ class Room {
       members: () => this.meta?.members.flatMap(devices) || [],
       replicate: (conn, mux, peer) => {
         this.looks.attach(conn, mux)
+        this.emojis.attach(conn, mux)
         this.vault.attach(conn, mux)
         return replicate(this.base, conn, mux, writerOf(this.meta, peer))
       },
@@ -121,6 +123,7 @@ class Room {
       this.app.net.refresh(this.id)
     }
     this.looks?.refresh()
+    this.emojis?.refresh()
     if (rank(this.me?.role) < 1) {
       for (const join of this.joins.values()) if (join.host) join.close()
     }
@@ -158,6 +161,8 @@ class Room {
     this.me = null
     this.looks?.close()
     this.looks = new Looks(this)
+    this.emojis?.close()
+    this.emojis = new Emojis(this)
     this.vault?.close()
     this.vault = new Vault(this)
     this.refresh(meta)
@@ -279,6 +284,7 @@ class Room {
     this.closed = true
     this.cancel?.()
     this.looks?.close(forget)
+    this.emojis?.close(forget)
     this.vault?.close(forget)
     this.app.net.leave(this.id)
     for (const join of this.joins.values()) join.close()
@@ -395,6 +401,10 @@ class Community {
     if (c === 'look') {
       if (!r.looks) throw new Error('Not a member')
       return r.looks.set(cmd.kind, cmd.data, cmd.file)
+    }
+    if (c === 'emoji.add' || c === 'emoji.remove') {
+      if (!r.emojis) throw new Error('Not a member')
+      return c === 'emoji.add' ? r.emojis.add(cmd.name, cmd.data ?? null, cmd.file) : r.emojis.remove(cmd.name)
     }
     if (c.startsWith('vault.')) {
       if (!r.vault) throw new Error('Not a member')

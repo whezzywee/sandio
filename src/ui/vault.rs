@@ -875,21 +875,22 @@ impl Room {
                     cx,
                     |v, w, cx| v.edit_file(Edit::Create, w, cx),
                 ))
-                .child(self.menu_line(
-                    "space-files",
-                    "plus",
-                    "Add files",
-                    INK,
-                    cx,
-                    |v, _, cx| v.pick_vault(cx),
-                ))
+                .child(
+                    self.menu_line("space-files", "plus", "Add files", INK, cx, |v, _, cx| {
+                        v.pick_vault(cx)
+                    }),
+                )
                 .child(Self::rule());
         }
         let grid = self.vault.as_ref().is_some_and(|v| v.grid);
         card = card.child(self.menu_line(
             "space-view",
             if grid { "list" } else { "grid" },
-            if grid { "Show as a list" } else { "Show as a grid" },
+            if grid {
+                "Show as a list"
+            } else {
+                "Show as a grid"
+            },
             INK,
             cx,
             move |v, _, _| {

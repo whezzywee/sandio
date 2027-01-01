@@ -10,6 +10,7 @@ pub(super) enum Picker {
     /// A room's picture and banner.
     Icon,
     Banner,
+    Emoji,
 }
 #[derive(Clone)]
 pub(super) struct Artwork {
@@ -200,6 +201,29 @@ impl Room {
                     v.picking = false;
                     if v.modal == Some(Panel::Preferences) && generation == v.mesh.generation() {
                         v.import_page(path, cx);
+                    }
+                });
+                return;
+            }
+            if kind == Picker::Emoji {
+                let path = picked.ok().flatten();
+                let made = match path.clone() {
+                    Some(p) => Some(
+                        cx.background_executor()
+                            .spawn(async move { profile::emoji(&p) })
+                            .await,
+                    ),
+                    None => None,
+                };
+                let _ = this.update(cx, |v, cx| {
+                    v.picking = false;
+                    cx.notify();
+                    match made {
+                        Some(Ok(data)) if room == v.tag() => {
+                            v.draft_emoji(&path.unwrap(), data, cx)
+                        }
+                        Some(Err(_)) => v.notify("Try a PNG, JPG, WebP or GIF.", cx),
+                        _ => {}
                     }
                 });
                 return;
@@ -437,48 +461,45 @@ impl Room {
             Some(id),
             look.card.as_ref().ok_or("Profile unavailable"),
         );
-        col()
-            .gap_2()
-            .child(page)
-            .child(
-                row()
-                    .gap_3()
-                    .justify_end()
-                    .when(
-                        !self.apart()
-                            && self.members.get(&id).is_some_and(|m| self.callable(m))
-                            && self.outgoing.is_empty(),
-                        |r| {
-                            r.child(button(
-                                "ring-person",
-                                "phone",
-                                "Call in room",
-                                ACCENT,
-                                cx,
-                                move |v, w, cx| {
-                                    v.close(w, cx);
-                                    v.call(Some(id), w, cx)
-                                },
-                            ))
-                        },
-                    )
-                    .when(
-                        !self.apart() && self.members.get(&id).is_some_and(|m| m.live.is_some()),
-                        |r| {
-                            r.child(button(
-                                "person-watch",
-                                "screen",
-                                "Watch",
-                                ACCENT,
-                                cx,
-                                move |v, w, cx| {
-                                    v.close(w, cx);
-                                    v.start_watch(id, w, cx)
-                                },
-                            ))
-                        },
-                    ),
-            )
+        col().gap_2().child(page).child(
+            row()
+                .gap_3()
+                .justify_end()
+                .when(
+                    !self.apart()
+                        && self.members.get(&id).is_some_and(|m| self.callable(m))
+                        && self.outgoing.is_empty(),
+                    |r| {
+                        r.child(button(
+                            "ring-person",
+                            "phone",
+                            "Call in room",
+                            ACCENT,
+                            cx,
+                            move |v, w, cx| {
+                                v.close(w, cx);
+                                v.call(Some(id), w, cx)
+                            },
+                        ))
+                    },
+                )
+                .when(
+                    !self.apart() && self.members.get(&id).is_some_and(|m| m.live.is_some()),
+                    |r| {
+                        r.child(button(
+                            "person-watch",
+                            "screen",
+                            "Watch",
+                            ACCENT,
+                            cx,
+                            move |v, w, cx| {
+                                v.close(w, cx);
+                                v.start_watch(id, w, cx)
+                            },
+                        ))
+                    },
+                ),
+        )
     }
     /// Everything larger or smaller, for screens where it comes out tiny.
     fn size_setting(&self, cx: &mut Cx) -> Div {

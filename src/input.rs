@@ -294,6 +294,27 @@ impl TextInput {
             .unwrap_or(self.content.len())
     }
 
+    /// The text left of the cursor.
+    pub fn before(&self) -> &str {
+        &self.content[..self.cursor_offset()]
+    }
+    /// Writes at the cursor, over this many bytes before it.
+    pub fn insert(
+        &mut self,
+        text: &str,
+        replace: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if replace > 0 {
+            let end = self.cursor_offset();
+            self.selected_range = end.saturating_sub(replace)..end;
+            self.selection_reversed = false;
+        }
+        self.replace_text_in_range(None, text, window, cx);
+        self.focus_handle.focus(window, cx);
+    }
+
     pub fn reset(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.content = "".into();
         self.selected_range = 0..0;

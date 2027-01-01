@@ -158,3 +158,19 @@ class AccessTest {
         org.junit.Assert.assertEquals(Control.Access(null), Control.read(Control.packet("{\"Access\":null}")))
     }
 }
+
+class EmojiTest {
+    @org.junit.Test fun findsKnownNames() {
+        val known = setOf("cat", "ok")
+        fun names(s: String) = Emoji.find(s) { it in known }.map { it.second }
+        org.junit.Assert.assertEquals(listOf("cat", "cat", "ok"), names("hi :cat: at 10:30:cat::ok:"))
+        org.junit.Assert.assertEquals(listOf("cat"), names(":dog:cat:"))
+        org.junit.Assert.assertEquals("party_cat_2", Emoji.tidy("Party--Cat (2)"))
+    }
+    @org.junit.Test fun hintsFollowTheCursor() {
+        val all = listOf("cat", "party_cat", "ok").map { Emoji(it, "", java.io.File(it)) }
+        org.junit.Assert.assertEquals(listOf("cat", "party_cat"), Emoji.hints("hi :ca", all)?.second?.map { it.name })
+        org.junit.Assert.assertNull(Emoji.hints("at 10:3", all))
+        org.junit.Assert.assertNull(Emoji.hints("hi :", all))
+    }
+}

@@ -100,6 +100,7 @@ object Sandio {
     var here by mutableStateOf(emptySet<String>())
         private set
     val looks = mutableStateMapOf<String, RoomLook>()
+    val emojis = mutableStateMapOf<String, List<Emoji>>()
     var channel by mutableStateOf<String?>(null)
     val feeds = mutableStateMapOf<Pair<String, String>, Feed>()
     val peers = mutableStateMapOf<String, Peer>()
@@ -355,6 +356,7 @@ object Sandio {
                 linked = devices(store.devices)
                 save()
             }
+            "emojis" -> Emoji.read(o)?.let { emojis[o.getString("room")] = it }
             "look" -> roomLook(o)?.let { looks[o.getString("room")] = it }
             "online" -> if (apart && active == o.optString("room")) {
                 val a = o.getJSONArray("peers")
@@ -449,7 +451,7 @@ object Sandio {
         leaveVoice(null)
         Screen.close()
         rooms.clear(); feeds.clear(); order = emptyList(); active = null; channel = null
-        avatars.clear(); faces.clear(); films.clear(); covers.clear(); looks.clear()
+        avatars.clear(); faces.clear(); films.clear(); covers.clear(); looks.clear(); emojis.clear()
         Stills.clear()
         Vaults.clear()
         if (engine != null) stop() else if (!stopping) { erasing = false; startOver() }
@@ -464,6 +466,7 @@ object Sandio {
         rooms.keys.filter { it !in order }.forEach { id ->
             rooms.remove(id)
             looks.remove(id)
+            emojis.remove(id)
             Vaults.forget(id)
             feeds.keys.filter { it.first == id }.forEach(feeds::remove)
         }
@@ -547,6 +550,13 @@ object Sandio {
         else request.put("data", data ?: JSONObject.NULL)
         administer(id, request)
     }
+
+    fun addEmoji(id: String, emoji: String, data: String) {
+        val request = cmd("emoji.add").put("room", id).put("name", emoji).put("data", if (data.startsWith("/")) JSONObject.NULL else data)
+        if (data.startsWith("/")) request.put("file", data)
+        command(request)
+    }
+    fun removeEmoji(id: String, emoji: String) = command(cmd("emoji.remove").put("room", id).put("name", emoji))
 
     private fun administer(id: String, request: JSONObject) {
         val room = rooms[id] ?: return

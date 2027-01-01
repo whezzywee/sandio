@@ -1,13 +1,13 @@
 const b4a = require('b4a')
 const crypto = require('hypercore-crypto')
 const { hex, bytes, key, rank, person } = require('./rules')
+const { Carrier, picture } = require('./carrier')
 const fs = globalThis.Bare ? require('bare-fs') : process.getBuiltinModule('fs')
 const path = globalThis.Bare ? require('bare-path') : process.getBuiltinModule('path')
 
 const protocol = 'sandio/look/1'
 const KINDS = ['icon', 'banner']
 const LIMIT = 3 * 1024 * 1024
-const CHUNK = 32 * 1024
 const DAY = 86400000
 
 function payload(community, { kind, ts, hash, size }) {
@@ -81,19 +81,9 @@ class Looks {
 
   // data null takes the picture away. The app passes large ones as a file, which ends here.
   set(kind, data, file) {
-    if (!KINDS.includes(kind) || (data !== null && typeof data !== 'string')) throw new Error('Invalid picture')
-    if (file !== undefined) {
-      if (typeof file !== 'string' || data !== null) throw new Error('Invalid picture')
-      try {
-        if (fs.statSync(file).size > LIMIT) throw new Error('This picture is too large')
-        data = fs.readFileSync(file)
-      } finally {
-        fs.rmSync(file, { force: true })
-      }
-    }
+    if (!KINDS.includes(kind)) throw new Error('Invalid picture')
+    const buf = picture(data, file, LIMIT, fs)
     if (rank(this.room.me?.role) < 2) throw new Error('Only the owner and admins can change this')
-    const buf = data === null ? b4a.alloc(0) : typeof data === 'string' ? b4a.from(data, 'base64') : data
-    if (buf.length > LIMIT || (data !== null && !buf.length)) throw new Error('This picture is too large')
     const ts = Math.max(Date.now(), (this.now[kind]?.ts ?? 0) + 1)
     this.put(this.sign(kind, ts, hex(crypto.hash(buf)), buf.length), buf)
   }
@@ -145,123 +135,46 @@ class Looks {
   }
 }
 
-class Session {
+class Session extends Carrier {
   constructor(looks, conn, mux, spec) {
-    this.looks = looks
+    super(looks, conn, mux, spec, 4096)
     this.theirs = {}
-    this.out = []
-    const channel = mux.createChannel({
-      ...spec,
-      onopen: () => {
-        looks.sessions.add(this)
-        this.offer()
-      },
-      onclose: () => {
-        looks.sessions.delete(this)
-        this.finish()
-        for (const s of looks.sessions) s.consider()
-      },
-      ondrain: () => this.pump(),
-      messages: [{ onmessage: data => this.guard(() => this.receive(data)) },
-        { onmessage: data => this.guard(() => this.chunk(data)) }]
-    })
-    if (!channel) return
-    this.channel = channel
-    channel.open()
-  }
-
-  guard(run) {
-    if (this.channel.closed) return
-    try {
-      if (run() !== false) return
-    } catch {
-      // A bad message, or no space left on this disk.
-    }
-    this.channel.close()
-  }
-
-  json(value) {
-    this.channel.messages[0].send(b4a.from(JSON.stringify(value)))
   }
 
   offer() {
-    const text = JSON.stringify(this.looks.now)
+    const text = JSON.stringify(this.owner.now)
     if (this.sent === text) return
     this.sent = text
-    this.json({ t: 'have', ...this.looks.now })
+    this.json({ t: 'have', ...this.owner.now })
   }
 
-  receive(data) {
-    if (data.length > 4096) return false
-    const msg = JSON.parse(b4a.toString(data))
+  receive(msg) {
     if (msg?.t === 'have') {
       for (const kind of KINDS) this.theirs[kind] = record(kind, msg[kind])
       return this.consider()
     }
-    const mine = KINDS.includes(msg?.kind) && this.looks.now[msg.kind]
+    const mine = KINDS.includes(msg?.kind) && this.owner.now[msg.kind]
     if (msg?.t !== 'want' || this.out.length >= 2) return false
     // It may have changed since this end offered it. The new offer is on its way.
     if (!mine || !mine.size || mine.hash !== msg.hash) return
-    this.out.push({ data: fs.readFileSync(this.looks.file(mine)), at: 0 })
-    this.pump()
+    this.send(fs.readFileSync(this.owner.file(mine)))
   }
 
   consider() {
-    const { looks } = this
+    const looks = this.owner
     if (looks.closed || this.want) return
     for (const kind of KINDS) {
       const r = this.theirs[kind]
       if (!r || !looks.newer(r) || !looks.allowed(r) || !looks.signed(r)) continue
       const old = looks.now[kind]
-      if (!r.size || (old?.size && old.hash === r.hash)) {
-        looks.put(r)
-      } else if (!looks.getting.has(r.hash)) {
-        looks.getting.set(r.hash, this)
-        this.want = r
-        this.parts = []
-        this.size = 0
-        this.wait()
-        this.json({ t: 'want', kind, hash: r.hash })
-        return
-      }
+      if (!r.size || (old?.size && old.hash === r.hash)) looks.put(r)
+      else if (!looks.getting.has(r.hash)) return this.ask(r, { kind })
     }
   }
 
-  wait() {
-    clearTimeout(this.timer)
-    this.timer = setTimeout(() => this.channel.close(), 60000)
-  }
-
-  finish() {
-    clearTimeout(this.timer)
-    if (this.want) this.looks.getting.delete(this.want.hash)
-    this.want = this.parts = null
-  }
-
-  chunk(data) {
-    const r = this.want
-    if (!r || !data.length) return false
-    this.size += data.length
-    if (this.size > r.size) return false
-    this.parts.push(b4a.from(data))
-    if (this.size < r.size) return this.wait()
-    const all = b4a.concat(this.parts)
-    this.finish()
-    if (hex(crypto.hash(all)) !== r.hash) return false
+  got(r, data) {
     // The admin may have lost the role meanwhile, or a newer picture may have arrived.
-    if (this.looks.newer(r) && this.looks.allowed(r)) this.looks.put(r, all)
-    this.consider()
-  }
-
-  // Small pieces that wait for the connection, so voice on it keeps going.
-  pump() {
-    while (this.out.length && !this.channel.closed && this.channel.drained) {
-      const next = this.out[0]
-      const part = next.data.subarray(next.at, next.at + CHUNK)
-      next.at += part.length
-      if (next.at === next.data.length) this.out.shift()
-      this.channel.messages[1].send(part)
-    }
+    if (this.owner.newer(r) && this.owner.allowed(r)) this.owner.put(r, data)
   }
 }
 

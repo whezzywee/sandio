@@ -372,9 +372,9 @@ impl Room {
                     .px(px(10.)),
                 )
             })
-            .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
-                v.open_person(id, e.position(), w, cx)
-            }))
+            .on_click(
+                cx.listener(move |v, e: &ClickEvent, w, cx| v.open_person(id, e.position(), w, cx)),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |v, e: &MouseDownEvent, w, cx| {
@@ -540,9 +540,9 @@ impl Room {
             .child(self.faced(Some(id), &m.name, 34., false, here))
             .child(text(m.name.clone(), 14., INK).flex_1().min_w_0().truncate())
             .children(self.role_of(id).map(|r| chip(r, GRAY)))
-            .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
-                v.open_person(id, e.position(), w, cx)
-            }))
+            .on_click(
+                cx.listener(move |v, e: &ClickEvent, w, cx| v.open_person(id, e.position(), w, cx)),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |v, e: &MouseDownEvent, w, cx| {
@@ -864,6 +864,7 @@ impl Room {
             .when_some(self.attachment.as_ref(), |d, path| {
                 d.child(self.enter_panel("attached", self.attached(path, cx)))
             })
+            .children(self.emoji_hints(cx))
             .child(
                 row()
                     .gap_2()
@@ -886,6 +887,21 @@ impl Room {
                             .flex_1()
                             .overflow_hidden()
                             .child(self.composer.clone()),
+                    )
+                    .child(
+                        row()
+                            .id("open-emojis")
+                            .size(px(38.))
+                            .flex_none()
+                            .justify_center()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(RAISED)))
+                            .tooltip(tip("Emojis"))
+                            .child(icon("smile", 20., GRAY))
+                            .on_click(cx.listener(|v, e: &ClickEvent, w, cx| {
+                                v.open_items(menus::Items::Emojis, e.position(), w, cx)
+                            })),
                     )
                     .child(round(
                         "send",

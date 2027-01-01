@@ -83,7 +83,11 @@ impl Quality {
             Preset::P2160 => 80,
         };
         let best = if self.fps > 30 { full } else { full * 3 / 5 };
-        if self.limit == 0 { best } else { best.min(self.limit) }
+        if self.limit == 0 {
+            best
+        } else {
+            best.min(self.limit)
+        }
     }
     /// Separate pictures need far more than video for the same motion.
     fn bits(self, hardware: bool) -> u32 {
@@ -1504,7 +1508,10 @@ pub(crate) mod tests {
         // Another download takes most of the line.
         let rates = drive(&mut pace, q, 20e6, &mut waiting, 100);
         let steady = &rates[10..];
-        assert!(steady.iter().all(|r| (13e6..22e6).contains(r)), "{steady:?}");
+        assert!(
+            steady.iter().all(|r| (13e6..22e6).contains(r)),
+            "{steady:?}"
+        );
         let mean = steady.iter().sum::<f64>() / steady.len() as f64;
         assert!(mean > 16e6, "{mean}");
         // It ends, and the quality comes back.
@@ -1516,7 +1523,13 @@ pub(crate) mod tests {
         assert_eq!(pace.level, 2);
         // A still screen neither raises nor lowers anything.
         let before = pace.bits;
-        pace.update(q.bits(true), Duration::ZERO, 0, 10_000., Duration::from_millis(17));
+        pace.update(
+            q.bits(true),
+            Duration::ZERO,
+            0,
+            10_000.,
+            Duration::from_millis(17),
+        );
         assert_eq!(pace.bits, before);
     }
     #[test]
@@ -1529,7 +1542,10 @@ pub(crate) mod tests {
                 }
             }
         }
-        let q = Quality { limit: 5, ..Preset::P1080.into() };
+        let q = Quality {
+            limit: 5,
+            ..Preset::P1080.into()
+        };
         let mut pace = Pace::new(START);
         drive(&mut pace, q, 90e6, &mut 0., 3);
         assert_eq!(pace.bits, 5_000_000);

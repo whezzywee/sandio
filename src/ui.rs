@@ -50,6 +50,7 @@ enum Panel {
     Devices,
     Phone,
     Look,
+    Emojis,
     Rooms,
     Preferences,
     Share,
@@ -124,6 +125,9 @@ pub struct Room {
     rooms: BTreeMap<Tag, peer::Community>,
     room_looks: BTreeMap<Tag, looks::RoomLook>,
     look_turns: BTreeMap<Tag, Arc<()>>,
+    room_emojis: BTreeMap<Tag, Vec<emoji::Emoji>>,
+    emoji_turns: BTreeMap<Tag, Arc<()>>,
+    emoji_draft: Option<emoji::Draft>,
     /// Who has the room on screen open, while a call in another room holds the live links.
     here: HashSet<PeerId>,
     channel: Option<(Tag, String)>,
@@ -292,6 +296,7 @@ mod calls;
 mod channels;
 mod chat_media;
 mod community;
+mod emoji;
 mod log;
 mod messages;
 mod moderation;
@@ -473,6 +478,9 @@ impl Room {
             rooms: Default::default(),
             room_looks: Default::default(),
             look_turns: Default::default(),
+            room_emojis: Default::default(),
+            emoji_turns: Default::default(),
+            emoji_draft: None,
             here: Default::default(),
             channel: None,
             feeds: Default::default(),
@@ -864,6 +872,7 @@ impl Room {
         }
         self.modal = Some(p);
         self.sure = None;
+        self.emoji_draft = None;
         self.slider = None;
         self.dragging = None;
         self.note = None;
@@ -1082,6 +1091,7 @@ impl Room {
             Some(Panel::Help) => self.connect(w, cx),
             Some(Panel::Rename | Panel::Channel) => self.save_channel(w, cx),
             Some(Panel::EditMessage) => self.save_edit(w, cx),
+            Some(Panel::Emojis) => self.save_emoji(w, cx),
             Some(Panel::Preferences) if self.styling => {
                 let field = if self.edit_css { &self.css } else { &self.html };
                 field.update(cx, |i, cx| i.newline(w, cx))
@@ -1757,6 +1767,10 @@ impl Room {
             Panel::Look => {
                 body = self.look_panel(cx);
                 "Room picture and banner"
+            }
+            Panel::Emojis => {
+                body = self.emoji_panel(w, cx);
+                "Emojis"
             }
             Panel::Settings => {
                 body = self.settings(cx);

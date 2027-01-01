@@ -208,12 +208,7 @@ impl Room {
                     .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
                         // The first click opens a channel. The next one shows what it can do.
                         if here && (!voice || v.on_stage()) {
-                            v.open_items(
-                                menus::Items::Channel(menu.clone()),
-                                e.position(),
-                                w,
-                                cx,
-                            );
+                            v.open_items(menus::Items::Channel(menu.clone()), e.position(), w, cx);
                             return;
                         }
                         v.open_channel(id.clone(), w, cx)
@@ -263,8 +258,10 @@ impl Room {
             return card.child(text("This channel is gone.", 14., GRAY).p_2());
         };
         let kind = Kind::of(&c.kind);
-        let inside =
-            kind == Kind::Voice && self.joined && !self.apart() && self.voice.as_deref() == Some(id);
+        let inside = kind == Kind::Voice
+            && self.joined
+            && !self.apart()
+            && self.voice.as_deref() == Some(id);
         card = card.child(
             row()
                 .px_3()

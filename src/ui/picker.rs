@@ -397,106 +397,98 @@ impl Room {
             }
             _ => None,
         };
-        let quality = col()
-            .gap_2()
-            .child(self.quality_choices(cx))
-            .child(
-                row()
-                    .px_2()
-                    .gap_2()
-                    .child(
-                        text(
-                            format!(
-                                "{} × {} at {} FPS, up to {} Mbps for each viewer",
-                                size.0,
-                                size.1,
-                                self.pick.fps,
-                                self.pick.mbps()
-                            ),
-                            13.,
-                            GRAY,
-                        )
-                        .flex_1(),
-                    )
-                    .map(|d| match &speed {
-                        Some((s, busy)) => d
-                            .when(*busy, |d| d.child(spinner("probe-busy", 14., SAND)))
-                            .child(text(s.clone(), 13., SAND)),
-                        None => d.child(
-                            text("Test my connection", 13., SAND)
-                                .id("probe")
-                                .cursor_pointer()
-                                .hover(|s| s.text_color(rgb(INK)))
-                                .on_click(cx.listener(|v, _, w, cx| {
-                                    v.test_lan(w, cx);
-                                    cx.notify()
-                                })),
+        let quality = col().gap_2().child(self.quality_choices(cx)).child(
+            row()
+                .px_2()
+                .gap_2()
+                .child(
+                    text(
+                        format!(
+                            "{} × {} at {} FPS, up to {} Mbps for each viewer",
+                            size.0,
+                            size.1,
+                            self.pick.fps,
+                            self.pick.mbps()
                         ),
-                    }),
-            );
-        let live = self.live.is_some();
-        col()
-            .gap_3()
-            .child(tabs)
-            .child(grid)
-            .child(quality)
-            .child(
-                row()
-                    .gap_3()
-                    .child(div().flex_1().min_w_0().child(option(
-                        "audio-choice",
-                        "voice",
-                        if app {
-                            "Share its sound"
-                        } else {
-                            "Share this PC’s sound"
-                        },
-                        if app {
-                            "Also plays other windows of the same app."
-                        } else {
-                            "Your voice chat is left out."
-                        },
-                        self.share_audio,
-                        cx,
-                        |v, _, _| v.share_audio = !v.share_audio,
-                    )))
-                    .when(live, |d| {
-                        d.child(button(
-                            "stop-sharing",
-                            "stop",
-                            "Stop sharing",
-                            RED,
-                            cx,
-                            Self::stop_share,
-                        ))
-                    })
-                    .child(
-                        button(
-                            "go-live",
-                            "screen",
-                            if !ready {
-                                if app {
-                                    "Choose a window"
-                                } else {
-                                    "Choose a screen"
-                                }
-                            } else if live {
-                                "Switch to this"
-                            } else {
-                                "Start sharing"
-                            },
-                            if ready { ACCENT } else { RAISED },
-                            cx,
-                            move |v, w, cx| {
-                                if ready {
-                                    v.start_share(w, cx)
-                                }
-                            },
-                        )
-                        .h(px(46.))
-                        .px_5(),
+                        13.,
+                        GRAY,
+                    )
+                    .flex_1(),
+                )
+                .map(|d| match &speed {
+                    Some((s, busy)) => d
+                        .when(*busy, |d| d.child(spinner("probe-busy", 14., SAND)))
+                        .child(text(s.clone(), 13., SAND)),
+                    None => d.child(
+                        text("Test my connection", 13., SAND)
+                            .id("probe")
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(rgb(INK)))
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                v.test_lan(w, cx);
+                                cx.notify()
+                            })),
                     ),
-            )
+                }),
+        );
+        let live = self.live.is_some();
+        col().gap_3().child(tabs).child(grid).child(quality).child(
+            row()
+                .gap_3()
+                .child(div().flex_1().min_w_0().child(option(
+                    "audio-choice",
+                    "voice",
+                    if app {
+                        "Share its sound"
+                    } else {
+                        "Share this PC’s sound"
+                    },
+                    if app {
+                        "Also plays other windows of the same app."
+                    } else {
+                        "Your voice chat is left out."
+                    },
+                    self.share_audio,
+                    cx,
+                    |v, _, _| v.share_audio = !v.share_audio,
+                )))
+                .when(live, |d| {
+                    d.child(button(
+                        "stop-sharing",
+                        "stop",
+                        "Stop sharing",
+                        RED,
+                        cx,
+                        Self::stop_share,
+                    ))
+                })
+                .child(
+                    button(
+                        "go-live",
+                        "screen",
+                        if !ready {
+                            if app {
+                                "Choose a window"
+                            } else {
+                                "Choose a screen"
+                            }
+                        } else if live {
+                            "Switch to this"
+                        } else {
+                            "Start sharing"
+                        },
+                        if ready { ACCENT } else { RAISED },
+                        cx,
+                        move |v, w, cx| {
+                            if ready {
+                                v.start_share(w, cx)
+                            }
+                        },
+                    )
+                    .h(px(46.))
+                    .px_5(),
+                ),
+        )
     }
     /// Size, pictures per second and data. A running share changes at once.
     pub(super) fn quality_choices(&self, cx: &mut Cx) -> Div {
@@ -526,7 +518,13 @@ impl Room {
             ))
             .child(segments(
                 "quality-limit",
-                &[("", "Auto"), ("", "5"), ("", "10"), ("", "20"), ("", "40 Mbps")],
+                &[
+                    ("", "Auto"),
+                    ("", "5"),
+                    ("", "10"),
+                    ("", "20"),
+                    ("", "40 Mbps"),
+                ],
                 at(Quality::LIMITS.iter().position(|l| *l == q.limit)),
                 cx,
                 |v, i, _, cx| {

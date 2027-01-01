@@ -157,6 +157,7 @@ pub enum Event {
     /// Who has another room open while a call holds the live connections.
     Online(Tag, Vec<String>),
     Look(Tag, Look),
+    Emojis(Tag, Vec<Emoji>),
     Vault(Tag, Vault),
     Job(Tag, Job),
     /// How many people can send a file right now, by its hash.
@@ -167,6 +168,12 @@ pub enum Event {
 pub struct Look {
     pub icon: Option<PathBuf>,
     pub banner: Option<PathBuf>,
+}
+#[derive(Clone, Debug, Deserialize)]
+pub struct Emoji {
+    pub name: String,
+    pub by: String,
+    pub file: PathBuf,
 }
 #[derive(Clone, Debug, Deserialize)]
 pub struct Vault {
@@ -583,6 +590,16 @@ impl Mesh {
         }
         self.engine.send(command)
     }
+    pub fn add_emoji(&self, tag: Tag, name: &str, data: &[u8]) -> Result<u64> {
+        let path = self.dir.join("emoji.part");
+        std::fs::write(&path, data)?;
+        self.engine
+            .send(json!({"c":"emoji.add","room":hex(&tag),"name":name,"data":null,"file":path}))
+    }
+    pub fn remove_emoji(&self, tag: Tag, name: &str) -> Result<u64> {
+        self.engine
+            .send(json!({"c":"emoji.remove","room":hex(&tag),"name":name}))
+    }
     /// One command to a vault. The answer comes back here, so ask from another thread.
     pub fn vault(&self, tag: Tag, command: &str, mut args: Value) -> Result<Value> {
         args["c"] = json!(format!("vault.{command}"));
@@ -972,6 +989,10 @@ impl Registry<'_> {
             Some("look") => {
                 let tag = decode(v["room"].as_str().context("Missing room")?)?;
                 Event::Look(tag, serde_json::from_value(v)?)
+            }
+            Some("emojis") => {
+                let tag = decode(v["room"].as_str().context("Missing room")?)?;
+                Event::Emojis(tag, serde_json::from_value(v["list"].clone())?)
             }
             Some("vault") => {
                 let tag = decode(v["room"].as_str().context("Missing room")?)?;

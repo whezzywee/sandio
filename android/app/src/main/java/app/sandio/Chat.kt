@@ -48,6 +48,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.appendInlineContent
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -83,10 +84,20 @@ fun links(body: String): List<IntRange> = LINK.findAll(body).map { m ->
     m.range.first..<m.range.first + m.value.trimEnd('.', ',', ')', '!', '?', ';', ':', '\'').length
 }.filter { it.last - it.first > 8 }.toList()
 
-private fun styled(body: String) = buildAnnotatedString {
-    append(body)
+private fun styled(body: String, emojis: List<Pair<IntRange, String>>) = buildAnnotatedString {
     val look = TextLinkStyles(SpanStyle(Sand, textDecoration = TextDecoration.Underline))
-    for (r in links(body)) addLink(LinkAnnotation.Url(body.substring(r), look), r.first, r.last + 1)
+    fun plain(from: Int, to: Int) {
+        val at = length - from
+        append(body, from, to)
+        for (r in links(body.substring(from, to))) addLink(LinkAnnotation.Url(body.substring(from + r.first, from + r.last + 1), look), at + from + r.first, at + from + r.last + 1)
+    }
+    var at = 0
+    for ((r, name) in emojis) {
+        plain(at, r.first)
+        appendInlineContent(name, ":$name:")
+        at = r.last + 1
+    }
+    plain(at, body.length)
 }
 
 /** Up to eight emoji and nothing else. */
@@ -228,8 +239,16 @@ private fun Line(room: Room, m: Message, joined: Boolean, menu: () -> Unit, look
             if (m.deleted) Label("Message deleted", 15.sp)
             else {
                 if (m.body.isNotEmpty()) {
-                    val large = emoji(m.body)
-                    Text(remember(m.body) { styled(m.body) }, color = if (m.sending != null) Gray else Ink, fontSize = if (large) 40.sp else 16.sp, lineHeight = if (large) 50.sp else 23.sp)
+                    val own = Sandio.emojis[room.id].orEmpty()
+                    val found = remember(m.body, own) { if (own.isEmpty()) emptyList() else Emoji.find(m.body) { n -> own.any { it.name == n } } }
+                    // A few emojis alone are shown large.
+                    val alone = found.size in 1..8 && found.sumOf { it.first.count() } == m.body.count { !it.isWhitespace() }
+                    val large = alone || emoji(m.body)
+                    val names = remember(found) { found.map { it.second }.toSet() }
+                    Text(
+                        remember(m.body, found) { styled(m.body, found) }, color = if (m.sending != null) Gray else Ink, fontSize = if (large) 40.sp else 16.sp, lineHeight = if (large) 52.sp else 23.sp,
+                        inlineContent = remember(names, own, large) { inline(names, own, if (large) 48.sp else 22.sp) }
+                    )
                 }
                 m.media?.let { Picture(room, it, m, hold, look) }
                 if (m.edited) Label("Edited", 11.sp)
@@ -368,7 +387,10 @@ private fun Composer(room: Room) {
             keyboard?.show()
         }
     }
-    BackHandler(change != null || attach) { editing = null; attach = false }
+    var tray by remember { mutableStateOf(false) }
+    var manage by remember { mutableStateOf(false) }
+    if (manage) EmojiMenu(room) { manage = false }
+    BackHandler(change != null || attach || tray) { editing = null; attach = false; tray = false }
     LaunchedEffect(key) { editing = null }
     val text = if (change != null) edited else drafts[key] ?: TextFieldValue("")
     // Where the person was when they opened the picker.
@@ -392,6 +414,17 @@ private fun Composer(room: Room) {
             Label("Editing your message", 14.sp, Sand, Modifier.weight(1f).padding(start = 9.dp))
             Tap("close", "Stop editing", color = Gray) { editing = null }
         }
+        fun write(v: TextFieldValue) { if (v.text.toByteArray().size <= 8192) { if (change != null) edited = v else drafts[key] = v } }
+        /** Over the letters that were typed for it, or where the cursor is. */
+        fun put(name: String, from: Int) {
+            val end = text.selection.max.coerceAtMost(text.text.length)
+            val start = from.coerceIn(0, end)
+            write(TextFieldValue(text.text.substring(0, start) + ":$name: " + text.text.substring(end), TextRange(start + name.length + 3)))
+        }
+        val known = Sandio.emojis[room.id].orEmpty()
+        val hints = remember(text, known) { if (known.isEmpty()) null else Emoji.hints(text.text.substring(0, text.selection.max.coerceAtMost(text.text.length)), known) }
+        if (hints != null) EmojiHints(hints.second) { put(it, hints.first) }
+        if (tray) EmojiTray(room, { put(it, text.selection.min) }) { manage = true }
         if (attach && change == null) Row(Modifier.padding(12.dp, 6.dp), Arrangement.spacedBy(8.dp)) {
             Way("image", "Photo or video") {
                 attach = false
@@ -407,11 +440,9 @@ private fun Composer(room: Room) {
             verticalAlignment = Alignment.Bottom
         ) {
             val turn by animateFloatAsState(if (attach) 45f else 0f, spring(0.5f, 500f), label = "turn")
-            if (change == null) Tap("plus", if (attach) "Close attachments" else "Attach", Modifier.rotate(turn), fill = Panel, size = 46.dp) { attach = !attach }
+            if (change == null) Tap("plus", if (attach) "Close attachments" else "Attach", Modifier.rotate(turn), fill = Panel, size = 46.dp) { attach = !attach; if (attach) tray = false }
             BasicTextField(
-                text, { v ->
-                    if (v.text.toByteArray().size <= 8192) { if (change != null) edited = v else drafts[key] = v }
-                }, Modifier.weight(1f).focusRequester(focus).onFocusChanged { focused = it.isFocused }.semantics { contentDescription = "Message" },
+                text, ::write, Modifier.weight(1f).focusRequester(focus).onFocusChanged { focused = it.isFocused }.semantics { contentDescription = "Message" },
                 textStyle = TextStyle(Ink, 16.sp, lineHeight = 22.sp), maxLines = 6, cursorBrush = SolidColor(Accent),
                 keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences)
             ) { field ->
@@ -420,6 +451,7 @@ private fun Composer(room: Room) {
                     field()
                 }
             }
+            Tap("smile", if (tray) "Close emojis" else "Emojis", color = if (tray) Accent else Gray, size = 46.dp) { tray = !tray; if (tray) attach = false }
             val ready = text.text.isNotBlank()
             val size by animateFloatAsState(if (ready) 1f else 0.86f, spring(0.45f, 600f), label = "send")
             Tap(

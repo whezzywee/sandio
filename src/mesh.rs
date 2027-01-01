@@ -551,7 +551,12 @@ impl Mesh {
     pub fn picture(&self) -> Arc<Picture> {
         self.picture.lock().unwrap().clone()
     }
-    pub fn go_live(self: &Arc<Self>, quality: Quality, audio: bool, target: crate::sources::Target) {
+    pub fn go_live(
+        self: &Arc<Self>,
+        quality: Quality,
+        audio: bool,
+        target: crate::sources::Target,
+    ) {
         if let Some(host) = self.host() {
             self.grant(None);
             self.set_quality(quality);
@@ -2194,7 +2199,8 @@ mod tests {
                 tex.unwrap()
             })
             .collect();
-        let mut enc = crate::media::Encoder::new(&frames[0], Preset::P1080.into(), 32_000_000, 0).unwrap();
+        let mut enc =
+            crate::media::Encoder::new(&frames[0], Preset::P1080.into(), 32_000_000, 0).unwrap();
         let pic = b.mesh.picture();
         let events = b.rx.clone();
         let viewer = pic.clone();
@@ -2268,7 +2274,8 @@ mod tests {
         let mut decoder = None;
         for level in [0, 1, 2, 0] {
             let mut enc =
-                crate::media::Encoder::new(&frames[0], Preset::P1080.into(), 24_000_000, level).unwrap();
+                crate::media::Encoder::new(&frames[0], Preset::P1080.into(), 24_000_000, level)
+                    .unwrap();
             let mut decoded = 0;
             for (i, texture) in frames.iter().enumerate() {
                 let frame = enc.frame(Some(texture), i == 0).unwrap();

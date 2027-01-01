@@ -173,6 +173,7 @@ impl Room {
                 }
             }
             Event::Look(tag, look) => self.look_event(tag, look, cx),
+            Event::Emojis(tag, list) => self.emoji_event(tag, list, cx),
             Event::Vault(tag, news) => self.vault_event(tag, news, cx),
             Event::Job(tag, job) => self.vault_job(tag, job, cx),
             Event::Sources(tag, files) => self.vault_sources(tag, files),
@@ -227,6 +228,8 @@ impl Room {
         self.rooms.remove(&tag);
         self.room_looks.remove(&tag);
         self.look_turns.remove(&tag);
+        self.room_emojis.remove(&tag);
+        self.emoji_turns.remove(&tag);
         self.feeds.retain(|(t, _), _| *t != tag);
         self.jobs.retain(|(t, _), _| *t != tag);
         self.vaults.forget(tag);

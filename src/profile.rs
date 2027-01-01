@@ -174,6 +174,24 @@ pub fn room_picture(path: &Path, banner: bool) -> Result<String> {
     anyhow::ensure!(data.len() <= LIMIT, "Photo too detailed");
     Ok(BASE64_STANDARD.encode(data))
 }
+/// A picture or GIF as an emoji: small and square, with its see-through parts.
+pub fn emoji(path: &Path) -> Result<Vec<u8>> {
+    for n in [96, 72, 48] {
+        match film(path, (n, n), true, true)? {
+            Some(data) if data.len() <= 512 << 10 => return Ok(data),
+            Some(_) => {}
+            None => break,
+        }
+    }
+    let image = crate::attachment::load_still(path)?;
+    let image = image::DynamicImage::from(image).resize(96, 96, FilterType::Lanczos3);
+    let mut square = image::RgbaImage::new(96, 96);
+    let (x, y) = ((96 - image.width()) / 2, (96 - image.height()) / 2);
+    image::imageops::overlay(&mut square, &image.to_rgba8(), x.into(), y.into());
+    let mut data = Cursor::new(Vec::new());
+    square.write_to(&mut data, image::ImageFormat::Png)?;
+    Ok(data.into_inner())
+}
 #[test]
 fn room_pictures_are_sharp_and_small() {
     let dir = tempfile::tempdir().unwrap();
@@ -183,6 +201,10 @@ fn room_pictures_are_sharp_and_small() {
     })
     .save(&path)
     .unwrap();
+    let small = image::load_from_memory(&emoji(&path).unwrap()).unwrap();
+    assert_eq!((small.width(), small.height()), (96, 96));
+    assert_eq!(small.to_rgba8().get_pixel(50, 2)[3], 0);
+    assert_eq!(small.to_rgba8().get_pixel(80, 48)[3], 255);
     for (banner, size, kind) in [
         (false, (256, 256), image::ImageFormat::Png),
         (true, (960, 400), image::ImageFormat::Jpeg),

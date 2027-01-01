@@ -34,8 +34,10 @@ fn check(bytes: &[u8]) -> Option<ImageFormat> {
     }
     Some(format)
 }
-fn load(path: Option<PathBuf>) -> Option<Artwork> {
-    let bytes = std::fs::read(path?).ok()?;
+pub(super) fn load(path: Option<PathBuf>) -> Option<Artwork> {
+    art(std::fs::read(path?).ok()?)
+}
+pub(super) fn art(bytes: Vec<u8>) -> Option<Artwork> {
     let format = check(&bytes)?;
     Some(Artwork::new(Arc::new(Image::from_bytes(format, bytes))))
 }

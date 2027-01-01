@@ -11,6 +11,7 @@ pub(super) enum Items {
     Channel(String),
     /// The empty space of a vault.
     Folder,
+    Emojis,
     /// How the running share looks.
     Quality,
     Audio(Vec<Endpoint>, Vec<Endpoint>),
@@ -251,7 +252,13 @@ impl Room {
                 ));
         }
         if level > 0 {
-            card = card.child(Self::rule());
+            card = card
+                .child(
+                    self.menu_line("menu-emojis", "smile", "Emojis", INK, cx, |v, w, cx| {
+                        v.show(Panel::Emojis, w, cx)
+                    }),
+                )
+                .child(Self::rule());
         }
         card.child(self.menu_line(
             "menu-leave",
@@ -314,7 +321,7 @@ impl Room {
     }
     pub(super) fn dropdown(&self, menu: &Menu, w: &Window, cx: &mut Cx) -> Stateful<Div> {
         let width = match menu.items {
-            Some(Items::Audio(..) | Items::Quality) | None => 365.,
+            Some(Items::Audio(..) | Items::Quality | Items::Emojis) | None => 365.,
             Some(Items::Person(_)) => 290.,
             _ => 256.,
         };
@@ -367,15 +374,14 @@ impl Room {
             Some(Items::Quality) => card
                 .child(section("screen", "Sharing quality"))
                 .child(self.quality_choices(cx))
-                .child(
-                    text("Changes right away for everyone who watches.", 12., GRAY).px_2(),
-                ),
+                .child(text("Changes right away for everyone who watches.", 12., GRAY).px_2()),
             Some(Items::Room) => self.room_menu(card.p_2().gap_0(), cx),
             Some(Items::Tab(i)) => self.tab_menu(*i, card.p_2().gap_0(), cx),
             Some(Items::Message(seq)) => self.message_menu(*seq, card.p_2().gap_0(), cx),
             Some(Items::File(id)) => self.file_menu(id, card.p_2().gap_0(), cx),
             Some(Items::Person(id)) => self.person_menu(*id, card.p_2().gap_0(), cx),
             Some(Items::Channel(id)) => self.channel_menu(id, card.p_2().gap_0(), cx),
+            Some(Items::Emojis) => self.emoji_picker(card, cx),
             Some(Items::Folder) => self.folder_menu(card.p_2().gap_0(), cx),
         };
         div()

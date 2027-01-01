@@ -43,7 +43,7 @@ fun roomLook(o: JSONObject): RoomLook? {
     return RoomLook(file("icon"), file("banner"))
 }
 
-private fun readPicture(f: File): Drawable? = runCatching {
+fun readPicture(f: File): Drawable? = runCatching {
     val size = f.length()
     require(size in 1L..FILM.toLong() && f.canonicalFile == File(f.parentFile?.canonicalFile, f.name))
     val bytes = ByteArray(size.toInt())
@@ -89,7 +89,7 @@ fun RoomPicture(id: String, banner: Boolean, modifier: Modifier) {
 
 /** Ready to send: base64, or a file for a GIF that is too large for one message. */
 private fun picture(app: Context, uri: Uri, kind: String): String {
-    val width = when (kind) { "banner" -> 960; "icon" -> 256; "cover" -> 384; else -> 128 }
+    val width = when (kind) { "banner" -> 960; "icon" -> 256; "cover" -> 384; "emoji" -> 96; else -> 128 }
     val height = when (kind) { "banner" -> 400; "cover" -> 128; else -> width }
     val limit = if (kind == "avatar" || kind == "cover") 29_000 else LIMIT
     var film: ByteArray? = null
@@ -103,20 +103,28 @@ private fun picture(app: Context, uri: Uri, kind: String): String {
             bytes.write(chunk, 0, count)
         }
         bytes.toByteArray().let {
-            if (kind == "banner" || kind == "icon") film = it.takeIf(::moves)
+            if (kind == "banner" || kind == "icon" || kind == "emoji") film = it.takeIf(::moves)
             ImageDecoder.createSource(ByteBuffer.wrap(it))
         }
     }
+    film?.let { require(kind != "emoji" || it.size <= LIMIT) { "Use a GIF under 512 KB for an emoji." } }
     film?.let { return File(app.cacheDir, "look-$kind.part").apply { writeBytes(it) }.path }
     val source = ImageDecoder.decodeBitmap(input) { decoder, info, _ ->
         val w = info.size.width
         val h = info.size.height
         require(w in 1..16384 && h in 1..16384 && w.toLong() * h <= 64_000_000)
-        val scale = minOf(1f, 2048f / maxOf(w, h), maxOf(width.toFloat() / w, height.toFloat() / h))
+        val scale = minOf(1f, 2048f / maxOf(w, h), if (kind == "emoji") minOf(width.toFloat() / w, height.toFloat() / h) else maxOf(width.toFloat() / w, height.toFloat() / h))
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         decoder.setTargetSize(maxOf(1, (w * scale).toInt()), maxOf(1, (h * scale).toInt()))
     }
     val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    if (kind == "emoji") {
+        // The whole picture, with see-through space around it.
+        Canvas(output).drawBitmap(source, (width - source.width) / 2f, (height - source.height) / 2f, Paint(Paint.FILTER_BITMAP_FLAG))
+        source.recycle()
+        val png = ByteArrayOutputStream().also { output.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return Base64.encodeToString(png.toByteArray(), Base64.NO_WRAP)
+    }
     val x = maxOf(0, (source.width - source.height * width / height) / 2)
     val y = maxOf(0, (source.height - source.width * height / width) / 2)
     val crop = Rect(x, y, source.width - x, source.height - y)
@@ -167,5 +175,25 @@ fun rememberPicture(room: String?): (String) -> Unit {
         } catch (_: android.content.ActivityNotFoundException) {
             Sandio.notice = "No picture picker is available on this phone."
         }
+    }
+}
+
+/** Gives the picture, ready to send, and a name for it. */
+@Composable
+fun rememberEmoji(done: (String, String) -> Unit): () -> Unit {
+    val next by rememberUpdatedState(done)
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) Sandio.work.execute {
+            val data = runCatching { picture(Sandio.app, uri, "emoji") }
+            val name = runCatching { Shared.nameOf(Sandio.app, uri).first.substringBeforeLast('.') }.getOrDefault("")
+            Sandio.main.post {
+                data.onSuccess { next(it, if (name.all(Char::isDigit)) "" else Emoji.tidy(name)) }
+                    .onFailure { Sandio.notice = it.message?.takeIf { m -> m.startsWith("Use a GIF") } ?: "Couldn’t open that picture. Try another one." }
+            }
+        }
+    }
+    return {
+        try { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+        catch (_: android.content.ActivityNotFoundException) { Sandio.notice = "No picture picker is available on this phone." }
     }
 }
