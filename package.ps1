@@ -93,7 +93,7 @@ Copy-Item -LiteralPath 'assets/lake.svg','assets/icon.rc','assets/sandio.ico' -D
 Copy-Item -LiteralPath 'src','tests','docs' -Destination "$stage/source" -Recurse -Force
 New-Item -ItemType Directory -Force -Path "$stage/source/peer" | Out-Null
 Copy-Item -LiteralPath 'peer/index.js','peer/package.json','peer/package-lock.json','peer/lib','peer/test','peer/licenses.js','peer/NATIVE-LICENSES.txt' -Destination "$stage/source/peer" -Recurse -Force
-Copy-Item -LiteralPath 'Cargo.toml','Cargo.lock','build.rs','README.md','package.ps1','START HERE.txt','THIRD-PARTY.md','LICENSE','GPUI-LICENSE.txt' -Destination "$stage/source" -Force
+Copy-Item -LiteralPath 'Cargo.toml','Cargo.lock','build.rs','README.md','CHANGELOG.md','package.ps1','START HERE.txt','THIRD-PARTY.md','LICENSE','GPUI-LICENSE.txt' -Destination "$stage/source" -Force
 $cache = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$HOME/.cargo" }
 $tree = cargo tree --locked --offline --target x86_64-pc-windows-msvc --prefix none --edges normal -f '{p} | {l}'
 if ($LASTEXITCODE -ne 0) { throw 'Could not list dependencies' }
