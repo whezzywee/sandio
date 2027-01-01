@@ -30,10 +30,14 @@ class Background : Service() {
             return START_NOT_STICKY
         }
         val voice = Sandio.voice != null
+        if (intent?.action == ALONE) { Share.stop(); return START_STICKY }
+        val share = Share.wanted
         val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
-            if (voice && Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+            (if (voice && Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
+            if (share) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
         try {
-            startForeground(Notices.STATUS, Notices.status(this, voice), type)
+            startForeground(Notices.STATUS, Notices.status(this, voice, share), type)
+            if (share) Share.begin(this)
         } catch (_: Exception) {
             // Android can refuse this while the app is in the background.
             stopSelf()
@@ -48,10 +52,11 @@ class Background : Service() {
 
     companion object {
         const val STOP = "stop"
+        const val ALONE = "alone"
         private var state: String? = null
 
         fun update(app: Context, on: Boolean) {
-            val next = if (on) "on ${Sandio.voice}" else null
+            val next = if (on) "on ${Sandio.voice} ${Share.wanted}" else null
             if (next == state) return
             val intent = Intent(app, Background::class.java)
             try {
@@ -91,12 +96,16 @@ object Notices {
             // The lock screen says that something arrived, not what.
             .setVisibility(Notification.VISIBILITY_PRIVATE)
 
-    fun status(app: Context, voice: Boolean): Notification {
+    fun status(app: Context, voice: Boolean, share: Boolean): Notification {
+        val alone = PendingIntent.getService(
+            app, 2, Intent(app, Background::class.java).setAction(Background.ALONE), PendingIntent.FLAG_IMMUTABLE
+        )
         val stop = PendingIntent.getService(
             app, 1, Intent(app, Background::class.java).setAction(Background.STOP), PendingIntent.FLAG_IMMUTABLE
         )
-        return build(app, "status", if (voice) "In a voice channel" else "Sandio is connected", "Tap to open")
+        return build(app, "status", if (share) "Sharing your screen" else if (voice) "In a voice channel" else "Sandio is connected", "Tap to open")
             .setOngoing(true).setAutoCancel(false)
+            .apply { if (share) addAction(Notification.Action.Builder(null, "Stop sharing", alone).build()) }
             .addAction(Notification.Action.Builder(null, if (voice) "Leave and disconnect" else "Disconnect", stop).build()).build()
     }
 

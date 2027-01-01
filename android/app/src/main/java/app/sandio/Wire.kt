@@ -200,6 +200,8 @@ sealed interface Control {
     data class Voice(val channel: String?, val muted: Boolean) : Control
     data class Live(val on: Boolean) : Control
     data class Watch(val on: Boolean) : Control
+    /** That viewer can't show video. */
+    data object Unseen : Control
     data class Paused(val on: Boolean) : Control
     data class Access(val serial: String?) : Control
     data class Offer(val id: String, val name: String, val size: Long) : Control
@@ -210,7 +212,7 @@ sealed interface Control {
     data object Other : Control
 
     companion object {
-        private val KNOWN = setOf("Report", "Ping", "ProbeAck", "Profile", "Input", "PreferJpeg")
+        private val KNOWN = setOf("Report", "Ping", "ProbeAck", "Profile", "Input")
 
         private fun JSONArray.number(i: Int): ULong = requireNotNull(get(i).toString().toULongOrNull())
         private fun JSONArray.text(i: Int): String = get(i) as String
@@ -222,6 +224,7 @@ sealed interface Control {
         fun read(packet: ByteArray): Control {
             val text = String(packet, 1, packet.size - 1, Charsets.UTF_8).trim()
             if (text.startsWith('"')) {
+                if (text == "\"PreferJpeg\"") return Unseen
                 require(text.trim('"') in KNOWN)
                 return Other
             }

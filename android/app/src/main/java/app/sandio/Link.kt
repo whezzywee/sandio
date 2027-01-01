@@ -54,6 +54,8 @@ class Link private constructor(
         private set
     @Volatile private var loudAt = 0L
     private var speaking = false
+    /** Set while this person watches the phone's screen. */
+    @Volatile var slot: Slot? = null
 
     // Only used by this link's own thread.
     private val reads = LinkedHashMap<ULong, Pair<CompletableFuture<ByteArray>, Long>>()
@@ -78,7 +80,7 @@ class Link private constructor(
                 credit += n
                 drained.signalAll()
                 n > 0 && credit <= WINDOW
-            }
+            }.also { if (slot != null) wake() }
             else -> false
         }
         if (!ok) close()
@@ -116,6 +118,10 @@ class Link private constructor(
     /** Runs on this link's thread, in order with what it receives. */
     fun post(job: Link.() -> Unit) { if (!closed) inbox.offer(Job(job)) }
     fun tell(packet: ByteArray) = post { send(packet) }
+
+    /** There may be room for the next piece of a picture. */
+    fun wake() { if (!closed && inbox.isEmpty()) inbox.offer(Job {}) }
+    fun calm() = inbox.size < 6
 
     private class Job(val run: Link.() -> Unit)
 
@@ -201,7 +207,7 @@ class Link private constructor(
         val hello = JSONObject().put("v", VERSION).put("instance", SecureRandom().nextLong() ushr 1)
             .put("media_v3", true).put("media_v4", true).put("video_feedback", true).put("extras", true)
             .put("release", JSONObject.NULL).put("name", Sandio.name).put("room", Sandio.roomName(room))
-            .put("voice", Voice.channel.takeIf { room == Voice.room } ?: JSONObject.NULL).put("muted", Voice.silent).put("live", JSONObject.NULL)
+            .put("voice", Voice.channel.takeIf { room == Voice.room } ?: JSONObject.NULL).put("muted", Voice.silent).put("live", Share.label?.takeIf { room == Sandio.live } ?: JSONObject.NULL)
         send(Control.packet("Hello", hello))
         val first = checkNotNull(packet(6000))
         val h = Control.read(first.also { check(it[0].toInt() == 0) }) as Control.Hello
@@ -223,8 +229,12 @@ class Link private constructor(
             val up = upload
             val ready = up != null && !up.finished && up.acked >= 0 &&
                 up.sent - up.acked < if (Voice.channel != null || Screen.watching != null) 16384 else 8 * BLOCK
-            val data = packet(if (ready) 0 else 150)
-            if (data != null) handle(data) else if (ready) sendBlock(up!!)
+            // Sound and answers go between the pieces of a picture.
+            val picture = slot
+            val piece = picture?.size() ?: 0
+            val go = piece > 0 && lock.withLock { credit >= piece }
+            val data = packet(if (ready || go) 0 else 150)
+            if (data != null) handle(data) else if (go) picture?.next()?.let(::send) else if (ready) sendBlock(up!!)
         }
     }
 
@@ -277,7 +287,8 @@ class Link private constructor(
                 val seq = ByteBuffer.wrap(data, 1, 8).order(ByteOrder.LITTLE_ENDIAN).long.toULong()
                 reads.remove(seq)?.first?.complete(data.copyOfRange(9, data.size))
             }
-            5, 8, 9, 10, 11 -> {}
+            9 -> slot?.received()
+            5, 8, 10, 11 -> {}
             else -> error("Unknown packet")
         }
     }
@@ -314,7 +325,12 @@ class Link private constructor(
                 Sandio.voiceOf(peer, c.channel, c.muted)
             }
             is Control.Live -> Sandio.live(this, c.on)
-            is Control.Watch -> if (c.on) send(Control.packet("Live", null))
+            is Control.Watch -> if (!Share.watch(this, c.on) && c.on) send(Control.packet("Live", null))
+            is Control.Unseen -> if (slot != null) {
+                Share.watch(this, false)
+                send(Control.packet("Live", null))
+                Sandio.note("One device can’t show your screen, because it has no video decoder.")
+            }
             is Control.Access -> if (Screen.watching === this) Screen.allow(c.serial)
             is Control.Paused -> if (Screen.watching === this) Screen.pause(c.on)
             is Control.Offer ->

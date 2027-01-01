@@ -46,6 +46,54 @@ fun rememberVoice(): (() -> Unit) -> Unit {
     }
 }
 
+/** Android asks what to share every time. */
+@Composable
+fun rememberShare(): () -> Unit {
+    val app = LocalContext.current
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { Share.start(it.resultCode, it.data) }
+    return {
+        try { ask.launch(Share.manager(app).createScreenCaptureIntent()) }
+        catch (_: android.content.ActivityNotFoundException) { Sandio.notice = "This phone can’t share its screen." }
+    }
+}
+
+/** While the phone's screen is shared. */
+@Composable
+private fun Shared(room: Room) {
+    var open by remember { mutableStateOf(false) }
+    AnimatedVisibility(Share.wanted, enter = expandVertically(spring(0.8f, 400f)) + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+        Row(
+            Modifier.fillMaxWidth().padding(12.dp, 4.dp).clip(RoundedCornerShape(22.dp)).background(Panel).border(1.dp, Accent.copy(alpha = 0.35f), RoundedCornerShape(22.dp))
+                .clickable(onClickLabel = "Sharing options") { open = true }.padding(14.dp, 8.dp, 8.dp, 8.dp),
+            Arrangement.spacedBy(12.dp), Alignment.CenterVertically
+        ) {
+            if (Share.starting) Spin(20.dp) else Sym("screen", 22.dp, Accent)
+            Column(Modifier.weight(1f)) {
+                Title(if (Share.starting) "Starting…" else if (Share.paused) "Sharing is paused" else "You’re sharing your screen", 15.sp, lines = 1)
+                val who = Share.viewers.map { if (Sandio.isMine(it)) "your PC" else room.person(it)?.name ?: who(it) }.distinct()
+                Label(if (who.isEmpty()) "Nobody is watching yet" else "Watched by " + who.joinToString(", "), 13.sp, lines = 1)
+            }
+            Tap(if (Share.paused) "play" else "pause", if (Share.paused) "Continue sharing" else "Pause sharing", fill = Raised, size = 44.dp) { Share.pause(!Share.paused) }
+            Tap("gear", "Sharing options", fill = Raised, size = 44.dp) { open = true }
+        }
+    }
+    if (open && Share.on) Menu({ open = false }) {
+        Title("Sharing your screen", 22.sp)
+        Share.stats?.let { (size, fps, mbps) -> Label("Now ${size.first} × ${size.second}, $fps pictures a second, ${"%.1f".format(mbps)} Mbps for each person", 14.sp) }
+        Title("Sharpness", 15.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (n in Clarity.SIZES) Push("${n}p", Modifier.weight(1f), color = if (Share.clarity.lines == n) Accent else Raised) { Share.choose(Share.clarity.copy(lines = n)) }
+        }
+        Title("Motion", 15.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (n in listOf(30, 60)) Push(if (n == 30) "Normal" else "Smooth", Modifier.weight(1f), color = if (Share.clarity.fps == n) Accent else Raised) { Share.choose(Share.clarity.copy(fps = n)) }
+        }
+        Label("Sandio lowers this by itself when a connection is slow. Sharing uses a lot of mobile data.", 13.sp)
+        Push(if (Share.sound) "Don’t share the phone’s sound" else "Share the phone’s sound", Modifier.fillMaxWidth(), if (Share.sound) "voice" else "mute") { Share.hear(!Share.sound) }
+        Push("Stop sharing", Modifier.fillMaxWidth(), "close", Red) { Share.stop() }
+    }
+}
+
 private fun inside(id: String) = Sandio.peers.values.filter { it.voice == id }
 
 /** A voice channel in the list: who is in it, and one tap to join. */
@@ -93,7 +141,7 @@ fun VoiceBar(room: Room?, open: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 val place = if (Sandio.apart) "Return to ${room?.name ?: "call"}"
                     else room?.channels?.firstOrNull { it.id == id }?.name ?: "Voice"
-                Title(place, 14.sp, lines = 1)
+                Title(if (Share.on) "$place · sharing your screen" else place, 14.sp, lines = 1)
                 val speaking = others.filter { it.speaking }.map { who(it.key) } + if (Sandio.talking) listOf("You") else emptyList()
                 Label(
                     if (Sandio.ringing.isNotEmpty()) "Ringing " + Sandio.ringing.map { who(it.peer) }.distinct().joinToString(", ") + "…"
@@ -160,6 +208,8 @@ fun Stage(room: Room, close: () -> Unit, ring: () -> Unit, chat: () -> Unit, sho
             Label("Friends see that you’re here and can join any time.", 14.sp, modifier = Modifier.padding(20.dp, 4.dp))
             if (room.members.any { it.key != room.me && Sandio.callable(it).isNotEmpty() }) Push("Ring everyone", Modifier.padding(6.dp), "phone", onClick = ring)
         }
+        Shared(room)
+        val share = rememberShare()
         Row(
             Modifier.padding(12.dp, 10.dp).background(Panel, RoundedCornerShape(32.dp)).border(1.dp, Line, RoundedCornerShape(32.dp)).padding(12.dp, 14.dp, 12.dp, 10.dp),
             Arrangement.spacedBy(4.dp)
@@ -169,6 +219,7 @@ fun Stage(room: Room, close: () -> Unit, ring: () -> Unit, chat: () -> Unit, sho
             Knob(if (off) "mute" else "mic", if (off) "Unmute" else "Mute", if (off) Muted else Raised) { touch.performHapticFeedback(HapticFeedbackType.LongPress); Sandio.mute() }
             Knob(if (Voice.deaf) "deaf" else "headphones", if (Voice.deaf) "Listen" else "Deafen", if (Voice.deaf) Muted else Raised) { Sandio.deafen() }
             Knob(if (Voice.speaker) "voice" else "phone", if (Voice.speaker) "Speaker" else "Earpiece", if (Voice.speaker) Accent else Raised) { Voice.loud(!Voice.speaker) }
+            Knob("screen", if (Share.wanted) "Stop" else "Share", if (Share.wanted) Accent else Raised) { if (Share.wanted) Share.stop() else share() }
             Knob("hangup", "Leave", Red) { touch.performHapticFeedback(HapticFeedbackType.LongPress); Sandio.leaveVoice(null) }
         }
     }

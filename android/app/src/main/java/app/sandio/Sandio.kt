@@ -574,7 +574,7 @@ object Sandio {
         if (reading) read()
     }
 
-    private val busy get() = voice != null || transfers.isNotEmpty() || Screen.watching != null
+    private val busy get() = voice != null || transfers.isNotEmpty() || Screen.watching != null || Share.wanted
 
     private fun view(id: String?) {
         here = emptySet()
@@ -734,6 +734,7 @@ object Sandio {
     fun unregister(link: Link) {
         links.remove(link.peer, link)
         Voice.remove(link.peer)
+        Share.gone(link)
         main.post {
             if (links.containsKey(link.peer)) return@post
             peers.remove(link.peer)
@@ -899,6 +900,7 @@ object Sandio {
         voice = null
         talking = false
         quiet()
+        Share.stop()
         Voice.leave()
         announce()
         attach()
