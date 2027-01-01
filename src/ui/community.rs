@@ -166,6 +166,12 @@ impl Room {
                 self.save(cx)
             }
             Event::Rooms(rooms) => self.follow_rooms(rooms, w, cx),
+            Event::Profile(p) => {
+                // The newest change wins. This PC may have a newer one by now.
+                if p.changed > self.config.profile.changed {
+                    self.adopt(p, cx)
+                }
+            }
             Event::Unlinked => self.signed_out(cx),
             Event::Online(tag, keys) => {
                 if self.apart() && self.tag() == Some(tag) {

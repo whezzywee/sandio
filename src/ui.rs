@@ -617,10 +617,7 @@ impl Room {
                             && peer_id(&self.mesh.person()) == Some(id)
                             && p != Profile::default())
                 {
-                    self.mine = Look::load(&p, &self.faces, &self.themes);
-                    self.mesh.set_profile(p.clone());
-                    self.config.profile = p;
-                    self.save(cx);
+                    self.adopt(p, cx)
                 }
             }
             Event::Joined(m) => {
@@ -859,6 +856,13 @@ impl Room {
                 }
             }
         }
+    }
+    /// The same person looks the same on all their devices.
+    fn adopt(&mut self, p: Profile, cx: &mut Cx) {
+        self.mine = Look::load(&p, &self.faces, &self.themes);
+        self.mesh.set_profile(p.clone());
+        self.config.profile = p;
+        self.save(cx);
     }
     fn show(&mut self, p: Panel, w: &mut Window, cx: &mut Cx) {
         self.stop_linking();

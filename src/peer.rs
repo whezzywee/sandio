@@ -157,6 +157,8 @@ pub enum Event {
     Owner(String),
     /// The rooms of that device.
     Rooms(Vec<Room>),
+    /// Another device of this person has a newer picture or banner.
+    Profile(crate::profile::Profile),
     /// It was signed out there, or here.
     Unlinked,
     /// Who has another room open while a call holds the live connections.
@@ -262,6 +264,7 @@ pub struct Pairing {
 
 #[derive(Default)]
 struct Settings {
+    profile: Option<Value>,
     rooms: HashMap<Tag, Room>,
     creating: HashSet<Tag>,
     communities: HashMap<Tag, Community>,
@@ -328,6 +331,16 @@ impl Client {
             if let Some(session) = &s.session {
                 session.command(json!({"c":"name","name":name}))?;
             }
+        }
+        Ok(())
+    }
+    /// For this person's other devices. The engine reads the file when one asks for it.
+    pub fn profile(&self, file: &std::path::Path, changed: u64) -> Result<()> {
+        let command = json!({"c":"profile.set","file":file,"changed":changed});
+        let mut s = self.state.lock().unwrap();
+        s.profile = Some(command.clone());
+        if let Some(session) = &s.session {
+            session.command(command)?;
         }
         Ok(())
     }
@@ -995,6 +1008,19 @@ impl Registry<'_> {
                 }
                 Event::Unlinked
             }
+            Some("profile") => {
+                let file = PathBuf::from(v["file"].as_str().context("Missing profile")?);
+                let data = std::fs::read(&file);
+                let _ = std::fs::remove_file(&file);
+                let Ok(mut p) = serde_json::from_slice::<crate::profile::Profile>(&data?) else {
+                    return Ok(());
+                };
+                if !p.valid() {
+                    return Ok(());
+                }
+                p.changed = p.changed.max(v["changed"].as_u64().unwrap_or(1));
+                Event::Profile(p)
+            }
             Some("online") => {
                 let Some(room) = v["room"].as_str() else {
                     return Ok(());
@@ -1385,6 +1411,9 @@ fn run(mesh: &Arc<Mesh>, port: u16) -> Result<()> {
                 .filter(|_| s.lan)
             {
                 session.command(json!({"c":"dial","addr":addr}))?;
+            }
+            if let Some(profile) = &s.profile {
+                session.command(profile.clone())?;
             }
             s.session = Some(session.clone());
         }

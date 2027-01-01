@@ -3,6 +3,7 @@ const c = require('compact-encoding')
 const { hex, bytes, name, key, secret, person } = require('./rules')
 const { signDevice } = require('./rooms')
 const { hash, Proof } = require('./proof')
+const Face = require('./face')
 
 // Names in Net.rooms. Room ids are 16 hexadecimal characters, so these never collide.
 const HOME = 'devices'
@@ -37,6 +38,7 @@ class Devices {
     this.owner = owner && { key: owner.key, topic: owner.topic }
     this.open = new Map()
     this.pairing = null
+    this.face = new Face(this)
     this.update()
   }
 
@@ -62,6 +64,7 @@ class Devices {
           if (!conn.destroying && this.peers.includes(peer)) new Session(this, conn, mux, peer)
         }
         pair(mux, { protocol, id: bytes(this.topic) }, start)
+        this.face.attach(conn, mux, peer)
       }
     })
   }

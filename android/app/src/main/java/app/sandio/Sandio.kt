@@ -422,6 +422,15 @@ object Sandio {
                 failures = 0
                 since = SystemClock.elapsedRealtime()
                 if (apart) view(active)
+                shareProfile()
+            }
+            "profile" -> {
+                val file = File(o.getString("file"))
+                val theirs = runCatching { JSONObject(file.readText()) }.getOrNull()
+                file.delete()
+                // The newest change wins. This phone may have a newer one by now.
+                if (theirs != null && (profile == null || o.optLong("changed") > changed(profile)))
+                    adopt(theirs.put("changed", maxOf(theirs.optLong("changed"), o.optLong("changed"))).toString().toByteArray(), null)
             }
             "devices" -> if (primary) {
                 store.devices = o.getJSONArray("devices")
@@ -862,9 +871,14 @@ object Sandio {
             profile = data
             look(null, data)
             links.values.filter { it.peer != from }.forEach { it.post { sendProfile() } }
+            shareProfile()
         } catch (_: Exception) {
             note("Couldn’t save your picture.")
         }
+    }
+    /** For this person's other devices, whatever room they have open. */
+    private fun shareProfile() {
+        if (connected && profile != null) command(cmd("profile.set").put("file", File(app.noBackupFilesDir, "profile").path).put("changed", changed(profile))) { _, _ -> }
     }
     private fun changed(data: ByteArray?) = data?.let { runCatching { JSONObject(String(it)).optLong("changed") }.getOrNull() } ?: 0L
 

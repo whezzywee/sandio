@@ -206,8 +206,8 @@ impl Room {
         col()
             .gap_4()
             .child(facts)
-            .child(entry(&b.password, w, cx).py(px(9.)))
-            .when(!restore, |d| d.child(entry(&b.again, w, cx).py(px(9.))))
+            .child(entry(&b.password, w, cx))
+            .when(!restore, |d| d.child(entry(&b.again, w, cx)))
             .when_some(hint, |d, s| d.child(text(s, 13., GRAY)))
             .when_some(b.problem.clone(), |d, s| d.child(text(s, 14., 0xff9a9a)))
             .child(if b.busy {

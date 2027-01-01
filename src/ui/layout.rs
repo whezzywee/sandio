@@ -838,7 +838,15 @@ impl Room {
                     .p_4()
                     .gap_2()
                     .child(icon("lock", 16., GRAY))
-                    .child(text("Only moderators and up can write here.", 14., GRAY)),
+                    .child(text(
+                        match self.community().and_then(|r| r.writes.as_deref()) {
+                            Some("waiting") => "You can’t write in this room yet.",
+                            Some(_) => "You can’t write here with this old copy.",
+                            None => "Only moderators and up can write here.",
+                        },
+                        14.,
+                        GRAY,
+                    )),
             );
         }
         let ready = !self.composer.read(cx).content.trim().is_empty() || self.attachment.is_some();

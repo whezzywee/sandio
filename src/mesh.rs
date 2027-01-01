@@ -348,6 +348,14 @@ impl Mesh {
         if !p.valid() {
             return;
         }
+        let file = self.dir.join("profile.own");
+        let saved = serde_json::to_vec(&p)
+            .map_err(anyhow::Error::from)
+            .and_then(|data| crate::trust::write(&file, &data, false))
+            .and_then(|_| self.engine.profile(&file, p.changed));
+        if saved.is_err() {
+            self.note("Couldn’t pass your picture on to your other devices.")
+        }
         *self.profile.lock().unwrap() = p.clone();
         self.broadcast(|| Command::Profile(p.clone()));
     }

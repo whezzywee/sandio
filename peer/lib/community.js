@@ -403,6 +403,7 @@ class Community {
   async command(cmd) {
     const { c, room } = cmd
     if (c.startsWith('device.')) return this.devices.command(cmd)
+    if (c === 'profile.set') return this.devices.face.set(cmd)
     if (c === 'backup.create') {
       if (this.devices.owner) throw new Error('Make the backup on your main device')
       if (this.saving) throw new Error('A backup is already being made')
