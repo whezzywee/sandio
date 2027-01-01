@@ -429,9 +429,7 @@ impl Room {
             return col();
         };
         let Some(look) = self.look(Some(id)) else {
-            return col()
-                .child(title(self.who(id), 20.))
-                .child(self.voice_level(id, cx));
+            return col().child(title(self.who(id), 20.));
         };
         let page = self.profile_page(
             look,
@@ -442,7 +440,6 @@ impl Room {
         col()
             .gap_2()
             .child(page)
-            .child(self.voice_level(id, cx))
             .child(
                 row()
                     .gap_3()
@@ -482,48 +479,6 @@ impl Room {
                         },
                     ),
             )
-    }
-    pub(super) fn voice_level(&self, id: PeerId, cx: &mut Cx) -> Div {
-        let level = self.config.spatial.volume(id);
-        let mut bar = row()
-            .gap_1()
-            .py_2()
-            .child(icon(if level == 0 { "silent" } else { "voice" }, 18., SAND))
-            .child(text(format!("Voice   {level}%"), 14., INK).flex_1());
-        for (i, (label, value)) in [
-            (
-                if level == 0 { "Restore" } else { "Mute" },
-                if level == 0 { 100 } else { 0 },
-            ),
-            ("−", level.saturating_sub(10)),
-            ("+", (level + 10).min(200)),
-            ("Reset", 100),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            bar = bar.child(
-                button(
-                    ("volume", i),
-                    "",
-                    label,
-                    if level == 0 && i == 0 { ACCENT } else { RAISED },
-                    cx,
-                    move |v, _, cx| {
-                        if value == 100 {
-                            v.config.spatial.volumes.remove(&id);
-                        } else {
-                            v.config.spatial.volumes.insert(id, value);
-                        }
-                        v.sync_positions();
-                        v.save(cx)
-                    },
-                )
-                .px_2()
-                .min_w(px(32.)),
-            );
-        }
-        bar
     }
     /// Everything larger or smaller, for screens where it comes out tiny.
     fn size_setting(&self, cx: &mut Cx) -> Div {

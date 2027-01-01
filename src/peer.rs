@@ -225,6 +225,8 @@ impl Item {
 pub struct Crumb {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub author: String,
 }
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Page {

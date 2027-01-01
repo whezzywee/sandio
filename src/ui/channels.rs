@@ -120,7 +120,7 @@ impl Room {
                         .is_some_and(|f| f.unread)
                 });
                 let id = c.id.clone();
-                let edit = c.clone();
+                let (more, menu) = (c.id.clone(), c.id.clone());
                 let color = if here || unread { INK } else { GRAY };
                 let line = row()
                     .id(("channel", i))
@@ -176,50 +176,47 @@ impl Room {
                             .truncate(),
                     )
                     .when(c.locked, |d| d.child(icon("lock", 13., GRAY)))
-                    .when(admin, |d| {
-                        d.child(
-                            round(
-                                ("edit-channel", i),
-                                "gear",
-                                "Edit channel",
-                                24.,
-                                (PANEL, GRAY),
-                                cx,
-                                move |v, w, cx| {
-                                    v.field = input::new(cx, "Channel name", &edit.name);
-                                    v.channel_form = Form {
-                                        id: Some(edit.id.clone()),
-                                        kind: Kind::of(&edit.kind),
-                                        locked: edit.locked,
-                                    };
-                                    v.show(Panel::Channel, w, cx);
-                                },
-                            )
+                    .child(
+                        div()
+                            .id(("channel-more", i))
+                            .flex_none()
+                            .p(px(4.))
+                            .rounded(px(8.))
                             .invisible()
-                            .group_hover("channel", |s| s.visible()),
-                        )
-                    })
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        // The row's gear opens the editor. Don't also open the channel.
-                        if v.modal.is_some() {
+                            .group_hover("channel", |s| s.visible())
+                            .hover(|s| s.bg(rgb(RAISED)))
+                            .child(icon("more", 16., GRAY))
+                            .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
+                                cx.stop_propagation();
+                                v.open_items(
+                                    menus::Items::Channel(more.clone()),
+                                    e.position(),
+                                    w,
+                                    cx,
+                                )
+                            })),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener({
+                            let id = menu.clone();
+                            move |v, e: &MouseDownEvent, w, cx| {
+                                v.open_items(menus::Items::Channel(id.clone()), e.position, w, cx)
+                            }
+                        }),
+                    )
+                    .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
+                        // The first click opens a channel. The next one shows what it can do.
+                        if here && (!voice || v.on_stage()) {
+                            v.open_items(
+                                menus::Items::Channel(menu.clone()),
+                                e.position(),
+                                w,
+                                cx,
+                            );
                             return;
                         }
-                        if !voice {
-                            if v.on_stage() {
-                                v.chat(w, cx);
-                            }
-                            if kind == Kind::Vault {
-                                v.open_vault(id.clone(), w, cx)
-                            } else {
-                                v.select_text(Some(id.clone()), w, cx)
-                            }
-                        } else if v.joined && !v.apart() && v.voice.as_ref() == Some(&id) {
-                            v.collapsed = false;
-                            v.neutral.focus(w, cx);
-                        } else {
-                            v.join_voice(id.clone(), w, cx);
-                        }
-                        cx.notify()
+                        v.open_channel(id.clone(), w, cx)
                     }));
                 list = list.child(line);
                 if voice {
@@ -228,6 +225,146 @@ impl Room {
             }
         }
         list
+    }
+    pub(super) fn open_channel(&mut self, id: String, w: &mut Window, cx: &mut Cx) {
+        let kind = self
+            .open()
+            .and_then(|r| r.channels.iter().find(|c| c.id == id))
+            .map(|c| Kind::of(&c.kind));
+        match kind {
+            Some(Kind::Voice) => {
+                if self.joined && !self.apart() && self.voice.as_ref() == Some(&id) {
+                    self.collapsed = false;
+                    self.neutral.focus(w, cx);
+                } else {
+                    self.join_voice(id, w, cx);
+                }
+            }
+            Some(kind) => {
+                if self.on_stage() {
+                    self.chat(w, cx);
+                }
+                if kind == Kind::Vault {
+                    self.open_vault(id, w, cx)
+                } else {
+                    self.select_text(Some(id), w, cx)
+                }
+            }
+            None => {}
+        }
+        cx.notify()
+    }
+    pub(super) fn channel_menu(&self, id: &str, mut card: Div, cx: &mut Cx) -> Div {
+        let Some(c) = self
+            .open()
+            .and_then(|r| r.channels.iter().find(|c| c.id == id))
+            .cloned()
+        else {
+            return card.child(text("This channel is gone.", 14., GRAY).p_2());
+        };
+        let kind = Kind::of(&c.kind);
+        let inside =
+            kind == Kind::Voice && self.joined && !self.apart() && self.voice.as_deref() == Some(id);
+        card = card.child(
+            row()
+                .px_3()
+                .pb_1()
+                .pt_1()
+                .gap_2()
+                .child(icon(["hash", "voice", "vault"][kind as usize], 17., SAND))
+                .child(title(c.name.clone(), 14.).min_w_0().truncate()),
+        );
+        let go = c.id.clone();
+        card = card.child(self.menu_line(
+            "channel-open",
+            ["chat", "headphones", "folder"][kind as usize],
+            match kind {
+                Kind::Voice if inside => "Show the call",
+                Kind::Voice => "Join voice",
+                Kind::Text => "Open channel",
+                Kind::Vault => "Open vault",
+            },
+            INK,
+            cx,
+            move |v, w, cx| v.open_channel(go.clone(), w, cx),
+        ));
+        if inside {
+            card = card.child(self.menu_line(
+                "channel-leave",
+                "hangup",
+                "Leave voice",
+                INK,
+                cx,
+                Self::toggle_voice,
+            ));
+        }
+        if self.level() > 0 {
+            card = card.child(self.menu_line(
+                "channel-invite",
+                "invite",
+                "Invite people",
+                INK,
+                cx,
+                |v, w, cx| v.show(Panel::Invite, w, cx),
+            ));
+        }
+        if self.level() < 3 {
+            return card;
+        }
+        let only = kind == Kind::Text
+            && self
+                .open()
+                .is_some_and(|r| r.channels.iter().filter(|c| c.kind == "text").count() < 2);
+        let (edit, lock, gone) = (c.clone(), c.clone(), c.id.clone());
+        card.child(Self::rule())
+            .child(self.menu_line(
+                "channel-edit",
+                "pencil",
+                "Rename",
+                INK,
+                cx,
+                move |v, w, cx| {
+                    v.field = input::new(cx, "Channel name", &edit.name);
+                    v.channel_form = Form {
+                        id: Some(edit.id.clone()),
+                        kind: Kind::of(&edit.kind),
+                        locked: edit.locked,
+                    };
+                    v.show(Panel::Channel, w, cx);
+                },
+            ))
+            .child(self.menu_line(
+                "channel-lock",
+                "lock",
+                if c.locked {
+                    "Open it for everyone"
+                } else {
+                    "Only for moderators"
+                },
+                INK,
+                cx,
+                move |v, _, cx| {
+                    if let Some(tag) = v.tag() {
+                        let sent = v.mesh.edit_channel(tag, &lock.id, &lock.name, !lock.locked);
+                        v.command(sent, cx);
+                    }
+                },
+            ))
+            .when(!only, |d| {
+                d.child(self.menu_careful(
+                    "channel-remove",
+                    "trash",
+                    "Remove for everyone",
+                    "Remove this channel?",
+                    cx,
+                    move |v, _, cx| {
+                        if let Some(tag) = v.tag() {
+                            let sent = v.mesh.remove_channel(tag, &gone);
+                            v.command(sent, cx);
+                        }
+                    },
+                ))
+            })
     }
     /// Who is in a voice channel, right under its name.
     fn voice_people(&self, channel: &str, cx: &mut Cx) -> Div {
@@ -274,13 +411,21 @@ impl Room {
                             .when(speaking, |d| d.child(equalizer(key)))
                             .when(muted, |d| d.child(icon("mute", 14., ROSE)))
                             .when(live, |d| d.child(chip("LIVE", ROSE)))
-                            .on_click(cx.listener(move |v, _, w, cx| {
+                            .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
                                 match id {
-                                    Some(id) if live => v.start_watch(id, w, cx),
-                                    _ => v.show_person(id, w, cx),
+                                    Some(id) => v.open_person(id, e.position(), w, cx),
+                                    None => v.show_person(None, w, cx),
                                 }
                                 cx.notify()
-                            })),
+                            }))
+                            .when_some(id, |d, id| {
+                                d.on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                                        v.open_person(id, e.position, w, cx)
+                                    }),
+                                )
+                            }),
                     ),
                 ),
             );

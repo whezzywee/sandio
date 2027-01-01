@@ -372,10 +372,15 @@ impl Room {
                     .px(px(10.)),
                 )
             })
-            .on_click(cx.listener(move |v, _, w, cx| {
-                v.show_person(Some(id), w, cx);
-                cx.notify()
+            .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
+                v.open_person(id, e.position(), w, cx)
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                    v.open_person(id, e.position, w, cx)
+                }),
+            )
     }
     /// An avatar with a dot that says whether they are here.
     pub(super) fn faced(
@@ -535,10 +540,15 @@ impl Room {
             .child(self.faced(Some(id), &m.name, 34., false, here))
             .child(text(m.name.clone(), 14., INK).flex_1().min_w_0().truncate())
             .children(self.role_of(id).map(|r| chip(r, GRAY)))
-            .on_click(cx.listener(move |v, _, w, cx| {
-                v.show_person(Some(id), w, cx);
-                cx.notify()
+            .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
+                v.open_person(id, e.position(), w, cx)
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                    v.open_person(id, e.position, w, cx)
+                }),
+            )
     }
     pub(super) fn speaking_self(&self) -> bool {
         self.talking.contains(&None) && !self.muted && !self.deaf

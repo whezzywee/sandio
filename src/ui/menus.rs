@@ -7,6 +7,10 @@ pub(super) enum Items {
     Tab(usize),
     Message(usize),
     File(String),
+    Person(PeerId),
+    Channel(String),
+    /// The empty space of a vault.
+    Folder,
     /// How the running share looks.
     Quality,
     Audio(Vec<Endpoint>, Vec<Endpoint>),
@@ -311,6 +315,7 @@ impl Room {
     pub(super) fn dropdown(&self, menu: &Menu, w: &Window, cx: &mut Cx) -> Stateful<Div> {
         let width = match menu.items {
             Some(Items::Audio(..) | Items::Quality) | None => 365.,
+            Some(Items::Person(_)) => 290.,
             _ => 256.,
         };
         let viewport = w.viewport_size();
@@ -369,6 +374,9 @@ impl Room {
             Some(Items::Tab(i)) => self.tab_menu(*i, card.p_2().gap_0(), cx),
             Some(Items::Message(seq)) => self.message_menu(*seq, card.p_2().gap_0(), cx),
             Some(Items::File(id)) => self.file_menu(id, card.p_2().gap_0(), cx),
+            Some(Items::Person(id)) => self.person_menu(*id, card.p_2().gap_0(), cx),
+            Some(Items::Channel(id)) => self.channel_menu(id, card.p_2().gap_0(), cx),
+            Some(Items::Folder) => self.folder_menu(card.p_2().gap_0(), cx),
         };
         div()
             .id("menu-layer")

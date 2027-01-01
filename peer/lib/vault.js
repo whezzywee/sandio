@@ -597,7 +597,10 @@ class Vault {
       else items.push({ at: node.key, ...node.value })
     }
     const names = []
-    for (const id of above.reverse()) names.push({ id, name: (await this.item(id)).name })
+    for (const id of above.reverse()) {
+      const { name, author } = await this.item(id)
+      names.push({ id, name, author })
+    }
     return { items: await this.describe(items), next, trail: names }
   }
 

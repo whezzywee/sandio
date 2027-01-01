@@ -833,6 +833,110 @@ impl Room {
         }
         card
     }
+    /// The open folder as an item of its own. None at the top of the vault.
+    fn inside(&self) -> Option<Item> {
+        let view = self.vault.as_ref()?;
+        let trail = &view.page.as_ref()?.trail;
+        let here = trail.last().filter(|_| view.query.is_empty())?;
+        Some(Item {
+            id: here.id.clone(),
+            vault: view.id.clone(),
+            parent: trail.iter().rev().nth(1).map(|c| c.id.clone()),
+            kind: "folder".into(),
+            name: here.name.clone(),
+            author: here.author.clone(),
+            by: here.author.clone(),
+            ts: 0,
+            size: 0,
+            hash: String::new(),
+            thumb: None,
+            path: None,
+        })
+    }
+    pub(super) fn open_space(&mut self, at: Point<Pixels>, w: &mut Window, cx: &mut Cx) {
+        if self
+            .vault
+            .as_ref()
+            .is_some_and(|v| v.edit.is_none() && v.page.is_some())
+        {
+            self.open_items(menus::Items::Folder, at, w, cx)
+        }
+    }
+    /// What the empty space of a vault can do.
+    pub(super) fn folder_menu(&self, mut card: Div, cx: &mut Cx) -> Div {
+        let change = self.can_change();
+        if change {
+            card = card
+                .child(self.menu_line(
+                    "space-folder",
+                    "folder",
+                    "New folder",
+                    INK,
+                    cx,
+                    |v, w, cx| v.edit_file(Edit::Create, w, cx),
+                ))
+                .child(self.menu_line(
+                    "space-files",
+                    "plus",
+                    "Add files",
+                    INK,
+                    cx,
+                    |v, _, cx| v.pick_vault(cx),
+                ))
+                .child(Self::rule());
+        }
+        let grid = self.vault.as_ref().is_some_and(|v| v.grid);
+        card = card.child(self.menu_line(
+            "space-view",
+            if grid { "list" } else { "grid" },
+            if grid { "Show as a list" } else { "Show as a grid" },
+            INK,
+            cx,
+            move |v, _, _| {
+                if let Some(view) = &mut v.vault {
+                    view.grid = !grid
+                }
+            },
+        ));
+        let Some(here) = self.inside() else {
+            return card;
+        };
+        let up = here.parent.clone();
+        card = card.child(self.menu_line(
+            "space-up",
+            "left",
+            "Back to the folder above",
+            INK,
+            cx,
+            move |v, _, cx| v.browse(up.clone(), String::new(), cx),
+        ));
+        if !change {
+            return card;
+        }
+        let rename = here.clone();
+        card = card.child(Self::rule()).child(self.menu_line(
+            "space-rename",
+            "pencil",
+            "Rename this folder",
+            INK,
+            cx,
+            move |v, w, cx| v.edit_file(Edit::Rename(rename.clone()), w, cx),
+        ));
+        if self.can_remove(&here) {
+            card = card.child(self.menu_careful(
+                "space-remove",
+                "trash",
+                "Delete this folder",
+                "Delete all contents?",
+                cx,
+                move |v, _, cx| {
+                    v.browse(here.parent.clone(), String::new(), cx);
+                    v.vault_command("remove", json!({"id":here.id}), cx)
+                },
+            ))
+        }
+        card
+    }
     pub(super) fn double_open(&mut self, id: &str, cx: &mut Cx) {
         if let Some(item) = self.vault.as_ref().and_then(|view| view.item(id)).cloned() {
             self.open_file(item, cx)
@@ -1131,6 +1235,7 @@ impl Room {
             return tile.opacity(0.45);
         }
         tile.cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .hover(|d| d.bg(rgb(RAISED)))
             .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
                 if folder {
@@ -1143,6 +1248,7 @@ impl Room {
                 d.on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
                         v.open_items(menus::Items::File(other.clone()), e.position, w, cx)
                     }),
                 )
@@ -1275,8 +1381,17 @@ impl Room {
         }
         let page = view.page.as_ref();
         let count = page.map_or(0, |p| p.items.len());
+        let space = col().flex_1().min_h_0().w_full();
+        let space = [MouseButton::Left, MouseButton::Right]
+            .into_iter()
+            .fold(space, |d, b| {
+                d.on_mouse_down(
+                    b,
+                    cx.listener(|v, e: &MouseDownEvent, w, cx| v.open_space(e.position, w, cx)),
+                )
+            });
         if count > 0 {
-            body = body.child(self.vault_list(tag, view, count, cx));
+            body = body.child(space.child(self.vault_list(tag, view, count, cx)));
         } else {
             let label = if view.error {
                 "Couldn’t load these files."
@@ -1292,9 +1407,7 @@ impl Room {
                 "This folder is empty."
             };
             body = body.child(
-                col()
-                    .flex_1()
-                    .min_h_0()
+                space
                     .gap_3()
                     .items_center()
                     .justify_center()

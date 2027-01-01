@@ -45,6 +45,8 @@ impl LocalShare {
     }
 }
 
+/// The slider for one person's loudness. The others belong to 3D sound.
+pub(super) const VOLUME: usize = 9;
 impl Room {
     fn preview_request(
         &self,
@@ -627,10 +629,16 @@ impl Room {
                 )
             })
             .when(id.is_some(), |d| {
-                d.cursor_pointer().on_click(cx.listener(move |v, _, w, cx| {
-                    v.show_person(id, w, cx);
-                    cx.notify();
-                }))
+                d.cursor_pointer()
+                    .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
+                        v.open_person(id.unwrap(), e.position(), w, cx)
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                            v.open_person(id.unwrap(), e.position, w, cx)
+                        }),
+                    )
             });
         self.enter_panel(("seat", key), div().size_full().child(tile))
     }
@@ -833,8 +841,16 @@ impl Room {
             ))
     }
     fn slider_change(&mut self, i: usize, t: f32, cx: &mut Cx) {
-        let s = &mut self.config.spatial;
         let t = t.clamp(0., 1.);
+        if i == VOLUME {
+            if let Some(id) = self.selected {
+                // It stops by itself at the normal loudness.
+                let level = (t * 40.).round() as u16 * 5;
+                self.set_volume(id, level);
+            }
+            return cx.notify();
+        }
+        let s = &mut self.config.spatial;
         match i {
             0 => s.width = t,
             1 => s.room = (4. + 96. * t).round(),
@@ -845,7 +861,7 @@ impl Room {
         self.sync_positions();
         cx.notify()
     }
-    fn slider(&self, i: usize, label: &str, value: String, t: f32, cx: &mut Cx) -> Div {
+    pub(super) fn slider(&self, i: usize, label: &str, value: String, t: f32, cx: &mut Cx) -> Div {
         let rect = Rc::new(Cell::new(None));
         let down = rect.clone();
         let drag = rect.clone();

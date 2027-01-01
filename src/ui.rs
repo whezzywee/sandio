@@ -633,6 +633,12 @@ impl Room {
                 self.sync_positions();
                 if self.selected == Some(id) {
                     self.selected = None;
+                    if matches!(
+                        self.menu.as_ref().and_then(|m| m.items.as_ref()),
+                        Some(menus::Items::Person(_))
+                    ) {
+                        self.menu = None;
+                    }
                     if self.modal == Some(Panel::Person) {
                         self.modal = None;
                     }
@@ -1673,7 +1679,7 @@ impl Room {
                 "Edit profile"
             }
             Panel::Person => {
-                body = self.member_panel(cx);
+                body = self.person_card(cx);
                 "Profile"
             }
             Panel::Spatial => {

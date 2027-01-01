@@ -65,75 +65,219 @@ impl Room {
         let sent = f(&self.mesh, tag, &key);
         self.command(sent, cx)
     }
-    pub(super) fn member_panel(&self, cx: &mut Cx) -> Div {
-        let mut body = self.person_card(cx);
-        let Some(member) = self.target() else {
-            return body;
-        };
-        let (mine, theirs) = (self.level(), rank(&member.role));
-        body = body.child(
+    /// Everything to do with one person, right where they were clicked.
+    pub(super) fn open_person(
+        &mut self,
+        id: PeerId,
+        at: Point<Pixels>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        self.selected = Some(id);
+        self.person_key = self.by_id(id).map(|m| m.key.clone());
+        self.open_items(menus::Items::Person(id), at, w, cx)
+    }
+    pub(super) fn person_menu(&self, id: PeerId, mut card: Div, cx: &mut Cx) -> Div {
+        let member = self.target();
+        let live = self.members.get(&id).filter(|_| !self.apart());
+        let here = live.is_some() || member.is_some_and(|m| self.reachable(m));
+        let name = member.map_or_else(|| self.who(id), |m| m.name.clone());
+        let role = member.map(|m| label(&m.role));
+        card = card.child(
             row()
-                .gap_2()
-                .child(icon("users", 18., SAND))
-                .child(title(label(&member.role), 14.).flex_1())
-                .when(!self.reachable(member), |r| {
-                    r.child(text("Offline", 13., GRAY))
-                }),
+                .px_2()
+                .py_1()
+                .gap(px(10.))
+                .child(self.faced(Some(id), &name, 38., false, here))
+                .child(
+                    col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(title(name, 14.5).truncate())
+                        .child(
+                            text(
+                                match role {
+                                    Some(r) if here => r.to_owned(),
+                                    Some(r) => format!("{r}, offline"),
+                                    None => "Not in this room".into(),
+                                },
+                                12.5,
+                                GRAY,
+                            )
+                            .truncate(),
+                        ),
+                ),
         );
-        if mine >= 3 && mine > theirs {
+        if live.is_some_and(|m| m.voice) {
+            card = card.child(self.volume(id, cx)).child(Self::rule());
+        }
+        if live.is_some_and(|m| m.live.is_some()) && self.watch != Some(id) {
+            card = card.child(self.menu_line(
+                "person-watch",
+                "screen",
+                "Watch their screen",
+                INK,
+                cx,
+                move |v, w, cx| v.start_watch(id, w, cx),
+            ));
+        }
+        if live.is_some_and(|m| self.callable(m)) && self.outgoing.is_empty() {
+            card = card.child(self.menu_line(
+                "person-call",
+                "phone",
+                "Call",
+                INK,
+                cx,
+                move |v, w, cx| v.call(Some(id), w, cx),
+            ));
+        }
+        card = card.child(self.menu_line(
+            "person-profile",
+            "users",
+            "See profile",
+            INK,
+            cx,
+            move |v, w, cx| v.show_person(Some(id), w, cx),
+        ));
+        let Some(member) = member else { return card };
+        let (mine, theirs) = (self.level(), rank(&member.role));
+        if mine < 2 || mine <= theirs {
+            return card;
+        }
+        card = card.child(Self::rule());
+        if mine >= 3 {
             let open: Vec<_> = ["member", "moderator", "admin"]
                 .into_iter()
                 .filter(|r| rank(r) < mine)
                 .collect();
-            let labels: Vec<_> = open.iter().map(|r| ("", label(r))).collect();
-            let chosen = open.iter().position(|r| *r == member.role).unwrap_or(0);
-            let roles = segments("member-role", &labels, chosen, cx, move |v, i, _, cx| {
-                if i != chosen {
-                    v.act(|m, tag, key| m.set_role(tag, key, open[i]), cx);
-                }
-            });
-            body = body.child(roles);
+            for (i, r) in open.into_iter().enumerate() {
+                let now = r == member.role;
+                card = card.child(
+                    row()
+                        .id(("person-role", i))
+                        .h(px(34.))
+                        .px_3()
+                        .gap_3()
+                        .rounded(px(11.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(RAISED)))
+                        .child(
+                            row()
+                                .size(px(17.))
+                                .flex_none()
+                                .justify_center()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(rgb(if now { ACCENT } else { GRAY }))
+                                .when(now, |d| {
+                                    d.child(div().size(px(9.)).rounded_full().bg(rgb(ACCENT)))
+                                }),
+                        )
+                        .child(text(label(r), 14., if now { INK } else { GRAY }))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            if !now {
+                                v.act(|m, tag, key| m.set_role(tag, key, r), cx);
+                            }
+                            cx.stop_propagation();
+                            cx.notify()
+                        })),
+                );
+            }
+            card = card.child(Self::rule());
         }
-        if mine >= 2 && mine > theirs {
-            body = body.child(
+        if mine == 4 {
+            card = card.child(self.menu_line(
+                "person-owner",
+                "home",
+                "Make owner",
+                INK,
+                cx,
+                |v, w, cx| v.show(Panel::Handover, w, cx),
+            ));
+        }
+        card.child(self.menu_careful(
+            "person-remove",
+            "leave",
+            "Remove from the room",
+            "Remove them?",
+            cx,
+            |v, _, cx| {
+                v.act(|m, tag, key| m.remove_member(tag, key, false), cx);
+            },
+        ))
+        .child(self.menu_careful(
+            "person-ban",
+            "lock",
+            "Ban",
+            "Ban them?",
+            cx,
+            |v, _, cx| {
+                v.act(|m, tag, key| m.remove_member(tag, key, true), cx);
+            },
+        ))
+    }
+    /// How loud someone is, for this PC only.
+    fn volume(&self, id: PeerId, cx: &mut Cx) -> Div {
+        let level = self.config.spatial.volume(id);
+        col()
+            .px_3()
+            .py_2()
+            .gap_1()
+            .child(self.slider(
+                calls::VOLUME,
+                "Voice",
+                if level == 0 {
+                    "Muted".into()
+                } else {
+                    format!("{level}%")
+                },
+                f32::from(level) / 200.,
+                cx,
+            ))
+            .child(
                 row()
                     .gap_2()
-                    .justify_end()
-                    .when(mine == 4, |r| {
-                        r.child(button(
-                            "make-owner",
-                            "",
-                            "Make owner",
-                            RAISED,
+                    .child(
+                        button(
+                            "person-mute",
+                            if level == 0 { "voice" } else { "silent" },
+                            if level == 0 { "Unmute" } else { "Mute for me" },
+                            if level == 0 { ACCENT } else { RAISED },
                             cx,
-                            |v, w, cx| v.show(Panel::Handover, w, cx),
-                        ))
-                    })
-                    .child(self.careful(
-                        "remove-member".into(),
-                        "Remove",
-                        "Remove them?",
-                        cx,
-                        |v, w, cx| {
-                            if v.act(|m, tag, key| m.remove_member(tag, key, false), cx) {
-                                v.close(w, cx)
-                            }
-                        },
-                    ))
-                    .child(self.careful(
-                        "ban-member".into(),
-                        "Ban",
-                        "Ban them?",
-                        cx,
-                        |v, w, cx| {
-                            if v.act(|m, tag, key| m.remove_member(tag, key, true), cx) {
-                                v.close(w, cx)
-                            }
-                        },
-                    )),
-            );
+                            move |v, _, cx| {
+                                v.set_volume(id, if level == 0 { 100 } else { 0 });
+                                v.save(cx);
+                                cx.stop_propagation()
+                            },
+                        )
+                        .h(px(30.)),
+                    )
+                    .when(level != 100 && level != 0, |r| {
+                        r.child(
+                            button("person-normal", "", "Reset", RAISED, cx, move |v, _, cx| {
+                                v.set_volume(id, 100);
+                                v.save(cx);
+                                cx.stop_propagation()
+                            })
+                            .h(px(30.)),
+                        )
+                    }),
+            )
+    }
+    /// The same for all their devices, so it stays when they move from a phone to a PC.
+    pub(super) fn set_volume(&mut self, id: PeerId, level: u16) {
+        let mut ids: Vec<_> = self
+            .by_id(id)
+            .map_or(vec![], |m| m.keys().filter_map(|k| peer_id(k)).collect());
+        ids.push(id);
+        for id in ids {
+            if level == 100 {
+                self.config.spatial.volumes.remove(&id);
+            } else {
+                self.config.spatial.volumes.insert(id, level);
+            }
         }
-        body
+        self.sync_positions()
     }
     pub(super) fn handover(&self, cx: &mut Cx) -> Div {
         let name = self
@@ -212,7 +356,7 @@ impl Room {
             return col()
                 .gap_3()
                 .child(text(
-                    "You own this room. Open someone’s profile in the people list and choose Make owner, then you can leave.",
+                    "You own this room. Click someone in the people list and choose Make owner, then you can leave.",
                     14.,
                     GRAY,
                 ))
