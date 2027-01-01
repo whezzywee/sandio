@@ -73,4 +73,13 @@ class ShareTest {
         assertTrue("$slow", slow in 1_200_000..2_400_000)
         assertEquals(2, small)
     }
+
+    @Test fun typingSendsOnlyWhatChanged() {
+        assertEquals(0 to "H", typed("..", "..H"))
+        assertEquals(0 to "i5", typed("..H", "..Hi5"))
+        assertEquals(1 to "", typed("..Hi5", "..Hi"))
+        assertEquals(2 to "", typed("..", ""))
+        assertEquals(1 to "😁", typed("..😀", "..😁"))
+        assertEquals(1 to "", typed("..😀", ".."))
+    }
 }

@@ -154,11 +154,22 @@ private fun Modifier.touches(z: Zooming, control: Boolean, tap: () -> Unit, buzz
     }
 }
 
-/** Typing for the other PC. The field always holds one mark, so a deletion can be seen too. */
+/** What changed at the end of a text: how many characters to take away, and what to add. */
+internal fun typed(before: String, after: String): Pair<Int, String> {
+    var same = before.commonPrefixWith(after).length
+    if (same > 0 && before[same - 1].isHighSurrogate()) same--
+    return before.codePointCount(same, before.length) to after.substring(same)
+}
+
+/**
+ * Typing for the other PC. The field keeps what was typed, because a fast keyboard sends the next letter before it
+ * notices an emptied field. The marks in front are there so that a deletion can always be seen.
+ */
 @Composable
 private fun Typing(close: () -> Unit) {
-    val mark = TextFieldValue("\u200b", TextRange(1))
-    var value by remember { mutableStateOf(mark) }
+    val marks = "\u200b".repeat(64)
+    val empty = TextFieldValue(marks, TextRange(marks.length))
+    var value by remember { mutableStateOf(empty) }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(Unit) { focus.requestFocus(); delay(60); keyboard?.show() }
@@ -167,9 +178,10 @@ private fun Typing(close: () -> Unit) {
     Column(Modifier.fillMaxWidth().background(Color(0xee14141b))) {
         BasicTextField(
             value, { next ->
-                if (next.text.isEmpty()) Screen.key(8)
-                else next.text.removePrefix("\u200b").codePoints().forEach { c -> if (c == '\n'.code) Screen.key(13) else if (c != 0x200b) Screen.type(c) }
-                value = mark
+                val (gone, more) = typed(value.text, next.text)
+                repeat(gone) { Screen.key(8) }
+                more.codePoints().forEach { c -> if (c == '\n'.code) Screen.key(13) else Screen.type(c) }
+                value = if (next.text.length in 16..600) next.copy(selection = TextRange(next.text.length)) else empty
             }, Modifier.size(1.dp).focusRequester(focus),
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { Screen.key(13) })
@@ -288,7 +300,7 @@ fun WatchPage(link: Link, room: Room?, close: () -> Unit) {
             }
             if (room?.open == true && !Sandio.apart && !typing) Conversation(room, Modifier.padding(top = head + tall).fillMaxSize()) { look = (it as? Page.Look)?.media }
         }
-        if (typing) Box(Modifier.align(Alignment.BottomCenter).imePadding()) { Typing { typing = false } }
+        if (typing) Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding()) { Typing { typing = false } }
     }
     look?.let { Viewer(it) { look = null } }
 }
